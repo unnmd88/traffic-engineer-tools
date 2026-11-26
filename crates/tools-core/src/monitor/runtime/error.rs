@@ -5,10 +5,10 @@ use thiserror::Error;
 use crate::monitor::task::{TaskId, TaskStatus};
 
 #[derive(Error, Debug, Clone)]
-pub enum ApplicationError {
+pub enum MonitorError {
     #[error(transparent)]
     Command(#[from] MonitorCommandError),
-    #[error("application runtime failed: {0}")]
+    #[error("monitor runtime failed: {0}")]
     Runtime(#[source] Arc<tokio::task::JoinError>),
     /// The ordered monitor stopped after exhausting its command and report queue.
     #[error("ordered monitor queue is full (capacity: {capacity} messages)")]

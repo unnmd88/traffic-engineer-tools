@@ -6,11 +6,11 @@ use tokio::sync::{
     watch,
 };
 
-use super::ApplicationId;
+use super::MonitorId;
 
 pub(super) struct ChannelSender<T> {
     sender: mpsc::Sender<T>,
-    application_id: ApplicationId,
+    monitor_id: MonitorId,
     saturated: watch::Sender<bool>,
 }
 
@@ -18,7 +18,7 @@ impl<T> Clone for ChannelSender<T> {
     fn clone(&self) -> Self {
         Self {
             sender: self.sender.clone(),
-            application_id: self.application_id,
+            monitor_id: self.monitor_id,
             saturated: self.saturated.clone(),
         }
     }
@@ -27,12 +27,12 @@ impl<T> Clone for ChannelSender<T> {
 impl<T> ChannelSender<T> {
     pub(super) fn monitored(
         sender: mpsc::Sender<T>,
-        application_id: ApplicationId,
+        monitor_id: MonitorId,
         saturated: watch::Sender<bool>,
     ) -> Self {
         Self {
             sender,
-            application_id,
+            monitor_id,
             saturated,
         }
     }
@@ -71,7 +71,7 @@ impl<T> ChannelSender<T> {
                 .send_if_modified(|full| !std::mem::replace(full, true))
         {
             tracing::error!(
-                application_id = %self.application_id,
+                monitor_id = %self.monitor_id,
                 capacity = self.sender.max_capacity(),
                 "ordered monitor queue is full; shutting down"
             );
@@ -85,7 +85,7 @@ impl<T> ChannelSender<T> {
 
     #[cfg(test)]
     pub(super) fn for_test(sender: mpsc::Sender<T>) -> Self {
-        Self::monitored(sender, ApplicationId::generate(), watch::channel(false).0)
+        Self::monitored(sender, MonitorId::generate(), watch::channel(false).0)
     }
 
     #[cfg(test)]

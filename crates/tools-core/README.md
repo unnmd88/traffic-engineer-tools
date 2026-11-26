@@ -25,10 +25,10 @@ assert_eq!(parsed, s);
 ### Monitor
 
 ```rust
-use tools_core::monitor::{AppConfig, Application};
+use tools_core::monitor::{MonitorConfig, Monitor};
 
-let app = Application::new(AppConfig::default(), vec![]);
-assert!(app.task_ids().is_empty());
+let monitor = Monitor::new(MonitorConfig::default(), vec![]);
+assert!(monitor.task_ids().is_empty());
 ```
 
 A full async launch example — `examples/monitor.rs`.

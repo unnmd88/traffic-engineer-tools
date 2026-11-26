@@ -67,7 +67,7 @@ mod tests {
     use std::time::Duration;
 
     use tokio::io::{AsyncBufReadExt, BufReader, duplex};
-    use tools_core::monitor::{AppConfig, Application, ApplicationId, EventData};
+    use tools_core::monitor::{EventData, Monitor, MonitorConfig, MonitorId};
 
     use super::*;
     use crate::commands::poll::config;
@@ -77,7 +77,7 @@ mod tests {
             "metadata": {
                 "seq": 0,
                 "at": "2026-11-07T00:00:00Z",
-                "application_id": ApplicationId::generate(),
+                "monitor_id": MonitorId::generate(),
                 "task_id": 1,
                 "generation": 0,
                 "revision": 1
@@ -184,32 +184,35 @@ mod tests {
         assert!(lines.next_line().await.unwrap().is_none());
     }
 
-    async fn record_session(path: &Path) -> ApplicationId {
+    async fn record_session(path: &Path) -> MonitorId {
         let file = open(path).await.unwrap();
-        let application = Application::new(AppConfig::default(), vec![]);
-        let mut writer = Some(tokio::spawn(write(file, application.subscribe())));
-        let running = application.spawn();
-        let app = running.handle();
-        let application_id = *app.id();
+        let monitor = Monitor::new(MonitorConfig::default(), vec![]);
+        let mut writer = Some(tokio::spawn(write(file, monitor.subscribe())));
+        let running = monitor.spawn();
+        let handle = running.handle();
+        let monitor_id = *handle.id();
         let mut config = config::load_from_yaml(
             "tasks:\n  - name: idle\n    interval: 1s\n    limit: 0\n    attempt_config:\n      timeout: 1s\n      retries: 0\n      retry_delay: 0s\n    query:\n      query_type: snmpget\n      host: 127.0.0.1\n      port: 161\n      community: public\n      oids: []\n",
         )
         .unwrap();
-        let id = app.add_task(config.tasks.remove(0).config).await.unwrap();
-        app.remove_task(id).await.unwrap();
+        let id = handle
+            .add_task(config.tasks.remove(0).config)
+            .await
+            .unwrap();
+        handle.remove_task(id).await.unwrap();
         tokio::time::timeout(Duration::from_secs(1), async {
             running.shutdown().await.unwrap();
             wait(&mut writer).await.unwrap();
         })
         .await
         .unwrap();
-        application_id
+        monitor_id
     }
 
     #[tokio::test]
     async fn shutdown_drains_events_and_later_sessions_append_to_the_file() {
         let path =
-            std::env::temp_dir().join(format!("tctl-history-{}.jsonl", ApplicationId::generate()));
+            std::env::temp_dir().join(format!("tctl-history-{}.jsonl", MonitorId::generate()));
         let first = record_session(&path).await;
         let second = record_session(&path).await;
         let content = tokio::fs::read_to_string(&path).await.unwrap();
@@ -220,9 +223,9 @@ mod tests {
             .collect();
         assert_eq!(events.len(), 4);
         assert_ne!(first, second);
-        for (session, application_id) in events.chunks_exact(2).zip([first, second]) {
-            assert_eq!(session[0].metadata.application_id, application_id);
-            assert_eq!(session[1].metadata.application_id, application_id);
+        for (session, monitor_id) in events.chunks_exact(2).zip([first, second]) {
+            assert_eq!(session[0].metadata.monitor_id, monitor_id);
+            assert_eq!(session[1].metadata.monitor_id, monitor_id);
             assert_eq!(session[0].metadata.seq, 0);
             assert_eq!(session[1].metadata.seq, 1);
             assert_eq!(session[0].metadata.task_id, session[1].metadata.task_id);

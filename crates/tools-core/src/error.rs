@@ -20,7 +20,7 @@ pub enum Error {
     #[error(transparent)]
     MonitorCommand(#[from] crate::monitor::MonitorCommandError),
     #[error(transparent)]
-    MonitorApplication(#[from] crate::monitor::ApplicationError),
+    Monitor(#[from] crate::monitor::MonitorError),
     #[error(transparent)]
     PollingConfig(#[from] crate::polling::ConfigError),
     #[error(transparent)]

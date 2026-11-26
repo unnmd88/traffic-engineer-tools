@@ -6,8 +6,8 @@ mod orchestrator;
 mod restart_policy;
 
 pub use app::{
-    AppConfig, Application, ApplicationHandle, ApplicationId, InitialTask, MonitorSubscription,
-    RunningApplication,
+    InitialTask, Monitor, MonitorConfig, MonitorHandle, MonitorId, MonitorSubscription,
+    RunningMonitor,
 };
-pub use error::{ApplicationError, MonitorCommandError};
+pub use error::{MonitorCommandError, MonitorError};
 pub use restart_policy::RestartPolicy;

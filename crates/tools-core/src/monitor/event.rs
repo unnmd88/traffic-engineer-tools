@@ -3,8 +3,7 @@ use serde::{Deserialize, Serialize};
 use chrono::{DateTime, Utc};
 
 use crate::monitor::{
-    ApplicationId, OperationContext, OperationReport, TaskDescription, TaskProgress,
-    TaskTransition,
+    MonitorId, OperationContext, OperationReport, TaskDescription, TaskProgress, TaskTransition,
     scenario::Generation,
     task::{SpecRevision, TaskId},
 };
@@ -19,7 +18,7 @@ pub struct EventMeta {
     /// UTC publication time; action timing belongs to the operation report.
     pub at: DateTime<Utc>,
     /// The monitor instance that published the event.
-    pub application_id: ApplicationId,
+    pub monitor_id: MonitorId,
     /// The task within that monitor instance.
     pub task_id: TaskId,
     /// The task's latest run generation; task-level events use zero before the first run.
@@ -298,13 +297,13 @@ mod tests {
     fn events_round_trip_with_results_errors_and_binary_values() {
         let at = DateTime::from_timestamp(1_700_000_000, 123_456_789).unwrap();
         let elapsed = Duration::new(2, 123_456_789);
-        let application_id = ApplicationId::generate();
+        let monitor_id = MonitorId::generate();
         for (seq, data) in event_data(at, elapsed).into_iter().enumerate() {
             let event = MonitorEvent {
                 metadata: EventMeta {
                     seq: seq as u64,
                     at,
-                    application_id,
+                    monitor_id,
                     task_id: TaskId(7),
                     generation: Generation::first().next(),
                     revision: SpecRevision::new(3),
@@ -312,7 +311,7 @@ mod tests {
                 data,
             };
             let json = serde_json::to_value(&event).unwrap();
-            assert_eq!(json["metadata"]["application_id"], application_id.to_string());
+            assert_eq!(json["metadata"]["monitor_id"], monitor_id.to_string());
             assert_eq!(json["metadata"]["generation"], 1);
             let decoded: MonitorEvent = serde_json::from_value(json.clone()).unwrap();
             assert_eq!(decoded.metadata, event.metadata);

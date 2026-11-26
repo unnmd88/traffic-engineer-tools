@@ -55,20 +55,20 @@ a design decision remain proposals rather than accepted API changes.
 
 - [x] Flatten scenario construction: `ScenarioSpec::snmp_get` / `snmp_set`.
 - [x] Own schedule validation: `PollSchedule::fixed_delay` / `fixed_rate` returning `Result`.
-- [x] Canonical consumer example `examples/monitor.rs` + doctest on `Application`.
+- [x] Canonical consumer example `examples/monitor.rs` + doctest on `Monitor`.
 - [ ] Unify `Scn` trim rule: text constructors (`from_str`, `from_dotted`, `from_scn_index`,
       `from_utc_index`) trim whitespace; `from_bytes` stays exact. Today `from_dotted` does not trim.
 - [ ] Remove dead `ScnError::InvalidPrefix` (declared and mentioned in docs, never returned).
 - [ ] Add `Serialize`/`Deserialize` for `Scn`.
 - [ ] Replace positional magic numbers with named/builder args: `TaskConfig` (`limit`,
       `deep_history`) and `AttemptConfig` (`timeout`, `retries`, `retry_delay`).
-- [ ] Simplify observation to one obvious path (snapshot + events); resolve the `Application`
-      vs `ApplicationHandle` two-phase asymmetry of `subscribe_with_snapshot`.
+- [ ] Simplify observation to one obvious path (snapshot + events); resolve the `Monitor`
+      vs `MonitorHandle` two-phase asymmetry of `subscribe_with_snapshot`.
 - [ ] Wrap `broadcast::Receiver` in a library-owned subscription type (hide `Lagged`/re-sync).
 - [ ] Add a flat accessor for a task's last result (avoid `view.result.outcome` → enum →
       `Response` → payload nesting for the common "did it succeed / what value" case).
 - [ ] Decide and show the error story: `tools_core::Error` umbrella vs `anyhow` in the example.
-- [ ] Make `RestartPolicy` configurable; give `AppConfig` a builder or private fields.
+- [ ] Make `RestartPolicy` configurable; give `MonitorConfig` a builder or private fields.
 
 ### Forward compatibility
 
@@ -82,13 +82,13 @@ a design decision remain proposals rather than accepted API changes.
 - [ ] Remove or internalize orphan `polling::Metrics` (produced/consumed nowhere).
 - [ ] Move `DT_FMT` / `DT_FMT_WITH_MICROSECONDS` from core to `tctl` (presentation).
 - [ ] Unify `Duration`: `RestartPolicy` uses `std::time::Duration`, the rest `tokio::time::Duration`.
-- [ ] Make `TaskId` opaque like `ApplicationId` (or document the transparency deliberately).
+- [ ] Make `TaskId` opaque like `MonitorId` (or document the transparency deliberately).
 - [ ] Drop `Clone` from the error tree (removes the `Arc<JoinError>` workaround); drop
       `PartialEq`/`Eq` on errors where unnecessary.
 
 ### Documentation & guarantees
 
 - [ ] Drive `missing_docs` from 553 to 0 (doc + doctest on public value types).
-- [ ] `static_assertions` for `Send + Sync + Unpin + 'static` on `ApplicationHandle`,
-      `MonitorSubscription`, `RunningApplication`.
+- [ ] `static_assertions` for `Send + Sync + Unpin + 'static` on `MonitorHandle`,
+      `MonitorSubscription`, `RunningMonitor`.
 - [ ] `cargo semver-checks` in CI (or run manually before a release).

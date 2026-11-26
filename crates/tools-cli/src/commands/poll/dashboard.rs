@@ -6,7 +6,7 @@ use tokio::{
 use tools_core::{
     DT_FMT,
     monitor::{
-        ApplicationHandle, MonitorCommandError, MonitorEvent, MonitorSnapshot, MonitorSubscription,
+        MonitorCommandError, MonitorEvent, MonitorHandle, MonitorSnapshot, MonitorSubscription,
     },
 };
 
@@ -17,7 +17,7 @@ use super::{
 use crate::cli::PollView;
 
 pub async fn run(
-    app: &ApplicationHandle,
+    handle: &MonitorHandle,
     subscription: MonitorSubscription,
     view: PollView,
 ) -> Result<(), MonitorCommandError> {
@@ -25,7 +25,7 @@ pub async fn run(
         mut snapshot,
         mut events,
     } = subscription;
-    let monitor_id = *app.id();
+    let monitor_id = *handle.id();
     let app_created_at = Local::now();
     let app_created_at_fmt = app_created_at.format(DT_FMT);
     let mut refresh = interval(Duration::from_millis(100));
@@ -67,7 +67,7 @@ pub async fn run(
             return Ok(());
         }
         refresh.tick().await;
-        snapshot = app.get_snapshot().await?;
+        snapshot = handle.get_snapshot().await?;
     }
 }
 
@@ -78,7 +78,7 @@ async fn wait_for_update(
     loop {
         match events.recv().await {
             Ok(event)
-                if event.metadata.application_id != snapshot.application_id
+                if event.metadata.monitor_id != snapshot.monitor_id
                     || event.metadata.seq >= snapshot.next_seq =>
             {
                 return true;
@@ -114,7 +114,7 @@ fn clear_screen() {
 mod tests {
     use tools_core::{
         monitor::{
-            AppConfig, Application, PollSchedule, ScenarioSpec, SnmpGetScenarioSpec, SnmpGetSpec,
+            Monitor, MonitorConfig, PollSchedule, ScenarioSpec, SnmpGetScenarioSpec, SnmpGetSpec,
             TaskConfig,
         },
         polling::AttemptConfig,
@@ -142,12 +142,12 @@ mod tests {
 
     #[tokio::test]
     async fn subscription_updates_skip_events_already_in_the_snapshot() {
-        let running = Application::new(AppConfig::default(), vec![]).spawn();
-        let app = running.handle();
-        let mut events = app.subscribe();
-        app.add_task(task("first")).await.unwrap();
-        let snapshot = app.get_snapshot().await.unwrap();
-        app.add_task(task("second")).await.unwrap();
+        let running = Monitor::new(MonitorConfig::default(), vec![]).spawn();
+        let handle = running.handle();
+        let mut events = handle.subscribe();
+        handle.add_task(task("first")).await.unwrap();
+        let snapshot = handle.get_snapshot().await.unwrap();
+        handle.add_task(task("second")).await.unwrap();
 
         assert!(wait_for_update(&snapshot, &mut events).await);
         assert!(matches!(events.try_recv(), Err(broadcast::error::TryRecvError::Empty)));
@@ -156,11 +156,11 @@ mod tests {
 
     #[tokio::test]
     async fn subscription_updates_finish_after_covered_events_and_channel_closure() {
-        let running = Application::new(AppConfig::default(), vec![]).spawn();
-        let app = running.handle();
-        let mut events = app.subscribe();
-        app.add_task(task("first")).await.unwrap();
-        let snapshot = app.get_snapshot().await.unwrap();
+        let running = Monitor::new(MonitorConfig::default(), vec![]).spawn();
+        let handle = running.handle();
+        let mut events = handle.subscribe();
+        handle.add_task(task("first")).await.unwrap();
+        let snapshot = handle.get_snapshot().await.unwrap();
         running.shutdown().await.unwrap();
 
         assert!(!wait_for_update(&snapshot, &mut events).await);
@@ -168,15 +168,15 @@ mod tests {
 
     #[tokio::test]
     async fn subscription_updates_request_refresh_after_lagging() {
-        let running = Application::new(AppConfig::default(), vec![]).spawn();
-        let app = running.handle();
-        let mut source_events = app.subscribe();
+        let running = Monitor::new(MonitorConfig::default(), vec![]).spawn();
+        let handle = running.handle();
+        let mut source_events = handle.subscribe();
         let (sender, mut events) = broadcast::channel(1);
         for name in ["first", "second", "third"] {
-            app.add_task(task(name)).await.unwrap();
+            handle.add_task(task(name)).await.unwrap();
             sender.send(source_events.recv().await.unwrap()).unwrap();
         }
-        let snapshot = app.get_snapshot().await.unwrap();
+        let snapshot = handle.get_snapshot().await.unwrap();
         drop(sender);
 
         assert!(wait_for_update(&snapshot, &mut events).await);
@@ -186,11 +186,11 @@ mod tests {
 
     #[tokio::test]
     async fn subscription_updates_request_refresh_when_the_application_changes() {
-        let running = Application::new(AppConfig::default(), vec![]).spawn();
-        let app = running.handle();
-        app.add_task(task("first")).await.unwrap();
-        let snapshot = app.get_snapshot().await.unwrap();
-        let other_running = Application::new(AppConfig::default(), vec![]).spawn();
+        let running = Monitor::new(MonitorConfig::default(), vec![]).spawn();
+        let handle = running.handle();
+        handle.add_task(task("first")).await.unwrap();
+        let snapshot = handle.get_snapshot().await.unwrap();
+        let other_running = Monitor::new(MonitorConfig::default(), vec![]).spawn();
         let other = other_running.handle();
         let mut events = other.subscribe();
         other.add_task(task("other")).await.unwrap();

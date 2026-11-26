@@ -31,11 +31,11 @@ The CLI hosts the service through `tctl poll`, loads its configuration, and
 displays live results. [Monitor API](crates/tools-core/src/monitor/mod.rs) ·
 [CLI entry point](crates/tools-cli/src/commands/poll/mod.rs)
 
-`Application::new` prepares the Monitor, and `Application::spawn` starts it as a
-Tokio task. `RunningApplication` owns that execution and its shutdown. A cloneable
-`ApplicationHandle` sends task commands and snapshot requests through the
+`Monitor::new` prepares the Monitor, and `Monitor::spawn` starts it as a
+Tokio task. `RunningMonitor` owns that execution and its shutdown. A cloneable
+`MonitorHandle` sends task commands and snapshot requests through the
 orchestrator's queue and lets consumers subscribe to events.
-[Application API](crates/tools-core/src/monitor/runtime/app.rs)
+[Monitor API](crates/tools-core/src/monitor/runtime/app.rs)
 
 | Component | Responsibility |
 |---|---|

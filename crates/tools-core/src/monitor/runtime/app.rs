@@ -14,7 +14,7 @@ use crate::monitor::{
     event::MonitorEvent,
     runtime::{
         command::Command,
-        error::{ApplicationError, MonitorCommandError},
+        error::{MonitorCommandError, MonitorError},
         orchestrator::{Orchestrator, QueuedMessage},
         restart_policy::RestartPolicy,
     },
@@ -23,22 +23,22 @@ use crate::monitor::{
 };
 
 #[derive(Clone, Copy, Debug, Display, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct ApplicationId(Uuid);
+pub struct MonitorId(Uuid);
 
-impl ApplicationId {
+impl MonitorId {
     pub fn generate() -> Self {
         Self(Uuid::new_v4())
     }
 }
 
-pub struct AppConfig {
+pub struct MonitorConfig {
     pub restart: RestartPolicy,
-    /// Capacity of the command and report queue used by [`Application::new`].
+    /// Capacity of the command and report queue used by [`Monitor::new`].
     /// Defaults to 4096 messages.
     pub ordered_queue_capacity: NonZeroUsize,
 }
 
-impl Default for AppConfig {
+impl Default for MonitorConfig {
     fn default() -> Self {
         Self {
             restart: RestartPolicy::default(),
@@ -58,37 +58,37 @@ pub struct InitialTask {
 
 /// A prepared monitor, before it is started.
 ///
-/// `Application::new` is synchronous, assigns ids to the initial tasks, and does
-/// not touch the network. Subscribe before [`Application::spawn`] to receive startup
+/// `Monitor::new` is synchronous, assigns ids to the initial tasks, and does
+/// not touch the network. Subscribe before [`Monitor::spawn`] to receive startup
 /// events through the bounded event stream.
 ///
 /// # Example
 ///
 /// ```
-/// use tools_core::monitor::{AppConfig, Application};
+/// use tools_core::monitor::{MonitorConfig, Monitor};
 ///
-/// let app = Application::new(AppConfig::default(), vec![]);
-/// let sub = app.subscribe_with_snapshot();
+/// let monitor = Monitor::new(MonitorConfig::default(), vec![]);
+/// let sub = monitor.subscribe_with_snapshot();
 /// assert_eq!(sub.snapshot.tasks.len(), 0);
 /// ```
 #[must_use]
-pub struct Application {
+pub struct Monitor {
     orchestrator: Orchestrator,
-    handle: ApplicationHandle,
+    handle: MonitorHandle,
     task_ids: Vec<TaskId>,
 }
 
 #[derive(Clone)]
-pub struct ApplicationHandle {
-    uid: ApplicationId,
+pub struct MonitorHandle {
+    id: MonitorId,
     cmd_tx: ChannelSender<QueuedMessage>,
     live_tx: broadcast::WeakSender<MonitorEvent>,
 }
 
 #[must_use]
-pub struct RunningApplication {
-    handle: ApplicationHandle,
-    join: JoinHandle<Result<(), ApplicationError>>,
+pub struct RunningMonitor {
+    handle: MonitorHandle,
+    join: JoinHandle<Result<(), MonitorError>>,
 }
 
 /// A monitor snapshot paired with the subsequent event stream.
@@ -100,15 +100,15 @@ pub struct MonitorSubscription {
     pub events: broadcast::Receiver<MonitorEvent>,
 }
 
-impl Application {
+impl Monitor {
     /// Prepares the monitor and its command and report queue.
     ///
     /// # Panics
     ///
     /// Panics if the queue capacity exceeds [`tokio::sync::Semaphore::MAX_PERMITS`].
-    pub fn new(config: AppConfig, tasks: Vec<InitialTask>) -> Self {
-        let uid = ApplicationId::generate();
-        let (orchestrator, handle, task_ids) = Orchestrator::new(uid, config, tasks);
+    pub fn new(config: MonitorConfig, tasks: Vec<InitialTask>) -> Self {
+        let id = MonitorId::generate();
+        let (orchestrator, handle, task_ids) = Orchestrator::new(id, config, tasks);
         Self {
             orchestrator,
             handle,
@@ -116,7 +116,7 @@ impl Application {
         }
     }
 
-    pub const fn id(&self) -> &ApplicationId {
+    pub const fn id(&self) -> &MonitorId {
         self.handle.id()
     }
 
@@ -135,52 +135,52 @@ impl Application {
         }
     }
 
-    pub fn spawn(self) -> RunningApplication {
-        RunningApplication {
+    pub fn spawn(self) -> RunningMonitor {
+        RunningMonitor {
             handle: self.handle,
             join: tokio::spawn(self.orchestrator.run()),
         }
     }
 }
 
-impl RunningApplication {
-    pub fn handle(&self) -> ApplicationHandle {
+impl RunningMonitor {
+    pub fn handle(&self) -> MonitorHandle {
         self.handle.clone()
     }
 
     /// Requests shutdown and returns the monitor's outcome after its workers have exited.
     ///
-    /// A monitor that stopped on queue saturation returns [`ApplicationError::QueueFull`].
-    pub async fn shutdown(mut self) -> Result<(), ApplicationError> {
+    /// A monitor that stopped on queue saturation returns [`MonitorError::QueueFull`].
+    pub async fn shutdown(mut self) -> Result<(), MonitorError> {
         let result = self.handle.shutdown().await;
         (&mut self.join)
             .await
-            .map_err(|error| ApplicationError::Runtime(Arc::new(error)))??;
-        result.map_err(ApplicationError::from)
+            .map_err(|error| MonitorError::Runtime(Arc::new(error)))??;
+        result.map_err(MonitorError::from)
     }
 }
 
-impl Drop for RunningApplication {
+impl Drop for RunningMonitor {
     fn drop(&mut self) {
         self.join.abort();
     }
 }
 
-impl ApplicationHandle {
+impl MonitorHandle {
     pub(super) fn new(
-        uid: ApplicationId,
+        id: MonitorId,
         cmd_tx: ChannelSender<QueuedMessage>,
         live_tx: broadcast::WeakSender<MonitorEvent>,
     ) -> Self {
         Self {
-            uid,
+            id,
             cmd_tx,
             live_tx,
         }
     }
 
-    pub const fn id(&self) -> &ApplicationId {
-        &self.uid
+    pub const fn id(&self) -> &MonitorId {
+        &self.id
     }
 
     pub async fn add_task(&self, spec: TaskConfig) -> Result<TaskId, MonitorCommandError> {
@@ -315,7 +315,7 @@ mod tests {
     use crate::{
         monitor::{
             event::EventData,
-            runtime::{AppConfig, Application, InitialTask, error::MonitorCommandError},
+            runtime::{InitialTask, Monitor, MonitorConfig, error::MonitorCommandError},
             scenario::{PollSchedule, ScenarioSpec, SnmpGetScenarioSpec},
             task::{RunLimit, TaskConfig, TaskStatus},
         },
@@ -345,8 +345,8 @@ mod tests {
 
     #[test]
     fn construction_prepares_tasks_without_a_tokio_runtime() {
-        let application = Application::new(
-            AppConfig::default(),
+        let monitor = Monitor::new(
+            MonitorConfig::default(),
             ["first", "second"]
                 .into_iter()
                 .map(|name| InitialTask {
@@ -355,8 +355,8 @@ mod tests {
                 })
                 .collect(),
         );
-        let mut subscription = application.subscribe_with_snapshot();
-        assert_eq!(subscription.snapshot.application_id, *application.id());
+        let mut subscription = monitor.subscribe_with_snapshot();
+        assert_eq!(subscription.snapshot.monitor_id, *monitor.id());
         assert_eq!(subscription.snapshot.next_seq, 0);
         assert_eq!(subscription.snapshot.tasks.len(), 2);
         assert_eq!(
@@ -379,7 +379,7 @@ mod tests {
             .iter()
             .map(|task| task.id)
             .collect();
-        assert_eq!(application.task_ids(), ids);
+        assert_eq!(monitor.task_ids(), ids);
         assert_ne!(ids[0], ids[1]);
         assert!(
             subscription
@@ -393,7 +393,7 @@ mod tests {
             Err(broadcast::error::TryRecvError::Empty)
         ));
 
-        drop(application);
+        drop(monitor);
         assert!(matches!(
             subscription.events.try_recv(),
             Err(broadcast::error::TryRecvError::Closed)
@@ -402,21 +402,21 @@ mod tests {
 
     #[tokio::test]
     async fn subscription_before_spawn_observes_commands_from_cloned_handles() {
-        let application = Application::new(AppConfig::default(), vec![]);
-        let mut subscription = application.subscribe_with_snapshot();
-        let running = application.spawn();
-        let app = running.handle();
-        let other = app.clone();
+        let monitor = Monitor::new(MonitorConfig::default(), vec![]);
+        let mut subscription = monitor.subscribe_with_snapshot();
+        let running = monitor.spawn();
+        let handle = running.handle();
+        let other = handle.clone();
 
         let id = other.add_task(spec("first")).await.unwrap();
         let added = subscription.events.recv().await.unwrap();
         assert_eq!(added.metadata.seq, subscription.snapshot.next_seq);
-        assert_eq!(added.metadata.application_id, subscription.snapshot.application_id);
+        assert_eq!(added.metadata.monitor_id, subscription.snapshot.monitor_id);
         assert_eq!(added.metadata.task_id, id);
         assert!(matches!(added.data, EventData::TaskRegistered(_)));
-        assert_eq!(app.get_snapshot().await.unwrap().tasks[0].id, id);
+        assert_eq!(handle.get_snapshot().await.unwrap().tasks[0].id, id);
 
-        app.remove_task(id).await.unwrap();
+        handle.remove_task(id).await.unwrap();
         assert!(other.get_snapshot().await.unwrap().tasks.is_empty());
         assert!(matches!(subscription.events.recv().await.unwrap().data, EventData::TaskRemoved));
         running.shutdown().await.unwrap();
@@ -429,17 +429,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dropping_running_application_closes_events_with_handles_alive() {
-        let application = Application::new(AppConfig::default(), vec![]);
-        let mut events = application.subscribe();
-        let running = application.spawn();
-        let app = running.handle();
-        app.get_snapshot().await.unwrap();
+    async fn dropping_running_monitor_closes_events_with_handles_alive() {
+        let monitor = Monitor::new(MonitorConfig::default(), vec![]);
+        let mut events = monitor.subscribe();
+        let running = monitor.spawn();
+        let handle = running.handle();
+        handle.get_snapshot().await.unwrap();
 
         drop(running);
         timeout(Duration::from_secs(1), async {
             assert!(matches!(events.recv().await, Err(broadcast::error::RecvError::Closed)));
-            assert!(matches!(app.get_snapshot().await, Err(MonitorCommandError::ChannelClosed)));
+            assert!(matches!(handle.get_snapshot().await, Err(MonitorCommandError::ChannelClosed)));
         })
         .await
         .unwrap();
@@ -447,19 +447,19 @@ mod tests {
 
     #[tokio::test]
     async fn subscription_returns_all_registered_tasks_before_the_next_event() {
-        let running = Application::new(AppConfig::default(), vec![]).spawn();
-        let app = running.handle();
-        let first = app.add_task(spec("first")).await.unwrap();
-        let second = app.add_task(spec("second")).await.unwrap();
-        let mut subscription = app.subscribe_with_snapshot().await.unwrap();
-        assert_eq!(subscription.snapshot.application_id, *app.id());
+        let running = Monitor::new(MonitorConfig::default(), vec![]).spawn();
+        let handle = running.handle();
+        let first = handle.add_task(spec("first")).await.unwrap();
+        let second = handle.add_task(spec("second")).await.unwrap();
+        let mut subscription = handle.subscribe_with_snapshot().await.unwrap();
+        assert_eq!(subscription.snapshot.monitor_id, *handle.id());
         assert_eq!(subscription.snapshot.next_seq, 2);
         assert_eq!(subscription.snapshot.tasks.len(), 2);
         assert_eq!(subscription.snapshot.tasks[0].id, first);
         assert_eq!(subscription.snapshot.tasks[1].id, second);
         assert!(subscription.events.try_recv().is_err());
 
-        app.remove_task(first).await.unwrap();
+        handle.remove_task(first).await.unwrap();
         let event = subscription.events.recv().await.unwrap();
         assert_eq!(event.metadata.seq, subscription.snapshot.next_seq);
         assert_eq!(event.metadata.task_id, first);
@@ -468,17 +468,17 @@ mod tests {
 
     #[tokio::test]
     async fn add_then_snapshot_then_remove() {
-        let running = Application::new(AppConfig::default(), vec![]).spawn();
-        let app = running.handle();
-        let id = app.add_task(spec("t-1")).await.unwrap();
+        let running = Monitor::new(MonitorConfig::default(), vec![]).spawn();
+        let handle = running.handle();
+        let id = handle.add_task(spec("t-1")).await.unwrap();
 
-        let snap = app.get_snapshot().await.unwrap();
+        let snap = handle.get_snapshot().await.unwrap();
         assert_eq!(snap.tasks.len(), 1);
         assert_eq!(snap.tasks[0].id, id);
         assert_eq!(snap.tasks[0].status, TaskStatus::Idle);
 
-        app.remove_task(id).await.unwrap();
-        let snap = app.get_snapshot().await.unwrap();
+        handle.remove_task(id).await.unwrap();
+        let snap = handle.get_snapshot().await.unwrap();
         assert!(snap.tasks.is_empty());
         running.shutdown().await.unwrap();
     }

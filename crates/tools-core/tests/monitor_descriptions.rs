@@ -3,7 +3,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tools_core::{
     monitor::{
-        AppConfig, Application, EventData, InitialTask, PollSchedule, RunLimit,
+        EventData, InitialTask, Monitor, MonitorConfig, PollSchedule, RunLimit,
         ScenarioDescription, ScenarioSpec, SpecRevision, TaskConfig, TaskConfigurationSnapshot,
         TaskDescription,
     },
@@ -137,9 +137,9 @@ fn set_description_retains_binary_values_and_excludes_both_communities() {
 
 #[tokio::test]
 async fn queued_descriptions_keep_each_revision_after_consecutive_updates_and_removal() {
-    let application = Application::new(AppConfig::default(), vec![]);
-    let mut recorded = application.subscribe();
-    let running = application.spawn();
+    let monitor = Monitor::new(MonitorConfig::default(), vec![]);
+    let mut recorded = monitor.subscribe();
+    let running = monitor.spawn();
     let handle = running.handle();
     let mut subscription = handle.subscribe_with_snapshot().await.unwrap();
     let configs = [get_task("initial"), set_task("updated"), get_task("final")];
@@ -221,18 +221,14 @@ fn task_snapshot_describes_custom_requests_and_owns_its_configuration() {
         4,
     )
     .unwrap();
-    let application = Application::new(
-        AppConfig::default(),
+    let monitor = Monitor::new(
+        MonitorConfig::default(),
         vec![InitialTask {
             config,
             limit: RunLimit::Unlimited,
         }],
     );
-    let mut snapshot = application
-        .subscribe_with_snapshot()
-        .snapshot
-        .tasks
-        .remove(0);
+    let mut snapshot = monitor.subscribe_with_snapshot().snapshot.tasks.remove(0);
     let record = serde_json::to_value(&snapshot.configuration).unwrap();
     assert_no_credentials(&record);
     assert!(!record.to_string().contains("parser"));
@@ -248,10 +244,6 @@ fn task_snapshot_describes_custom_requests_and_owns_its_configuration() {
     oids.clear();
     snapshot.configuration.description.name = "local edit".to_string();
 
-    let fresh = application
-        .subscribe_with_snapshot()
-        .snapshot
-        .tasks
-        .remove(0);
+    let fresh = monitor.subscribe_with_snapshot().snapshot.tasks.remove(0);
     assert_eq!(serde_json::to_value(fresh.configuration).unwrap(), record);
 }

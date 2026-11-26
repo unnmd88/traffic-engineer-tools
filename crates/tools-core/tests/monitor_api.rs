@@ -2,12 +2,12 @@ use std::{num::NonZeroU64, time::Duration};
 
 use tools_core::{
     monitor::{
-        AppConfig, Application, ApplicationError, ApplicationHandle, ApplicationId, EventData,
-        EventMeta, ExecutionMetrics, Generation, InitialTask, MonitorCommandError, MonitorEvent,
+        EventData, EventMeta, ExecutionMetrics, Generation, InitialTask, Monitor,
+        MonitorCommandError, MonitorConfig, MonitorError, MonitorEvent, MonitorHandle, MonitorId,
         MonitorSnapshot, MonitorSubscription, PollSchedule, RestartPolicy, RunLimit,
-        RunningApplication, ScenarioDescription, ScenarioExecution, ScenarioSpec,
-        SnmpGetScenarioSpec, SnmpGetSpec, SnmpSetScenarioSpec, SnmpSetSpec, SpecRevision,
-        TaskConfig, TaskConfigurationSnapshot, TaskId, TaskSnapshot, TaskStatus,
+        RunningMonitor, ScenarioDescription, ScenarioExecution, ScenarioSpec, SnmpGetScenarioSpec,
+        SnmpGetSpec, SnmpSetScenarioSpec, SnmpSetSpec, SpecRevision, TaskConfig,
+        TaskConfigurationSnapshot, TaskId, TaskSnapshot, TaskStatus,
     },
     polling::AttemptConfig,
 };
@@ -30,11 +30,11 @@ fn task(name: &str, set: bool) -> TaskConfig {
 }
 
 #[test]
-fn prepared_application_exposes_configuration_and_snapshot_types() {
-    let application = Application::new(
-        AppConfig {
+fn prepared_monitor_exposes_configuration_and_snapshot_types() {
+    let monitor = Monitor::new(
+        MonitorConfig {
             restart: RestartPolicy::default(),
-            ..AppConfig::default()
+            ..MonitorConfig::default()
         },
         vec![
             InitialTask {
@@ -47,10 +47,10 @@ fn prepared_application_exposes_configuration_and_snapshot_types() {
             },
         ],
     );
-    let id: &ApplicationId = application.id();
-    let subscription: MonitorSubscription = application.subscribe_with_snapshot();
+    let id: &MonitorId = monitor.id();
+    let subscription: MonitorSubscription = monitor.subscribe_with_snapshot();
     let snapshot: MonitorSnapshot = subscription.snapshot;
-    assert_eq!(snapshot.application_id, *id);
+    assert_eq!(snapshot.monitor_id, *id);
     assert_eq!(snapshot.tasks.len(), 2);
 
     for (index, view) in snapshot.tasks.iter().enumerate() {
@@ -60,7 +60,7 @@ fn prepared_application_exposes_configuration_and_snapshot_types() {
         let revision: SpecRevision = configuration.revision;
         let metrics: ExecutionMetrics = view.metrics;
         let history: &[ScenarioExecution] = &view.history;
-        assert_eq!(task_id, application.task_ids()[index]);
+        assert_eq!(task_id, monitor.task_ids()[index]);
         assert_eq!(revision, SpecRevision::new(1));
         assert_eq!(view.status, TaskStatus::Idle);
         assert_eq!(view.run_limit, None);
@@ -85,14 +85,14 @@ fn prepared_application_exposes_configuration_and_snapshot_types() {
 
 #[tokio::test]
 async fn handle_updates_configuration_and_publishes_public_events() {
-    let running: RunningApplication = Application::new(AppConfig::default(), vec![]).spawn();
-    let handle: ApplicationHandle = running.handle();
+    let running: RunningMonitor = Monitor::new(MonitorConfig::default(), vec![]).spawn();
+    let handle: MonitorHandle = running.handle();
     let mut subscription = handle.subscribe_with_snapshot().await.unwrap();
     let id = handle.add_task(task("initial", false)).await.unwrap();
     let initial = handle.get_snapshot().await.unwrap().tasks.remove(0);
     let event: MonitorEvent = subscription.events.recv().await.unwrap();
     let metadata: EventMeta = event.metadata;
-    assert_eq!(metadata.application_id, *handle.id());
+    assert_eq!(metadata.monitor_id, *handle.id());
     let generation: Generation = metadata.generation;
     assert_eq!(generation, Generation::first());
     assert_eq!(metadata.seq, subscription.snapshot.next_seq);
@@ -132,8 +132,8 @@ async fn handle_updates_configuration_and_publishes_public_events() {
     handle.remove_task(id).await.unwrap();
     let error: MonitorCommandError = handle.remove_task(id).await.unwrap_err();
     assert!(matches!(error, MonitorCommandError::TaskNotFound(missing) if missing == id));
-    let error: ApplicationError = error.into();
-    assert!(matches!(error, ApplicationError::Command(_)));
+    let error: MonitorError = error.into();
+    assert!(matches!(error, MonitorError::Command(_)));
     running.shutdown().await.unwrap();
     assert!(matches!(handle.get_snapshot().await, Err(MonitorCommandError::ChannelClosed)));
 }
@@ -162,7 +162,7 @@ async fn one_registered_task_can_start_again_with_a_different_limit() {
         AttemptConfig::try_new(Duration::from_secs(1), 0, Duration::ZERO).unwrap(),
     )
     .unwrap();
-    let running = Application::new(AppConfig::default(), vec![]).spawn();
+    let running = Monitor::new(MonitorConfig::default(), vec![]).spawn();
     let handle = running.handle();
     let config = TaskConfig::try_new("get".to_string(), scenario, 3).unwrap();
     let id = handle.add_task(config.clone()).await.unwrap();
@@ -275,16 +275,16 @@ async fn preparation_is_observable_before_scn_returns_and_available_to_other_sub
     )
     .unwrap();
     let config = TaskConfig::try_new("prepare".to_string(), scenario, 3).unwrap();
-    let application = Application::new(
-        AppConfig::default(),
+    let monitor = Monitor::new(
+        MonitorConfig::default(),
         vec![InitialTask {
             config,
             limit: RunLimit::Runs(NonZeroU64::MIN),
         }],
     );
-    let mut recorded = application.subscribe();
-    let mut events = application.subscribe();
-    let running = application.spawn();
+    let mut recorded = monitor.subscribe();
+    let mut events = monitor.subscribe();
+    let running = monitor.spawn();
     let handle = running.handle();
     let mut observed = Vec::new();
     loop {
@@ -369,7 +369,7 @@ async fn preparation_is_observable_before_scn_returns_and_available_to_other_sub
 async fn subscription_recovers_from_lag_during_concurrent_changes() {
     use tokio::sync::broadcast::error::RecvError;
 
-    let running = Application::new(AppConfig::default(), vec![]).spawn();
+    let running = Monitor::new(MonitorConfig::default(), vec![]).spawn();
     let handle = running.handle();
     let first_config = task("first", false);
     let first = handle.add_task(first_config.clone()).await.unwrap();

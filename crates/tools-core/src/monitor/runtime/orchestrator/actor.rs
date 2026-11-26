@@ -14,11 +14,10 @@ use super::{
     queue_pressure::{QueuePressure, WARNING_DEPTH},
 };
 use crate::monitor::{
-    AppConfig, ApplicationError, ApplicationHandle, ApplicationId, EventData, EventMeta,
-    Generation, InitialTask, MonitorCommandError, MonitorEvent, MonitorSnapshot,
-    MonitorSubscription, OperationFinished, RestartPlan, RestartPolicy, RunLimit,
-    ScenarioExecution, ScenarioFailure, TaskCommandKind, TaskConfig, TaskDescription, TaskId,
-    TaskStatus, TaskTransitionCause,
+    EventData, EventMeta, Generation, InitialTask, MonitorCommandError, MonitorConfig,
+    MonitorError, MonitorEvent, MonitorHandle, MonitorId, MonitorSnapshot, MonitorSubscription,
+    OperationFinished, RestartPlan, RestartPolicy, RunLimit, ScenarioExecution, ScenarioFailure,
+    TaskCommandKind, TaskConfig, TaskDescription, TaskId, TaskStatus, TaskTransitionCause,
     channel::ChannelSender,
     scenario::{
         RunBudget, RunMode, ScenarioChannels, ScenarioContext, ScenarioExit, ScenarioUpdate,
@@ -59,7 +58,7 @@ impl From<ScenarioUpdate> for QueuedMessage {
 }
 
 pub(in crate::monitor::runtime) struct Orchestrator {
-    id: ApplicationId,
+    id: MonitorId,
     next_id: u64,
     seq: u64,
     entries: BTreeMap<TaskId, Entry>,
@@ -77,15 +76,15 @@ pub(in crate::monitor::runtime) struct Orchestrator {
 
 impl Orchestrator {
     pub(in crate::monitor::runtime) fn new(
-        id: ApplicationId,
-        config: AppConfig,
+        id: MonitorId,
+        config: MonitorConfig,
         tasks: Vec<InitialTask>,
-    ) -> (Self, ApplicationHandle, Vec<TaskId>) {
+    ) -> (Self, MonitorHandle, Vec<TaskId>) {
         let (tx, rx) = mpsc::channel(config.ordered_queue_capacity.get());
         let (saturation, saturated) = watch::channel(false);
         let tx = ChannelSender::monitored(tx, id, saturation);
         let (events, _) = broadcast::channel(1024);
-        let handle = ApplicationHandle::new(id, tx.clone(), events.downgrade());
+        let handle = MonitorHandle::new(id, tx.clone(), events.downgrade());
         let mut actor = Self {
             id,
             next_id: 1,
@@ -119,14 +118,14 @@ impl Orchestrator {
 
     pub(in crate::monitor::runtime) fn snapshot(&self) -> MonitorSnapshot {
         MonitorSnapshot {
-            application_id: self.id,
+            monitor_id: self.id,
             next_seq: self.seq,
             tasks: self.entries.values().map(Entry::snapshot).collect(),
         }
     }
 
-    #[tracing::instrument(name = "monitor", skip_all, fields(application_id = %self.id))]
-    pub(in crate::monitor::runtime) async fn run(mut self) -> Result<(), ApplicationError> {
+    #[tracing::instrument(name = "monitor", skip_all, fields(monitor_id = %self.id))]
+    pub(in crate::monitor::runtime) async fn run(mut self) -> Result<(), MonitorError> {
         let initial = std::mem::take(&mut self.initial);
         for &(id, _) in &initial {
             self.registered(id);
@@ -165,7 +164,7 @@ impl Orchestrator {
             let _ = reply.send(());
         }
         if *self.saturated.borrow() {
-            return Err(ApplicationError::QueueFull { capacity });
+            return Err(MonitorError::QueueFull { capacity });
         }
         Ok(())
     }
@@ -206,7 +205,7 @@ impl Orchestrator {
     fn publish(&mut self, id: TaskId, data: EventData) {
         let entry = &self.entries[&id];
         let metadata = EventMeta {
-            application_id: self.id,
+            monitor_id: self.id,
             task_id: id,
             seq: self.seq,
             at: Utc::now(),
@@ -642,7 +641,7 @@ mod tests {
     use super::*;
     use crate::{
         monitor::{
-            Application, OperationCompletion, OperationContext, OperationId, PollSchedule,
+            Monitor, OperationCompletion, OperationContext, OperationId, PollSchedule,
             ScenarioBuildError, ScenarioExecutionError, ScenarioOutcome, ScenarioSpec, SnmpGetSpec,
         },
         polling::{AttemptConfig, AttemptOutcome, PollOutcome},
@@ -667,7 +666,7 @@ mod tests {
 
     struct ControlledRun {
         actor: Orchestrator,
-        handle: ApplicationHandle,
+        handle: MonitorHandle,
         context: ScenarioContext,
         finish: oneshot::Sender<ScenarioExit>,
         dropped: oneshot::Receiver<()>,
@@ -675,7 +674,7 @@ mod tests {
 
     fn controlled(limit: RunLimit) -> ControlledRun {
         let (mut actor, handle, _) =
-            Orchestrator::new(ApplicationId::generate(), AppConfig::default(), vec![]);
+            Orchestrator::new(MonitorId::generate(), MonitorConfig::default(), vec![]);
         let id = actor.register(config());
         let entry = actor.entries.get_mut(&id).unwrap();
         entry.task.begin_run(limit);
@@ -947,7 +946,7 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(5), actor.run())
                 .await
                 .unwrap(),
-            Err(ApplicationError::QueueFull { capacity: 4096 })
+            Err(MonitorError::QueueFull { capacity: 4096 })
         ));
         assert!(matches!(add.await, Err(MonitorCommandError::ChannelClosed)));
         assert!(matches!(events.try_recv().unwrap().data, EventData::OperationFinished(result)
@@ -958,13 +957,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn running_application_returns_the_configured_capacity_on_saturation() {
+    async fn running_monitor_returns_the_configured_capacity_on_saturation() {
         const CAPACITY: usize = 4;
-        let config = AppConfig {
+        let config = MonitorConfig {
             ordered_queue_capacity: NonZeroUsize::new(CAPACITY).unwrap(),
-            ..AppConfig::default()
+            ..MonitorConfig::default()
         };
-        let running = Application::new(config, vec![]).spawn();
+        let running = Monitor::new(config, vec![]).spawn();
         let handle = running.handle();
         for _ in 0..CAPACITY {
             assert!(poll!(Box::pin(handle.get_snapshot())).is_pending());
@@ -977,7 +976,7 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(5), running.shutdown())
                 .await
                 .unwrap(),
-            Err(ApplicationError::QueueFull { capacity: CAPACITY })
+            Err(MonitorError::QueueFull { capacity: CAPACITY })
         ));
     }
 
@@ -1067,7 +1066,7 @@ mod tests {
     #[tokio::test]
     async fn shutdown_rejects_queued_commands_and_leaves_pending_events_for_subscribers() {
         let (actor, handle, _) =
-            Orchestrator::new(ApplicationId::generate(), AppConfig::default(), vec![]);
+            Orchestrator::new(MonitorId::generate(), MonitorConfig::default(), vec![]);
         let mut events = handle.subscribe();
         let mut first = Box::pin(handle.add_task(config()));
         let mut second = Box::pin(handle.add_task(config()));

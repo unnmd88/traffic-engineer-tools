@@ -7,7 +7,7 @@ use std::{num::NonZeroU64, time::Duration};
 
 use tools_core::{
     monitor::{
-        AppConfig, Application, EventData, InitialTask, PollSchedule, RunLimit, ScenarioSpec,
+        EventData, InitialTask, Monitor, MonitorConfig, PollSchedule, RunLimit, ScenarioSpec,
         TaskConfig, TaskStatus,
     },
     polling::AttemptConfig,
@@ -34,19 +34,19 @@ async fn main() -> anyhow::Result<()> {
     )?;
     let task = TaskConfig::try_new("sysDescr".to_string(), scenario, 3)?;
 
-    // 2. Assemble the application and subscribe BEFORE start so no event is missed.
-    let app = Application::new(
-        AppConfig::default(),
+    // 2. Assemble the monitor and subscribe BEFORE start so no event is missed.
+    let monitor = Monitor::new(
+        MonitorConfig::default(),
         vec![InitialTask {
             config: task,
             limit: RunLimit::Runs(NonZeroU64::new(3).unwrap()),
         }],
     );
-    let mut sub = app.subscribe_with_snapshot();
+    let mut sub = monitor.subscribe_with_snapshot();
     println!("snapshot before start: {} task(s)", sub.snapshot.tasks.len());
 
     // 3. Start and take a handle for commands and snapshots.
-    let running = app.spawn();
+    let running = monitor.spawn();
     let handle = running.handle();
 
     // 4. Read events until the task completes.

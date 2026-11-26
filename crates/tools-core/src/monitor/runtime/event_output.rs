@@ -8,7 +8,7 @@ pub(super) fn log_event(event: &MonitorEvent) {
         EventData::TaskStateChanged(transition) => match &transition.cause {
             TaskTransitionCause::Failure(failure) => match failure.as_ref() {
                 ScenarioFailure::Panicked { .. } => tracing::error!(
-                    application_id = %metadata.application_id,
+                    monitor_id = %metadata.monitor_id,
                     task_id = metadata.task_id.0,
                     generation = ?metadata.generation,
                     revision = metadata.revision.0,
@@ -17,7 +17,7 @@ pub(super) fn log_event(event: &MonitorEvent) {
                     "task state changed after a scenario panic"
                 ),
                 _ => tracing::warn!(
-                    application_id = %metadata.application_id,
+                    monitor_id = %metadata.monitor_id,
                     task_id = metadata.task_id.0,
                     generation = ?metadata.generation,
                     revision = metadata.revision.0,
@@ -27,7 +27,7 @@ pub(super) fn log_event(event: &MonitorEvent) {
                 ),
             },
             _ => tracing::info!(
-                application_id = %metadata.application_id,
+                monitor_id = %metadata.monitor_id,
                 task_id = metadata.task_id.0,
                 generation = ?metadata.generation,
                 revision = metadata.revision.0,
@@ -37,7 +37,7 @@ pub(super) fn log_event(event: &MonitorEvent) {
             ),
         },
         EventData::OperationStarted(operation) => tracing::debug!(
-            application_id = %metadata.application_id,
+            monitor_id = %metadata.monitor_id,
             task_id = metadata.task_id.0,
             generation = ?operation.context.generation,
             revision = operation.context.revision.0,
@@ -46,7 +46,7 @@ pub(super) fn log_event(event: &MonitorEvent) {
             "operation started"
         ),
         EventData::OperationFinished(OperationFinished { context, report }) => tracing::debug!(
-            application_id = %metadata.application_id,
+            monitor_id = %metadata.monitor_id,
             task_id = metadata.task_id.0,
             generation = ?context.generation,
             revision = context.revision.0,
@@ -57,7 +57,7 @@ pub(super) fn log_event(event: &MonitorEvent) {
         ),
         EventData::Preparation(_) => {}
         EventData::TaskRemoved => tracing::info!(
-            application_id = %metadata.application_id,
+            monitor_id = %metadata.monitor_id,
             task_id = metadata.task_id.0,
             generation = ?metadata.generation,
             revision = metadata.revision.0,
@@ -65,7 +65,7 @@ pub(super) fn log_event(event: &MonitorEvent) {
             "task removed"
         ),
         EventData::TaskRegistered(description) => tracing::info!(
-            application_id = %metadata.application_id,
+            monitor_id = %metadata.monitor_id,
             task_id = metadata.task_id.0,
             generation = ?metadata.generation,
             revision = metadata.revision.0,
@@ -74,7 +74,7 @@ pub(super) fn log_event(event: &MonitorEvent) {
             "task registered"
         ),
         EventData::TaskConfigurationChanged(description) => tracing::info!(
-            application_id = %metadata.application_id,
+            monitor_id = %metadata.monitor_id,
             task_id = metadata.task_id.0,
             generation = ?metadata.generation,
             revision = metadata.revision.0,
