@@ -8,7 +8,7 @@ mod snapshot;
 mod task;
 
 pub use crate::snmp::{RawSnmpOidItem, RawSnmpSetItem, SnmpGetSpec, SnmpQueryError, SnmpSetSpec};
-pub use coordination::{CoordinationError, Cycle, Epoch, Phase, PhaseSetResult, PhaseState};
+pub use coordination::{CoordinationError, Cycle, Epoch, Phase, PhaseState};
 pub use event::{EventData, EventMeta, MonitorEvent, OperationFinished, OperationStarted};
 pub use operation::{
     InterruptedAttempt, InterruptedOperationReport, OperationCancellationReason,

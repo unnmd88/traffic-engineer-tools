@@ -64,8 +64,6 @@ pub enum TaskTransitionCause {
     InitialStart,
     /// Preparation completed and execution became ready.
     ScenarioReady,
-    /// Applying a replacement configuration changed execution state.
-    ConfigurationChanged,
     /// The scenario finished according to its own completion condition.
     ScenarioCompleted,
     /// The task reached the run limit fixed at start.

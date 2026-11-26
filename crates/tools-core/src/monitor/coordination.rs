@@ -94,12 +94,6 @@ impl Epoch {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PhaseSetResult {
-    pub phase: u32,
-    pub ok: bool,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
