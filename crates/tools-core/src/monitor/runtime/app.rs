@@ -9,7 +9,6 @@ use uuid::Uuid;
 use crate::monitor::{
     event::MonitorEvent,
     runtime::{
-        MonitorSubscription,
         command::OrchestratorHandle,
         error::{ApplicationError, MonitorCommandError},
         orchestrator::Orchestrator,
@@ -85,6 +84,15 @@ pub struct ApplicationHandle {
 pub struct RunningApplication {
     handle: ApplicationHandle,
     join: JoinHandle<Result<(), ApplicationError>>,
+}
+
+/// A monitor snapshot paired with the subsequent event stream.
+#[derive(Debug)]
+pub struct MonitorSubscription {
+    /// The state captured when the subscription was opened.
+    pub snapshot: MonitorSnapshot,
+    /// The receiver for events published from the snapshot's sequence boundary.
+    pub events: broadcast::Receiver<MonitorEvent>,
 }
 
 impl Application {
