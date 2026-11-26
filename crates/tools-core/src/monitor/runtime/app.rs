@@ -4,7 +4,7 @@ use std::{num::NonZeroUsize, sync::Arc};
 
 use derive_more::Display;
 use tokio::{
-    sync::{broadcast, oneshot},
+    sync::{broadcast, mpsc::error::TrySendError, oneshot},
     task::JoinHandle,
 };
 use uuid::Uuid;
@@ -78,6 +78,11 @@ pub struct Monitor {
     task_ids: Vec<TaskId>,
 }
 
+/// A cloneable client for a running monitor.
+///
+/// Queued requests can fail with [`MonitorCommandError::QueueFull`] when the
+/// command and report queue saturates and the monitor starts shutting down.
+/// [`MonitorCommandError::ChannelClosed`] indicates a closed channel or a dropped reply.
 #[derive(Clone)]
 pub struct MonitorHandle {
     id: MonitorId,
@@ -235,8 +240,8 @@ impl MonitorHandle {
     ///
     /// # Errors
     ///
-    /// Returns [`MonitorCommandError::TaskNotFound`] for an unknown task or
-    /// [`MonitorCommandError::ChannelClosed`] if the monitor closes before replying.
+    /// Returns [`MonitorCommandError::TaskNotFound`] for an unknown task.
+    /// See [`MonitorHandle`] for errors common to queued requests.
     pub async fn stop_task(&self, task_id: TaskId) -> Result<(), MonitorCommandError> {
         self.request(|reply| Command::StopTask { task_id, reply })
             .await?
@@ -251,8 +256,8 @@ impl MonitorHandle {
     ///
     /// Returns [`MonitorCommandError::TaskUpdateWhileRunning`] during preparation,
     /// active execution, pause, or automatic restart. An unknown task returns
-    /// [`MonitorCommandError::TaskNotFound`]. If the monitor closes before replying,
-    /// returns [`MonitorCommandError::ChannelClosed`].
+    /// [`MonitorCommandError::TaskNotFound`]. See [`MonitorHandle`] for errors
+    /// common to queued requests.
     pub async fn update_task(
         &self,
         task_id: TaskId,
@@ -298,7 +303,12 @@ impl MonitorHandle {
         let (reply, response) = oneshot::channel();
         self.cmd_tx
             .send_while_running(build(reply))
-            .map_err(|_| MonitorCommandError::ChannelClosed)?;
+            .map_err(|error| match error {
+                TrySendError::Full(()) => MonitorCommandError::QueueFull {
+                    capacity: self.cmd_tx.max_capacity(),
+                },
+                TrySendError::Closed(()) => MonitorCommandError::ChannelClosed,
+            })?;
         response
             .await
             .map_err(|_| MonitorCommandError::ChannelClosed)

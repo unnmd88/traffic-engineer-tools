@@ -37,6 +37,15 @@ Tokio task. `RunningMonitor` owns that execution and its shutdown. A cloneable
 orchestrator's queue and lets consumers subscribe to events.
 [Monitor API](crates/tools-core/src/monitor/runtime/app.rs)
 
+When the shared command and report queue saturates, the monitor logs the
+saturation and starts shutting down. While the saturated queue remains open,
+the monitor rejects new requests, including snapshot reads, with
+`MonitorCommandError::QueueFull`. A closed channel or a dropped reply returns
+`MonitorCommandError::ChannelClosed`. After the workers exit, the monitor logs
+completion and `RunningMonitor::shutdown` returns `MonitorError::QueueFull`.
+Both queue errors report the configured capacity. The saturation and completion
+logs include the monitor ID and queue capacity.
+
 | Component | Responsibility |
 |---|---|
 | [Orchestrator](crates/tools-core/src/monitor/runtime/orchestrator/actor.rs) | Owns the task registry and running scenarios. Processes commands and scenario reports through one bounded queue, manages task lifecycles and restarts, and publishes events. |

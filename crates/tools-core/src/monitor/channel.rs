@@ -42,9 +42,13 @@ impl<T> ChannelSender<T> {
         Ok(())
     }
 
-    pub(super) fn send_while_running(&self, message: impl Into<T>) -> Result<(), SendError<()>> {
+    pub(super) fn send_while_running(&self, message: impl Into<T>) -> Result<(), TrySendError<()>> {
         self.reserve_while_running()?.send(message.into());
         Ok(())
+    }
+
+    pub(super) fn max_capacity(&self) -> usize {
+        self.sender.max_capacity()
     }
 
     pub(super) async fn reserve(&self) -> Result<mpsc::Permit<'_, T>, SendError<()>> {
@@ -56,11 +60,15 @@ impl<T> ChannelSender<T> {
     }
 
     /// Rejects new work on saturation, leaving reliable reservations available for results.
-    pub(super) fn reserve_while_running(&self) -> Result<mpsc::Permit<'_, T>, SendError<()>> {
+    pub(super) fn reserve_while_running(&self) -> Result<mpsc::Permit<'_, T>, TrySendError<()>> {
         if *self.saturated.borrow() {
-            return Err(SendError(()));
+            return if self.sender.is_closed() {
+                Err(TrySendError::Closed(()))
+            } else {
+                Err(TrySendError::Full(()))
+            };
         }
-        self.try_reserve().map_err(|_| SendError(()))
+        self.try_reserve()
     }
 
     fn try_reserve(&self) -> Result<mpsc::Permit<'_, T>, TrySendError<()>> {
@@ -72,7 +80,7 @@ impl<T> ChannelSender<T> {
         {
             tracing::error!(
                 monitor_id = %self.monitor_id,
-                capacity = self.sender.max_capacity(),
+                capacity = self.max_capacity(),
                 "ordered monitor queue is full; shutting down"
             );
         }

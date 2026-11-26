@@ -164,6 +164,11 @@ impl Orchestrator {
             let _ = reply.send(());
         }
         if *self.saturated.borrow() {
+            tracing::info!(
+                monitor_id = %self.id,
+                capacity,
+                "monitor shut down after queue saturation"
+            );
             return Err(MonitorError::QueueFull { capacity });
         }
         Ok(())
@@ -941,6 +946,11 @@ mod tests {
         assert!(dropped.await.is_err());
         assert!(*actor.saturated.borrow());
         drop(permits);
+        assert!(reserved.capacity() > 0);
+        assert!(matches!(
+            poll!(Box::pin(handle.get_snapshot())),
+            std::task::Poll::Ready(Err(MonitorCommandError::QueueFull { capacity: 4096 }))
+        ));
 
         assert!(matches!(
             tokio::time::timeout(Duration::from_secs(5), actor.run())
@@ -970,7 +980,7 @@ mod tests {
         }
         assert!(matches!(
             poll!(Box::pin(handle.get_snapshot())),
-            std::task::Poll::Ready(Err(MonitorCommandError::ChannelClosed))
+            std::task::Poll::Ready(Err(MonitorCommandError::QueueFull { capacity: CAPACITY }))
         ));
         assert!(matches!(
             tokio::time::timeout(Duration::from_secs(5), running.shutdown())
@@ -978,6 +988,7 @@ mod tests {
                 .unwrap(),
             Err(MonitorError::QueueFull { capacity: CAPACITY })
         ));
+        assert!(matches!(handle.get_snapshot().await, Err(MonitorCommandError::ChannelClosed)));
     }
 
     #[tokio::test(start_paused = true)]

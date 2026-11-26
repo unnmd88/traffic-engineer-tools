@@ -33,6 +33,13 @@ pub enum MonitorCommandError {
         /// The task's status when the update was checked.
         status: TaskStatus,
     },
+    /// The monitor rejected the command before enqueueing it because the queue saturated.
+    #[error("monitor rejected the command due to queue saturation (capacity: {capacity} messages)")]
+    QueueFull {
+        /// The number of slots in the command and report queue.
+        capacity: usize,
+    },
+    /// The monitor's command channel is closed or the response was dropped.
     #[error("monitor command channel closed")]
     ChannelClosed,
 }
