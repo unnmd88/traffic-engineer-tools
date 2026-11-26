@@ -30,7 +30,7 @@ fn config() -> TaskConfig {
 
 struct ControlledRun {
     actor: Orchestrator,
-    handle: OrchestratorHandle,
+    handle: ApplicationHandle,
     context: ScenarioContext,
     finish: oneshot::Sender<ScenarioExit>,
     dropped: oneshot::Receiver<()>,

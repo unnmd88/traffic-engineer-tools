@@ -3,15 +3,19 @@ use serde::{Deserialize, Serialize};
 use std::{num::NonZeroUsize, sync::Arc};
 
 use derive_more::Display;
-use tokio::{sync::broadcast, task::JoinHandle};
+use tokio::{
+    sync::{broadcast, oneshot},
+    task::JoinHandle,
+};
 use uuid::Uuid;
 
 use crate::monitor::{
+    channel::ChannelSender,
     event::MonitorEvent,
     runtime::{
-        command::OrchestratorHandle,
+        command::Command,
         error::{ApplicationError, MonitorCommandError},
-        orchestrator::Orchestrator,
+        orchestrator::{Orchestrator, QueuedMessage},
         restart_policy::RestartPolicy,
     },
     snapshot::MonitorSnapshot,
@@ -77,7 +81,8 @@ pub struct Application {
 #[derive(Clone)]
 pub struct ApplicationHandle {
     uid: ApplicationId,
-    orchestrator: OrchestratorHandle,
+    cmd_tx: ChannelSender<QueuedMessage>,
+    live_tx: broadcast::WeakSender<MonitorEvent>,
 }
 
 #[must_use]
@@ -106,10 +111,7 @@ impl Application {
         let (orchestrator, handle, task_ids) = Orchestrator::new(uid, config, tasks);
         Self {
             orchestrator,
-            handle: ApplicationHandle {
-                uid,
-                orchestrator: handle,
-            },
+            handle,
             task_ids,
         }
     }
@@ -150,7 +152,7 @@ impl RunningApplication {
     ///
     /// A monitor that stopped on queue saturation returns [`ApplicationError::QueueFull`].
     pub async fn shutdown(mut self) -> Result<(), ApplicationError> {
-        let result = self.handle.orchestrator.shutdown().await;
+        let result = self.handle.shutdown().await;
         (&mut self.join)
             .await
             .map_err(|error| ApplicationError::Runtime(Arc::new(error)))??;
@@ -165,17 +167,31 @@ impl Drop for RunningApplication {
 }
 
 impl ApplicationHandle {
+    pub(super) fn new(
+        uid: ApplicationId,
+        cmd_tx: ChannelSender<QueuedMessage>,
+        live_tx: broadcast::WeakSender<MonitorEvent>,
+    ) -> Self {
+        Self {
+            uid,
+            cmd_tx,
+            live_tx,
+        }
+    }
+
     pub const fn id(&self) -> &ApplicationId {
         &self.uid
     }
 
     pub async fn add_task(&self, spec: TaskConfig) -> Result<TaskId, MonitorCommandError> {
-        self.orchestrator.add_task(spec).await
+        self.request(|reply| Command::AddTask { spec, reply })
+            .await?
     }
 
     /// Removes the task, waiting for local scenario exit and publication of finished results.
     pub async fn remove_task(&self, task_id: TaskId) -> Result<(), MonitorCommandError> {
-        self.orchestrator.remove_task(task_id).await
+        self.request(|reply| Command::RemoveTask { task_id, reply })
+            .await?
     }
 
     /// Starts an idle or terminal task with a new run limit and a fresh count.
@@ -188,20 +204,27 @@ impl ApplicationHandle {
         task_id: TaskId,
         limit: RunLimit,
     ) -> Result<(), MonitorCommandError> {
-        self.orchestrator.start_task(task_id, limit).await
+        self.request(|reply| Command::StartTask {
+            task_id,
+            limit,
+            reply,
+        })
+        .await?
     }
 
     /// Requests pause. A live scenario applies it between operations and reports
     /// the transition to `Paused`. A later resume request can supersede it.
     pub async fn pause_task(&self, task_id: TaskId) -> Result<(), MonitorCommandError> {
-        self.orchestrator.pause_task(task_id).await
+        self.request(|reply| Command::PauseTask { task_id, reply })
+            .await?
     }
 
     /// Requests resumption, including when a live scenario has yet to apply
     /// its requested pause. A live scenario reports the transition to `Active`
     /// when resumption changes its applied mode.
     pub async fn resume_task(&self, task_id: TaskId) -> Result<(), MonitorCommandError> {
-        self.orchestrator.resume_task(task_id).await
+        self.request(|reply| Command::ResumeTask { task_id, reply })
+            .await?
     }
 
     /// Stops the current execution and waits for its local scenario to finish.
@@ -215,7 +238,8 @@ impl ApplicationHandle {
     /// Returns [`MonitorCommandError::TaskNotFound`] for an unknown task or
     /// [`MonitorCommandError::ChannelClosed`] if the monitor closes before replying.
     pub async fn stop_task(&self, task_id: TaskId) -> Result<(), MonitorCommandError> {
-        self.orchestrator.stop_task(task_id).await
+        self.request(|reply| Command::StopTask { task_id, reply })
+            .await?
     }
 
     /// Replaces the configuration of an idle, stopped, or completed task.
@@ -234,21 +258,50 @@ impl ApplicationHandle {
         task_id: TaskId,
         spec: TaskConfig,
     ) -> Result<(), MonitorCommandError> {
-        self.orchestrator.update_task(task_id, spec).await
+        self.request(|reply| Command::UpdateTask {
+            task_id,
+            spec,
+            reply,
+        })
+        .await?
     }
 
     pub async fn get_snapshot(&self) -> Result<MonitorSnapshot, MonitorCommandError> {
-        self.orchestrator.get_snapshot().await
+        self.request(|reply| Command::GetSnapshot { reply }).await
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<MonitorEvent> {
-        self.orchestrator.subscribe()
+        self.live_tx.upgrade().map_or_else(
+            || {
+                let (_, events) = broadcast::channel(1);
+                events
+            },
+            |sender| sender.subscribe(),
+        )
     }
 
     pub async fn subscribe_with_snapshot(
         &self,
     ) -> Result<MonitorSubscription, MonitorCommandError> {
-        self.orchestrator.subscribe_with_snapshot().await
+        self.request(|reply| Command::SubscribeWithSnapshot { reply })
+            .await
+    }
+
+    pub(super) async fn shutdown(&self) -> Result<(), MonitorCommandError> {
+        self.request(|reply| Command::Shutdown { reply }).await
+    }
+
+    async fn request<T>(
+        &self,
+        build: impl FnOnce(oneshot::Sender<T>) -> Command,
+    ) -> Result<T, MonitorCommandError> {
+        let (reply, response) = oneshot::channel();
+        self.cmd_tx
+            .send_while_running(build(reply))
+            .map_err(|_| MonitorCommandError::ChannelClosed)?;
+        response
+            .await
+            .map_err(|_| MonitorCommandError::ChannelClosed)
     }
 }
 

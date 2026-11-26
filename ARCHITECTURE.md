@@ -33,8 +33,9 @@ displays live results. [Monitor API](crates/tools-core/src/monitor/mod.rs) ·
 
 `Application::new` prepares the Monitor, and `Application::spawn` starts it as a
 Tokio task. `RunningApplication` owns that execution and its shutdown. A cloneable
-`ApplicationHandle` lets consumers manage tasks, request snapshots, and subscribe
-to events. [Application API](crates/tools-core/src/monitor/runtime/app.rs)
+`ApplicationHandle` sends task commands and snapshot requests through the
+orchestrator's queue and lets consumers subscribe to events.
+[Application API](crates/tools-core/src/monitor/runtime/app.rs)
 
 | Component | Responsibility |
 |---|---|

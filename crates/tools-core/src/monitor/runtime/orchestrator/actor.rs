@@ -9,18 +9,16 @@ use tokio::{
 use tracing::Instrument;
 
 use super::{
-    super::{
-        command::{Command, OrchestratorHandle},
-        event_output::log_event,
-    },
+    super::{command::Command, event_output::log_event},
     entry::{Entry, Execution, LiveRun},
     queue_pressure::{QueuePressure, WARNING_DEPTH},
 };
 use crate::monitor::{
-    AppConfig, ApplicationError, ApplicationId, EventData, EventMeta, Generation, InitialTask,
-    MonitorCommandError, MonitorEvent, MonitorSnapshot, MonitorSubscription, OperationFinished,
-    RestartPlan, RestartPolicy, RunLimit, ScenarioExecution, ScenarioFailure, TaskCommandKind,
-    TaskConfig, TaskDescription, TaskId, TaskStatus, TaskTransitionCause,
+    AppConfig, ApplicationError, ApplicationHandle, ApplicationId, EventData, EventMeta,
+    Generation, InitialTask, MonitorCommandError, MonitorEvent, MonitorSnapshot,
+    MonitorSubscription, OperationFinished, RestartPlan, RestartPolicy, RunLimit,
+    ScenarioExecution, ScenarioFailure, TaskCommandKind, TaskConfig, TaskDescription, TaskId,
+    TaskStatus, TaskTransitionCause,
     channel::ChannelSender,
     scenario::{
         RunBudget, RunMode, ScenarioChannels, ScenarioContext, ScenarioExit, ScenarioUpdate,
@@ -82,12 +80,12 @@ impl Orchestrator {
         id: ApplicationId,
         config: AppConfig,
         tasks: Vec<InitialTask>,
-    ) -> (Self, OrchestratorHandle, Vec<TaskId>) {
+    ) -> (Self, ApplicationHandle, Vec<TaskId>) {
         let (tx, rx) = mpsc::channel(config.ordered_queue_capacity.get());
         let (saturation, saturated) = watch::channel(false);
         let tx = ChannelSender::monitored(tx, id, saturation);
         let (events, _) = broadcast::channel(1024);
-        let handle = OrchestratorHandle::new(tx.clone(), events.downgrade());
+        let handle = ApplicationHandle::new(id, tx.clone(), events.downgrade());
         let mut actor = Self {
             id,
             next_id: 1,
