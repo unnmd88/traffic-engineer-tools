@@ -77,7 +77,7 @@ fn controlled(limit: RunLimit) -> ControlledRun {
 }
 
 fn execution(context: ScenarioContext) -> ScenarioExecution {
-    let fixture = include_str!("../../../../tests/fixtures/monitor_operation.json");
+    let fixture = include_str!("../../../../../tests/fixtures/monitor_operation.json");
     let event: MonitorEvent = serde_json::from_str(fixture).unwrap();
     let EventData::OperationFinished(operation) = event.data else {
         panic!("operation fixture")

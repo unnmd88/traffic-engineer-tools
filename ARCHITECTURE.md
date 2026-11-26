@@ -38,7 +38,7 @@ to events. [Application API](crates/tools-core/src/monitor/runtime/app.rs)
 
 | Component | Responsibility |
 |---|---|
-| [Orchestrator](crates/tools-core/src/monitor/runtime/orchestrator/mod.rs) | Owns the task registry and running scenarios. Processes commands and scenario reports through one bounded queue, manages task lifecycles and restarts, and publishes events. |
+| [Orchestrator](crates/tools-core/src/monitor/runtime/orchestrator/actor.rs) | Owns the task registry and running scenarios. Processes commands and scenario reports through one bounded queue, manages task lifecycles and restarts, and publishes events. |
 | [Task model](crates/tools-core/src/monitor/task/mod.rs) | Defines task configuration, lifecycle types, results, metrics, and local history. A configured task selects a scenario. |
 | [Scenario execution](crates/tools-core/src/monitor/scenario/mod.rs) | Prepares requests, schedules and performs device operations, and reports progress and results to the orchestrator. |
 | [Events](crates/tools-core/src/monitor/event.rs) and [snapshots](crates/tools-core/src/monitor/snapshot.rs) | Give consumers the stream of changes and the current state of the Monitor, respectively. |

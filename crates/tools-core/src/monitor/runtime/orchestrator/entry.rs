@@ -7,7 +7,10 @@ use tokio::{
 };
 use tracing::Instrument;
 
-use super::{Command, Message, QueuedMessage};
+use super::{
+    super::command::Command,
+    actor::{Message, QueuedMessage},
+};
 use crate::monitor::{
     EventData, Generation, RestartPlan, ScenarioFailure, TaskCommandKind, TaskConfig, TaskId,
     TaskProgress, TaskSnapshot, TaskStatus, TaskTransition, TaskTransitionCause,
