@@ -1,5 +1,6 @@
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, oneshot};
 
+use super::orchestrator::QueuedMessage;
 use crate::monitor::{
     Generation, MonitorCommandError, MonitorEvent, MonitorSnapshot, MonitorSubscription, RunLimit,
     TaskConfig, TaskId, channel::ChannelSender,
@@ -52,66 +53,34 @@ pub(super) enum Command {
 }
 
 #[derive(Clone)]
-enum CommandSender {
-    Current(mpsc::Sender<Command>),
-    Ordered(ChannelSender<super::ordered::QueuedMessage>),
-}
-
-impl CommandSender {
-    async fn send(&self, command: Command) -> Result<(), MonitorCommandError> {
-        match self {
-            Self::Current(sender) => sender
-                .send(command)
-                .await
-                .map_err(|_| MonitorCommandError::ChannelClosed),
-            Self::Ordered(sender) => sender
-                .send_while_running(command)
-                .await
-                .map_err(|_| MonitorCommandError::ChannelClosed),
-        }
-    }
-}
-
-#[derive(Clone)]
 pub(super) struct OrchestratorHandle {
-    cmd_tx: CommandSender,
+    cmd_tx: ChannelSender<QueuedMessage>,
     live_tx: broadcast::WeakSender<MonitorEvent>,
 }
 
 impl OrchestratorHandle {
-    pub(super) fn current(
-        sender: mpsc::Sender<Command>,
+    pub(super) fn new(
+        cmd_tx: ChannelSender<QueuedMessage>,
         live_tx: broadcast::WeakSender<MonitorEvent>,
     ) -> Self {
-        Self {
-            cmd_tx: CommandSender::Current(sender),
-            live_tx,
-        }
+        Self { cmd_tx, live_tx }
     }
 
-    pub(super) fn ordered(
-        sender: ChannelSender<super::ordered::QueuedMessage>,
-        live_tx: broadcast::WeakSender<MonitorEvent>,
-    ) -> Self {
-        Self {
-            cmd_tx: CommandSender::Ordered(sender),
-            live_tx,
-        }
+    fn send(&self, command: Command) -> Result<(), MonitorCommandError> {
+        self.cmd_tx
+            .send_while_running(command)
+            .map_err(|_| MonitorCommandError::ChannelClosed)
     }
 
     pub async fn add_task(&self, spec: TaskConfig) -> Result<TaskId, MonitorCommandError> {
         let (tx, rx) = oneshot::channel();
-        self.cmd_tx
-            .send(Command::AddTask { spec, reply: tx })
-            .await?;
+        self.send(Command::AddTask { spec, reply: tx })?;
         rx.await.map_err(|_| MonitorCommandError::ChannelClosed)?
     }
 
     pub async fn remove_task(&self, task_id: TaskId) -> Result<(), MonitorCommandError> {
         let (tx, rx) = oneshot::channel();
-        self.cmd_tx
-            .send(Command::RemoveTask { task_id, reply: tx })
-            .await?;
+        self.send(Command::RemoveTask { task_id, reply: tx })?;
         rx.await.map_err(|_| MonitorCommandError::ChannelClosed)?
     }
 
@@ -121,37 +90,29 @@ impl OrchestratorHandle {
         limit: RunLimit,
     ) -> Result<(), MonitorCommandError> {
         let (tx, rx) = oneshot::channel();
-        self.cmd_tx
-            .send(Command::StartTask {
-                task_id,
-                limit,
-                reply: tx,
-            })
-            .await?;
+        self.send(Command::StartTask {
+            task_id,
+            limit,
+            reply: tx,
+        })?;
         rx.await.map_err(|_| MonitorCommandError::ChannelClosed)?
     }
 
     pub async fn pause_task(&self, task_id: TaskId) -> Result<(), MonitorCommandError> {
         let (tx, rx) = oneshot::channel();
-        self.cmd_tx
-            .send(Command::PauseTask { task_id, reply: tx })
-            .await?;
+        self.send(Command::PauseTask { task_id, reply: tx })?;
         rx.await.map_err(|_| MonitorCommandError::ChannelClosed)?
     }
 
     pub async fn resume_task(&self, task_id: TaskId) -> Result<(), MonitorCommandError> {
         let (tx, rx) = oneshot::channel();
-        self.cmd_tx
-            .send(Command::ResumeTask { task_id, reply: tx })
-            .await?;
+        self.send(Command::ResumeTask { task_id, reply: tx })?;
         rx.await.map_err(|_| MonitorCommandError::ChannelClosed)?
     }
 
     pub async fn stop_task(&self, task_id: TaskId) -> Result<(), MonitorCommandError> {
         let (tx, rx) = oneshot::channel();
-        self.cmd_tx
-            .send(Command::StopTask { task_id, reply: tx })
-            .await?;
+        self.send(Command::StopTask { task_id, reply: tx })?;
         rx.await.map_err(|_| MonitorCommandError::ChannelClosed)?
     }
 
@@ -161,19 +122,17 @@ impl OrchestratorHandle {
         spec: TaskConfig,
     ) -> Result<(), MonitorCommandError> {
         let (tx, rx) = oneshot::channel();
-        self.cmd_tx
-            .send(Command::UpdateTask {
-                task_id,
-                spec,
-                reply: tx,
-            })
-            .await?;
+        self.send(Command::UpdateTask {
+            task_id,
+            spec,
+            reply: tx,
+        })?;
         rx.await.map_err(|_| MonitorCommandError::ChannelClosed)?
     }
 
     pub async fn get_snapshot(&self) -> Result<MonitorSnapshot, MonitorCommandError> {
         let (tx, rx) = oneshot::channel();
-        self.cmd_tx.send(Command::GetSnapshot { reply: tx }).await?;
+        self.send(Command::GetSnapshot { reply: tx })?;
         rx.await.map_err(|_| MonitorCommandError::ChannelClosed)
     }
 
@@ -191,15 +150,13 @@ impl OrchestratorHandle {
         &self,
     ) -> Result<MonitorSubscription, MonitorCommandError> {
         let (tx, rx) = oneshot::channel();
-        self.cmd_tx
-            .send(Command::SubscribeWithSnapshot { reply: tx })
-            .await?;
+        self.send(Command::SubscribeWithSnapshot { reply: tx })?;
         rx.await.map_err(|_| MonitorCommandError::ChannelClosed)
     }
 
     pub async fn shutdown(&self) -> Result<(), MonitorCommandError> {
         let (tx, rx) = oneshot::channel();
-        self.cmd_tx.send(Command::Shutdown { reply: tx }).await?;
+        self.send(Command::Shutdown { reply: tx })?;
         rx.await.map_err(|_| MonitorCommandError::ChannelClosed)
     }
 }

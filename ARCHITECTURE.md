@@ -14,7 +14,7 @@ The description below is verified against the current working tree.
 - [Task description and configuration validation](#task-description-and-configuration-validation)
 - [Build, start, and shutdown](#build-start-and-shutdown)
 - [Orchestrator and internal state](#orchestrator-and-internal-state)
-- [Alternative ordered orchestrator](#alternative-ordered-orchestrator)
+- [Command queue and scenario exit](#command-queue-and-scenario-exit)
 - [Scenarios](#scenarios)
 - [Preparation messages and immediate logging](#preparation-messages-and-immediate-logging)
 - [Requests, attempts, and SNMP](#requests-attempts-and-snmp)
@@ -54,14 +54,14 @@ The individual request and SNMP mechanisms are also available through
 
 | Component | Responsibility | Source |
 |---|---|---|
-| `AppConfig` | Global restart policy and ordered inbox capacity | [runtime/app.rs](crates/tools-core/src/monitor/runtime/app.rs) |
+| `AppConfig` | Global restart policy and monitor queue capacity | [runtime/app.rs](crates/tools-core/src/monitor/runtime/app.rs) |
 | `TaskConfig` | The validated description of one task | [task/config.rs](crates/tools-core/src/monitor/task/config.rs) |
 | `InitialTask` | Task configuration and the limit for its automatic start | [runtime/app.rs](crates/tools-core/src/monitor/runtime/app.rs) |
 | `RunLimit` | Unlimited execution or a positive number of runs per start | [task/limit.rs](crates/tools-core/src/monitor/task/limit.rs) |
 | `Application` | A prepared monitor before it is started | [runtime/app.rs](crates/tools-core/src/monitor/runtime/app.rs) |
 | `RunningApplication` | Owns the background execution and its termination | [runtime/app.rs](crates/tools-core/src/monitor/runtime/app.rs) |
 | `ApplicationHandle` | Cloneable access to commands, snapshots, and subscriptions | [runtime/app.rs](crates/tools-core/src/monitor/runtime/app.rs) |
-| `Orchestrator` | Internal owner of task state, their lifecycle, and event ordering | [runtime/orchestrator.rs](crates/tools-core/src/monitor/runtime/orchestrator.rs) |
+| `Orchestrator` | Internal owner of task state, lifecycle, and event ordering | [runtime/orchestrator/mod.rs](crates/tools-core/src/monitor/runtime/orchestrator/mod.rs) |
 | `Task` | Internal configuration, revision, results, and execution metrics of a task | [task/task.rs](crates/tools-core/src/monitor/task/task.rs) |
 | `TaskProgress` | Scenario-authored preparation activity text and its source timestamp | [task/progress.rs](crates/tools-core/src/monitor/task/progress.rs) |
 | `TaskTransition` | Task lifecycle changes, their causes, and restart plans, shared by events and task snapshots | [task/transition.rs](crates/tools-core/src/monitor/task/transition.rs) |
@@ -165,9 +165,10 @@ it does not wait for the first network result.
 `RunningApplication::shutdown(self).await` requests a stop and waits for the orchestrator
 and its scenario and timer tasks.
 It is not a command to put the device itself into any safe state.
-Tasks in `Preparing`, `Active`, `Paused`, or `Restarting` publish a transition to `Stopped`
-with cause `Shutdown` before the registry is cleared. Idle and already-terminal tasks do
-not receive an artificial state change. Interruption reports remain a subsequent increment.
+Shutdown cancels live scenarios and pending restarts, then processes finished results and
+local exits. An interrupted task publishes a transition to `Stopped` with cause `Shutdown`
+unless it already has a pending stop or removal command. A scenario that completes during
+shutdown can publish `Completed`. Idle and already-terminal tasks keep their status.
 
 Dropping the owner without `shutdown`, including when a completion future is cancelled,
 requests an emergency cancellation of the orchestrator. Its `JoinSet` cancels the inner
@@ -176,10 +177,9 @@ tasks. For an orderly shutdown that lets the orchestrator process final reports,
 
 ## Orchestrator and internal state
 
-`Application::new` selects the default `Orchestrator`, which processes commands and scenario reports sequentially.
-It owns the task registry, execution states, and the event counter.
-Through an internal `OrchestratorHandle`, the public handle passes commands and waits
-for replies over separate channels.
+`Application::new` prepares the `Orchestrator`, which owns the task registry and event counter
+and handles commands and scenario reports sequentially. The public handle sends commands
+through the shared queue and awaits the reply over a one-shot channel.
 
 `Task` holds the `TaskConfig`, revision, timestamps, the last result, local history,
 execution metrics, and the completed-run count. The orchestrator's record holds the current
@@ -195,7 +195,7 @@ its serialized representation. Preparation activities are not additional lifecyc
 `Active` includes waiting for the next scheduled operation; a failed request does not by
 itself imply that the task has stopped or requires a restart.
 
-All runtime status mutations pass through `TaskEntry::transition`; the orchestrator publishes
+All runtime status mutations pass through `Entry::transition`. The orchestrator publishes
 the same transition that the entry retains for snapshots. A request or report that leaves
 the status unchanged emits no state-transition event and preserves the last transition.
 
@@ -207,9 +207,9 @@ Main `ApplicationHandle` commands:
 | `start_task(task_id, limit)` | Starts a fresh execution from `Idle`, `Stopped`, or `Completed` with the supplied `RunLimit` |
 | `pause_task` | Requests the paused mode for a live scenario; while waiting for a restart it moves to paused |
 | `resume_task` | Requests the running mode for a live scenario or starts a paused task that has no live scenario |
-| `stop_task` | Cancels an ongoing scenario, waits for local execution to end, and moves the task to `Stopped`; a terminal task retains its status |
+| `stop_task` | Cancels an ongoing scenario and replies after local exit and publication of finished results |
 | `update_task` | Replaces the configuration and increments the revision in `Idle`, `Stopped`, or `Completed` |
-| `remove_task` | Removes the task and cancels its execution if it was started |
+| `remove_task` | Cancels execution and removes the task after local exit and publication of finished results |
 
 The start-command reply confirms that the start was initiated, not successful network
 preparation. Repeating a start with the same limit is idempotent during an ongoing
@@ -222,10 +222,8 @@ and produce the corresponding public transitions. GET/SET scenarios apply the mo
 after preparation, between complete requests with retries, or while waiting for the next
 request. An applied resume recalculates the next deadline according to the schedule.
 
-`stop_task(...).await` confirms that the local scenario has exited and any pending automatic
-restart has been invalidated. A request already sent to the device can still take effect.
-When a scenario reports completion or failure, the orchestrator retains its background task
-handle until it can confirm exit before a subsequent stop or scenario start.
+`stop_task(...).await` confirms local exit and cancellation of any pending automatic restart.
+A request already sent to the device can still take effect.
 
 An update in `Preparing`, `Active`, `Paused`, or `Restarting` returns
 `TaskUpdateWhileRunning` without publishing a configuration event. An accepted update
@@ -239,15 +237,7 @@ Timestamps have different meanings: `TaskSnapshot.created_at` is task creation,
 including an execution result or a new start. It is not a universal timestamp of every
 status change.
 
-## Alternative ordered orchestrator
-
-`Application::new_ordered(config, tasks)` selects the implementation in
-[runtime/ordered](crates/tools-core/src/monitor/runtime/ordered/mod.rs).
-Both constructors return the same prepared `Application` and expose the same
-`ApplicationHandle`, snapshots, subscriptions, and event schema.
-The CLI uses `Application::new_ordered`. The public API tests run registration, configuration
-replacement, repeated finite starts and observation of preparation failures through both
-constructors. [Shared API tests](crates/tools-core/tests/monitor_api.rs)
+## Command queue and scenario exit
 
 The subscription snapshot and its receiver are created in one actor turn.
 After `Lagged`, subscribing again establishes a new sequence boundary that also covers
@@ -256,22 +246,19 @@ metrics and local result history. Its replacement generation uses the remaining 
 and starts a new sequence of operation IDs. GET/SET tests exercise pause during a write
 and recovery after a read parser panics. [Scenario tests](crates/tools-core/src/monitor/scenario/tests.rs)
 
-The ordered runtime processes commands, scenario updates and local exit notifications
+The orchestrator processes commands, scenario updates, and local exit notifications
 through one bounded Tokio channel. `AppConfig.ordered_queue_capacity` defaults to
 4096 messages. The optional root YAML setting `ordered_queue_capacity` overrides it
 for `tctl poll`. The channel's receive order defines the order of concurrent inputs.
-Each scenario sends progress, readiness, applied
-modes and operation reports directly to this channel. A returning scenario supplies a typed outcome and can include
-its final operation. Each worker holds at most one completed intermediate operation
-while waiting for channel capacity. On stop, removal or shutdown it drops the scenario
-future, delivers any completed operation it holds, then sends the exit notification.
-The actor can therefore account for both intermediate and final results before replying.
-The default runtime adapts these same scenario updates and outcomes to its existing
-report channel.
-
-The ordered actor handles each message synchronously and publishes events through
-`broadcast`. Senders wait for channel capacity. Scenario and timer tasks handle their
-own network requests and timers. Event consumers manage their own processing.
+Each scenario sends progress, readiness, applied modes, and operation reports directly
+to the queue. A returning scenario supplies a typed outcome and can include its final
+operation. Each worker holds at most one completed intermediate operation while waiting
+for channel capacity. On stop, removal, or shutdown, it drops the scenario future,
+delivers any completed operation it holds, then sends the exit notification. The actor
+accounts for those results before replying.
+The actor handles each message synchronously and publishes events through
+`broadcast`. Scenario and timer tasks handle their own network requests and timers.
+Event consumers manage their own processing.
 
 The actor samples queue depth when it receives a message. It logs an informational event
 above 64 messages and a warning above 256, with the sampled depth, peak depth, and time
@@ -336,7 +323,7 @@ Code layout in [scenario](crates/tools-core/src/monitor/scenario/mod.rs):
 Preparation is any work a scenario needs before regular execution. The monitor does not
 interpret that work or define a shared list of preparation stages.
 
-A scenario sends `ScenarioReport::Progress` with a `TaskProgress` containing its source UTC
+A scenario sends an internal progress update with a `TaskProgress` containing its source UTC
 timestamp and a human-readable message. The orchestrator publishes every accepted message
 as `EventData::Preparation(progress)`, including repeated text, and retains the latest
 message in `TaskSnapshot.progress`. Consumers must not parse messages as stable identifiers.
@@ -508,7 +495,7 @@ last, minimum, and maximum durations. Successful or degraded results reset the f
 streak. Device rejections and exhausted retries count as failures. Fatal execution errors,
 preparation errors, and panics leave these metrics unchanged.
 
-`TaskEntry` retains the latest typed `ScenarioFailure`, exposed as `TaskSnapshot.last_failure`.
+The orchestrator retains the latest typed `ScenarioFailure`, exposed as `TaskSnapshot.last_failure`.
 It survives automatic restart preparation, configuration replacement, pause, and stop,
 independently of the latest lifecycle transition. An explicit new start, successful
 preparation, or an accounted operation result clears it. Interfaces format this failure
@@ -616,18 +603,15 @@ and `OperationStarted` / `OperationFinished` for normally completed GET/SET oper
 including exhausted attempts and non-retryable failures. Each scenario run captures its
 applied revision and allocates zero-based operation ids independently of metrics. Pause and
 resume within that run preserve numbering; a new generation starts numbering at zero.
-The internal report channel reserves capacity before polling starts. The shared polling
+The scenario reserves a slot in the monitor queue before polling starts. The shared polling
 observer supplies the exact same UTC start time to the start event and final report;
 there is no separate scenario-side timing measurement. The orchestrator assigns public
-sequence numbers and discards reports from retired generations as before.
+sequence numbers and discards reports from retired generations.
 
-Cancellation and caught panics still do not publish terminal operation reports. Stop,
-configuration replacement, removal, shutdown, or panic may leave a published start without
-a finish and lose accumulated attempt evidence. Orderly interruption reporting is not yet
-implemented. Declaring interrupted report types does not provide a runtime start/finish
-delivery guarantee. A snapshot retains
-completed results, but does not yet expose the currently executing operation. Report and
-transition payloads are passive data; deserialization does not validate timing, attempt ordering, or legal transitions.
+An operation interrupted by cancellation or panic can leave a published start without a
+finish and lose accumulated attempt evidence. Snapshots expose completed results. Report
+and transition payloads are passive data. Deserialization accepts timing, attempt
+ordering, and transitions as supplied.
 
 Identifiers serve different purposes:
 

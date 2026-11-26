@@ -269,7 +269,6 @@ pub(super) async fn set<M: From<ScenarioUpdate>>(
 mod tests {
     use tokio::sync::mpsc;
 
-    use super::super::ScenarioReport;
     use super::*;
 
     fn settings() -> AttemptConfig {
@@ -278,20 +277,25 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn activity_is_reported_before_the_action_completes() {
-        let (tx, mut rx) = mpsc::channel(16);
-        let preparation = Preparation::new(TaskId(7), Generation::first(), tx.into(), settings());
+        let (tx, mut rx) = mpsc::channel::<ScenarioUpdate>(16);
+        let preparation = Preparation::new(
+            TaskId(7),
+            Generation::first(),
+            ChannelSender::for_test(tx),
+            settings(),
+        );
         let (release, wait) = tokio::sync::oneshot::channel::<()>();
         let mut action = Box::pin(preparation.action("Waiting for configuration", async {
             wait.await.unwrap();
             Ok(())
         }));
         assert!(futures_util::poll!(action.as_mut()).is_pending());
-        let ScenarioReport::Progress {
+        let ScenarioUpdate {
             task_id,
             generation,
-            progress,
-        } = rx.try_recv().unwrap()
-        else {
+            data,
+        } = rx.try_recv().unwrap();
+        let UpdateData::Progress(progress) = data else {
             panic!("expected preparation activity");
         };
         assert_eq!(task_id, TaskId(7));
@@ -305,9 +309,13 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn deadline_and_panic_preserve_typed_failures() {
         for panics in [false, true] {
-            let (tx, mut rx) = mpsc::channel(16);
-            let preparation =
-                Preparation::new(TaskId(7), Generation::first(), tx.into(), settings());
+            let (tx, mut rx) = mpsc::channel::<ScenarioUpdate>(16);
+            let preparation = Preparation::new(
+                TaskId(7),
+                Generation::first(),
+                ChannelSender::for_test(tx),
+                settings(),
+            );
             let result = preparation
                 .action("Preparing resources", async {
                     assert!(!panics, "preparation test panic");
@@ -322,7 +330,7 @@ mod tests {
             } else {
                 assert_eq!(result, Err(ScenarioBuildError::Timeout));
             }
-            assert!(matches!(rx.try_recv().unwrap(), ScenarioReport::Progress { .. }));
+            assert!(matches!(rx.try_recv().unwrap().data, UpdateData::Progress(_)));
             assert!(rx.try_recv().is_err());
         }
     }

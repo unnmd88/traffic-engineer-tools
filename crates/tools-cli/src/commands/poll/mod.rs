@@ -21,7 +21,7 @@ pub async fn run(config: PathBuf, view: PollView) -> anyhow::Result<()> {
     if let Some(capacity) = config.ordered_queue_capacity {
         app_config.ordered_queue_capacity = capacity;
     }
-    let application = Application::new_ordered(app_config, config.tasks);
+    let application = Application::new(app_config, config.tasks);
     let mut history_writer = match config.history_sink {
         Some(path) => {
             let file = history::open(&config_dir.join(path)).await?;

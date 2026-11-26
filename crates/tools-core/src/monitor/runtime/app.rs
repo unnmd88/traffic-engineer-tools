@@ -13,7 +13,6 @@ use crate::monitor::{
         command::OrchestratorHandle,
         error::{ApplicationError, MonitorCommandError},
         orchestrator::Orchestrator,
-        ordered::OrderedOrchestrator,
         restart_policy::RestartPolicy,
     },
     snapshot::MonitorSnapshot,
@@ -31,7 +30,7 @@ impl ApplicationId {
 
 pub struct AppConfig {
     pub restart: RestartPolicy,
-    /// Capacity of the command and report queue used by [`Application::new_ordered`].
+    /// Capacity of the command and report queue used by [`Application::new`].
     /// Defaults to 4096 messages.
     pub ordered_queue_capacity: NonZeroUsize,
 }
@@ -71,14 +70,9 @@ pub struct InitialTask {
 /// ```
 #[must_use]
 pub struct Application {
-    orchestrator: Prepared,
+    orchestrator: Orchestrator,
     handle: ApplicationHandle,
     task_ids: Vec<TaskId>,
-}
-
-enum Prepared {
-    Current(Box<Orchestrator>),
-    Ordered(Box<OrderedOrchestrator>),
 }
 
 #[derive(Clone)]
@@ -94,32 +88,16 @@ pub struct RunningApplication {
 }
 
 impl Application {
-    pub fn new(config: AppConfig, tasks: Vec<InitialTask>) -> Self {
-        let uid = ApplicationId::generate();
-        let (mut orchestrator, orchestrator_handle) = Orchestrator::new(config.restart, uid);
-        let task_ids = orchestrator.prepare_tasks(tasks);
-
-        Self {
-            orchestrator: Prepared::Current(Box::new(orchestrator)),
-            handle: ApplicationHandle {
-                uid,
-                orchestrator: orchestrator_handle,
-            },
-            task_ids,
-        }
-    }
-
-    /// Prepares a monitor using the alternative orchestrator with an ordered command and report queue.
-    /// Its stop and removal replies confirm local exit and published results from the retiring run.
+    /// Prepares the monitor and its command and report queue.
     ///
     /// # Panics
     ///
     /// Panics if the queue capacity exceeds [`tokio::sync::Semaphore::MAX_PERMITS`].
-    pub fn new_ordered(config: AppConfig, tasks: Vec<InitialTask>) -> Self {
+    pub fn new(config: AppConfig, tasks: Vec<InitialTask>) -> Self {
         let uid = ApplicationId::generate();
-        let (orchestrator, handle, task_ids) = OrderedOrchestrator::new(uid, config, tasks);
+        let (orchestrator, handle, task_ids) = Orchestrator::new(uid, config, tasks);
         Self {
-            orchestrator: Prepared::Ordered(Box::new(orchestrator)),
+            orchestrator,
             handle: ApplicationHandle {
                 uid,
                 orchestrator: handle,
@@ -142,10 +120,7 @@ impl Application {
 
     pub fn subscribe_with_snapshot(&self) -> MonitorSubscription {
         MonitorSubscription {
-            snapshot: match &self.orchestrator {
-                Prepared::Current(actor) => actor.snapshot(),
-                Prepared::Ordered(actor) => actor.snapshot(),
-            },
+            snapshot: self.orchestrator.snapshot(),
             events: self.subscribe(),
         }
     }
@@ -153,13 +128,7 @@ impl Application {
     pub fn spawn(self) -> RunningApplication {
         RunningApplication {
             handle: self.handle,
-            join: match self.orchestrator {
-                Prepared::Current(actor) => tokio::spawn(async move {
-                    actor.run().await;
-                    Ok(())
-                }),
-                Prepared::Ordered(actor) => tokio::spawn(actor.run()),
-            },
+            join: tokio::spawn(self.orchestrator.run()),
         }
     }
 }
@@ -171,7 +140,7 @@ impl RunningApplication {
 
     /// Requests shutdown and returns the monitor's outcome after its workers have exited.
     ///
-    /// An ordered monitor that stopped on queue saturation returns [`ApplicationError::QueueFull`].
+    /// A monitor that stopped on queue saturation returns [`ApplicationError::QueueFull`].
     pub async fn shutdown(mut self) -> Result<(), ApplicationError> {
         let result = self.handle.orchestrator.shutdown().await;
         (&mut self.join)
@@ -196,6 +165,7 @@ impl ApplicationHandle {
         self.orchestrator.add_task(spec).await
     }
 
+    /// Removes the task, waiting for local scenario exit and publication of finished results.
     pub async fn remove_task(&self, task_id: TaskId) -> Result<(), MonitorCommandError> {
         self.orchestrator.remove_task(task_id).await
     }
@@ -228,8 +198,9 @@ impl ApplicationHandle {
 
     /// Stops the current execution and waits for its local scenario to finish.
     ///
-    /// Pending automatic restarts are invalidated. An already-sent device request
-    /// may still take effect. An idle or terminal task keeps its current status.
+    /// Finished results are published before the reply, and pending automatic restarts
+    /// are invalidated. An already-sent device request may still take effect.
+    /// An idle or terminal task keeps its current status.
     ///
     /// # Errors
     ///
@@ -398,24 +369,19 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_running_application_closes_events_with_handles_alive() {
-        for prepare in [Application::new, Application::new_ordered] {
-            let application = prepare(AppConfig::default(), vec![]);
-            let mut events = application.subscribe();
-            let running = application.spawn();
-            let app = running.handle();
-            app.get_snapshot().await.unwrap();
+        let application = Application::new(AppConfig::default(), vec![]);
+        let mut events = application.subscribe();
+        let running = application.spawn();
+        let app = running.handle();
+        app.get_snapshot().await.unwrap();
 
-            drop(running);
-            timeout(Duration::from_secs(1), async {
-                assert!(matches!(events.recv().await, Err(broadcast::error::RecvError::Closed)));
-                assert!(matches!(
-                    app.get_snapshot().await,
-                    Err(MonitorCommandError::ChannelClosed)
-                ));
-            })
-            .await
-            .unwrap();
-        }
+        drop(running);
+        timeout(Duration::from_secs(1), async {
+            assert!(matches!(events.recv().await, Err(broadcast::error::RecvError::Closed)));
+            assert!(matches!(app.get_snapshot().await, Err(MonitorCommandError::ChannelClosed)));
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

@@ -12,8 +12,6 @@ use tools_core::{
     polling::AttemptConfig,
 };
 
-type Prepare = fn(AppConfig, Vec<InitialTask>) -> Application;
-
 fn task(name: &str, set: bool) -> TaskConfig {
     let target = "127.0.0.1:1161".parse().unwrap();
     let community = "public".parse().unwrap();
@@ -33,16 +31,7 @@ fn task(name: &str, set: bool) -> TaskConfig {
 
 #[test]
 fn prepared_application_exposes_configuration_and_snapshot_types() {
-    check_prepared_application_exposes_configuration_and_snapshot_types(Application::new);
-}
-
-#[test]
-fn ordered_prepared_application_exposes_configuration_and_snapshot_types() {
-    check_prepared_application_exposes_configuration_and_snapshot_types(Application::new_ordered);
-}
-
-fn check_prepared_application_exposes_configuration_and_snapshot_types(prepare: Prepare) {
-    let application = prepare(
+    let application = Application::new(
         AppConfig {
             restart: RestartPolicy::default(),
             ..AppConfig::default()
@@ -96,16 +85,7 @@ fn check_prepared_application_exposes_configuration_and_snapshot_types(prepare: 
 
 #[tokio::test]
 async fn handle_updates_configuration_and_publishes_public_events() {
-    check_handle_updates_configuration_and_publishes_public_events(Application::new).await;
-}
-
-#[tokio::test]
-async fn ordered_handle_updates_configuration_and_publishes_public_events() {
-    check_handle_updates_configuration_and_publishes_public_events(Application::new_ordered).await;
-}
-
-async fn check_handle_updates_configuration_and_publishes_public_events(prepare: Prepare) {
-    let running: RunningApplication = prepare(AppConfig::default(), vec![]).spawn();
+    let running: RunningApplication = Application::new(AppConfig::default(), vec![]).spawn();
     let handle: ApplicationHandle = running.handle();
     let mut subscription = handle.subscribe_with_snapshot().await.unwrap();
     let id = handle.add_task(task("initial", false)).await.unwrap();
@@ -160,16 +140,6 @@ async fn check_handle_updates_configuration_and_publishes_public_events(prepare:
 
 #[tokio::test(start_paused = true)]
 async fn one_registered_task_can_start_again_with_a_different_limit() {
-    check_one_registered_task_can_start_again_with_a_different_limit(Application::new).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn ordered_one_registered_task_can_start_again_with_a_different_limit() {
-    check_one_registered_task_can_start_again_with_a_different_limit(Application::new_ordered)
-        .await;
-}
-
-async fn check_one_registered_task_can_start_again_with_a_different_limit(prepare: Prepare) {
     use async_snmp::{Value, message::CommunityMessage};
     use tokio::{net::UdpSocket, time::timeout};
     use tools_core::{monitor::TaskTransitionCause, snmp::RawSnmpOidItem};
@@ -192,15 +162,26 @@ async fn check_one_registered_task_can_start_again_with_a_different_limit(prepar
         AttemptConfig::try_new(Duration::from_secs(1), 0, Duration::ZERO).unwrap(),
     )
     .unwrap();
-    let running = prepare(AppConfig::default(), vec![]).spawn();
+    let running = Application::new(AppConfig::default(), vec![]).spawn();
     let handle = running.handle();
-    let id = handle
-        .add_task(TaskConfig::try_new("get".to_string(), scenario, 3).unwrap())
-        .await
-        .unwrap();
+    let config = TaskConfig::try_new("get".to_string(), scenario, 3).unwrap();
+    let id = handle.add_task(config.clone()).await.unwrap();
     let mut events = handle.subscribe();
+    let mut previous_result = None;
 
     for count in [1, 2] {
+        if let Some(context) = previous_result {
+            handle.update_task(id, config.clone()).await.unwrap();
+            let snapshot = handle.get_snapshot().await.unwrap();
+            let updated = &snapshot.tasks[0];
+            assert_eq!(updated.status, TaskStatus::Completed);
+            assert_eq!(updated.configuration.revision, SpecRevision::new(count));
+            assert_eq!(updated.result.as_ref().unwrap().context, context);
+            assert!(matches!(
+                events.recv().await.unwrap().data,
+                EventData::TaskConfigurationChanged(_)
+            ));
+        }
         let limit = RunLimit::Runs(NonZeroU64::new(count).unwrap());
         handle.start_task(id, limit).await.unwrap();
         assert!(matches!(
@@ -213,6 +194,8 @@ async fn check_one_registered_task_can_start_again_with_a_different_limit(prepar
         let view = handle.get_snapshot().await.unwrap().tasks.remove(0);
         assert_eq!(view.run_limit, Some(limit));
         assert_eq!(view.completed_runs, 0);
+        assert_eq!(view.metrics, ExecutionMetrics::default());
+        assert_eq!(view.result.as_ref().map(|result| result.context), previous_result);
 
         for _ in 0..count {
             let mut bytes = [0; 2048];
@@ -241,45 +224,28 @@ async fn check_one_registered_task_can_start_again_with_a_different_limit(prepar
             }
         }).await.unwrap();
         let completed = handle.get_snapshot().await.unwrap();
-        assert_eq!(completed.tasks[0].completed_runs, count);
-        assert_eq!(completed.tasks[0].configuration.revision, SpecRevision::new(1));
+        let view = &completed.tasks[0];
+        assert_eq!(view.completed_runs, count);
+        assert_eq!(view.metrics.executions, count);
+        assert_eq!(view.configuration.revision, SpecRevision::new(count));
+        let result = view.result.as_ref().unwrap().context;
+        assert_eq!(result.revision, view.configuration.revision);
+        if let Some(context) = previous_result {
+            assert_eq!(result.generation, context.generation.next());
+            assert_eq!(view.history.last().unwrap().context, context);
+        }
+        previous_result = Some(result);
         handle.stop_task(id).await.unwrap();
         let after_stop = handle.get_snapshot().await.unwrap();
         assert_eq!(after_stop.tasks[0].status, TaskStatus::Completed);
         assert_eq!(after_stop.next_seq, completed.next_seq);
     }
 
-    handle
-        .update_task(id, task("after completion", true))
-        .await
-        .unwrap();
-    let updated = handle.get_snapshot().await.unwrap().tasks.remove(0);
-    assert_eq!(updated.status, TaskStatus::Completed);
-    assert_eq!(updated.configuration.revision, SpecRevision::new(2));
-    assert_eq!(updated.result.as_ref().unwrap().context.revision, SpecRevision::new(1));
-
     running.shutdown().await.unwrap();
 }
 
 #[tokio::test]
 async fn preparation_is_observable_before_scn_returns_and_available_to_other_subscribers() {
-    check_preparation_is_observable_before_scn_returns_and_available_to_other_subscribers(
-        Application::new,
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn ordered_preparation_is_observable_before_scn_returns_and_available_to_other_subscribers() {
-    check_preparation_is_observable_before_scn_returns_and_available_to_other_subscribers(
-        Application::new_ordered,
-    )
-    .await;
-}
-
-async fn check_preparation_is_observable_before_scn_returns_and_available_to_other_subscribers(
-    prepare: Prepare,
-) {
     use async_snmp::{Value, message::CommunityMessage};
     use tools_core::{
         monitor::{ScenarioBuildError, ScenarioFailure, TaskTransitionCause},
@@ -309,7 +275,7 @@ async fn check_preparation_is_observable_before_scn_returns_and_available_to_oth
     )
     .unwrap();
     let config = TaskConfig::try_new("prepare".to_string(), scenario, 3).unwrap();
-    let application = prepare(
+    let application = Application::new(
         AppConfig::default(),
         vec![InitialTask {
             config,
@@ -400,10 +366,10 @@ async fn check_preparation_is_observable_before_scn_returns_and_available_to_oth
 }
 
 #[tokio::test]
-async fn ordered_subscription_recovers_from_lag_during_concurrent_changes() {
+async fn subscription_recovers_from_lag_during_concurrent_changes() {
     use tokio::sync::broadcast::error::RecvError;
 
-    let running = Application::new_ordered(AppConfig::default(), vec![]).spawn();
+    let running = Application::new(AppConfig::default(), vec![]).spawn();
     let handle = running.handle();
     let first_config = task("first", false);
     let first = handle.add_task(first_config.clone()).await.unwrap();

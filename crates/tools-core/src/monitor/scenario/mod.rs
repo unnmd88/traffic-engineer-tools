@@ -14,8 +14,8 @@ pub use schedule::PollSchedule;
 pub use spec::{ScenarioSpec, SnmpGetScenarioSpec, SnmpSetScenarioSpec};
 
 pub(super) use runtime::{
-    RunBudget, RunMode, ScenarioChannels, ScenarioContext, ScenarioExit, ScenarioReport,
-    ScenarioUpdate, UpdateData, execute, run as run_scenario,
+    RunBudget, RunMode, ScenarioChannels, ScenarioContext, ScenarioExit, ScenarioUpdate,
+    UpdateData, execute,
 };
 
 #[cfg(test)]

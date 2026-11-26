@@ -9,10 +9,11 @@ use tokio::sync::oneshot::error::TryRecvError;
 use super::*;
 use crate::{
     monitor::{
-        Application, OperationContext, OperationId, PollSchedule, ScenarioBuildError, ScenarioSpec,
-        SnmpGetSpec,
+        Application, OperationCompletion, OperationContext, OperationId, PollSchedule,
+        ScenarioBuildError, ScenarioExecutionError, ScenarioOutcome, ScenarioSpec, SnmpGetSpec,
     },
-    polling::AttemptConfig,
+    polling::{AttemptConfig, AttemptOutcome, PollOutcome},
+    snmp::SnmpError,
 };
 
 fn config() -> TaskConfig {
@@ -28,7 +29,7 @@ fn config() -> TaskConfig {
 }
 
 struct ControlledRun {
-    actor: OrderedOrchestrator,
+    actor: Orchestrator,
     handle: OrchestratorHandle,
     context: ScenarioContext,
     finish: oneshot::Sender<ScenarioExit>,
@@ -37,7 +38,7 @@ struct ControlledRun {
 
 fn controlled(limit: RunLimit) -> ControlledRun {
     let (mut actor, handle, _) =
-        OrderedOrchestrator::new(ApplicationId::generate(), AppConfig::default(), vec![]);
+        Orchestrator::new(ApplicationId::generate(), AppConfig::default(), vec![]);
     let id = actor.register(config());
     let entry = actor.entries.get_mut(&id).unwrap();
     entry.task.begin_run(limit);
@@ -87,7 +88,7 @@ fn execution(context: ScenarioContext) -> ScenarioExecution {
     )
 }
 
-async fn next(actor: &mut OrderedOrchestrator) {
+async fn next(actor: &mut Orchestrator) {
     let message = tokio::time::timeout(Duration::from_secs(5), actor.rx.recv())
         .await
         .unwrap()
@@ -161,6 +162,101 @@ async fn final_result_already_in_mailbox_survives_stop() {
     assert!(events.try_recv().is_err());
 }
 
+#[tokio::test(start_paused = true)]
+async fn fatal_operation_is_published_and_retained_without_counting_toward_the_limit() {
+    let ControlledRun {
+        mut actor,
+        handle,
+        context,
+        finish,
+        ..
+    } = controlled(RunLimit::Runs(NonZeroU64::new(2).unwrap()));
+    actor.record(context.task_id, execution(context), true);
+    let before = actor.snapshot().tasks.remove(0);
+    let mut events = handle.subscribe();
+    let mut failed = execution(context);
+    failed.context.operation_id = OperationId::new(1);
+    let OperationCompletion::Returned { detail } = &mut failed.report.completion else {
+        panic!("expected a returned operation");
+    };
+    let ScenarioOutcome::SnmpGet(report) = detail.as_mut() else {
+        panic!("expected a GET operation");
+    };
+    let error = SnmpError::InvalidOid("invalid request".to_owned());
+    report.outcome = PollOutcome::NonRetryableFailure;
+    report.attempts.last_mut().unwrap().outcome = AttemptOutcome::Failed {
+        error: error.clone(),
+        retryable: false,
+    };
+    let failed_context = failed.context;
+    assert!(
+        finish
+            .send(ScenarioExit::ExecutionFailed(error.into(), Box::new(failed)))
+            .is_ok()
+    );
+    next(&mut actor).await;
+
+    assert!(matches!(
+        events.try_recv().unwrap().data, EventData::OperationFinished(operation)
+            if operation.context == failed_context
+    ));
+    assert!(matches!(
+        events.try_recv().unwrap().data, EventData::TaskStateChanged(change)
+            if change.current == TaskStatus::Restarting
+    ));
+    let view = actor.snapshot().tasks.remove(0);
+    assert_eq!(view.completed_runs, 1);
+    assert_eq!(view.metrics, before.metrics);
+    assert_eq!(view.result.unwrap().context, failed_context);
+    assert_eq!(view.history[0].context, before.result.unwrap().context);
+    assert!(matches!(
+        view.last_failure,
+        Some(ScenarioFailure::Execution(ScenarioExecutionError::Snmp(
+            SnmpError::InvalidOid(reason)
+        ))) if reason == "invalid request"
+    ));
+}
+
+#[tokio::test]
+async fn retired_scenario_updates_do_not_publish_events_or_change_results() {
+    let ControlledRun {
+        mut actor,
+        handle,
+        context,
+        finish: _finish,
+        ..
+    } = controlled(RunLimit::Unlimited);
+    let mut events = handle.subscribe();
+    let stale = ScenarioContext {
+        generation: context.generation.next(),
+        ..context
+    };
+    actor.update_from_scenario(ScenarioUpdate {
+        task_id: stale.task_id,
+        generation: stale.generation,
+        data: UpdateData::RunFinished(execution(stale)),
+    });
+    assert!(events.try_recv().is_err());
+    assert!(actor.snapshot().tasks[0].result.is_none());
+
+    let mut stop = Box::pin(handle.stop_task(context.task_id));
+    assert!(poll!(&mut stop).is_pending());
+    next(&mut actor).await;
+    next(&mut actor).await;
+    stop.await.unwrap();
+    assert!(matches!(
+        events.try_recv().unwrap().data, EventData::TaskStateChanged(change)
+            if change.current == TaskStatus::Stopped
+    ));
+    actor.update_from_scenario(ScenarioUpdate {
+        task_id: context.task_id,
+        generation: context.generation,
+        data: UpdateData::RunFinished(execution(context)),
+    });
+    assert!(events.try_recv().is_err());
+    assert!(actor.snapshot().tasks[0].result.is_none());
+}
+
 #[tokio::test]
 async fn removal_waits_for_local_exit_while_another_task_accepts_commands() {
     let ControlledRun {
@@ -231,7 +327,7 @@ async fn running_application_returns_the_configured_capacity_on_saturation() {
         ordered_queue_capacity: NonZeroUsize::new(CAPACITY).unwrap(),
         ..AppConfig::default()
     };
-    let running = Application::new_ordered(config, vec![]).spawn();
+    let running = Application::new(config, vec![]).spawn();
     let handle = running.handle();
     for _ in 0..CAPACITY {
         assert!(poll!(Box::pin(handle.get_snapshot())).is_pending());
@@ -334,7 +430,7 @@ async fn independent_scenario_completion_releases_an_unlimited_task() {
 #[tokio::test]
 async fn shutdown_rejects_queued_commands_and_leaves_pending_events_for_subscribers() {
     let (actor, handle, _) =
-        OrderedOrchestrator::new(ApplicationId::generate(), AppConfig::default(), vec![]);
+        Orchestrator::new(ApplicationId::generate(), AppConfig::default(), vec![]);
     let mut events = handle.subscribe();
     let mut first = Box::pin(handle.add_task(config()));
     let mut second = Box::pin(handle.add_task(config()));

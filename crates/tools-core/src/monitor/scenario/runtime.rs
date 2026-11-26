@@ -1,9 +1,8 @@
 use std::{net::IpAddr, panic::AssertUnwindSafe};
 
-use chrono::{DateTime, Utc};
 use futures_util::FutureExt;
 use tokio::{
-    sync::{mpsc, watch},
+    sync::watch,
     time::{Duration, Instant},
 };
 
@@ -63,23 +62,6 @@ impl RunBudget {
     }
 }
 
-pub(in crate::monitor) async fn run(
-    spec: ScenarioSpec,
-    context: ScenarioContext,
-    budget: RunBudget,
-    report_tx: mpsc::Sender<ScenarioReport>,
-    mode_rx: watch::Receiver<RunMode>,
-) {
-    let channels = ScenarioChannels {
-        reports: report_tx.clone().into(),
-        mode: mode_rx,
-    };
-    let outcome = execute(spec, context, budget, channels, std::future::pending()).await;
-    if let Some(report) = outcome.into_report(context) {
-        let _ = report_tx.send(report).await;
-    }
-}
-
 /// The outcome returned after the local scenario future has released its resources.
 pub(in crate::monitor) enum ScenarioExit {
     /// Carries the final counted run at the limit, or no run for independent scenario completion.
@@ -94,57 +76,6 @@ pub(in crate::monitor) enum ScenarioExit {
 }
 
 impl ScenarioExit {
-    fn into_report(self, context: ScenarioContext) -> Option<ScenarioReport> {
-        use super::PanicStage;
-
-        let ScenarioContext {
-            task_id,
-            generation,
-            ..
-        } = context;
-        Some(match self {
-            Self::Cancelled => return None,
-            Self::Completed(None) => ScenarioReport::Completed {
-                task_id,
-                generation,
-            },
-            Self::Completed(Some(execution)) => ScenarioReport::RunFinished {
-                task_id,
-                generation,
-                execution,
-                limit_reached: true,
-            },
-            Self::PreparationFailed(error) => ScenarioReport::BuildFailed {
-                task_id,
-                generation,
-                error,
-            },
-            Self::ExecutionFailed(error, execution) => ScenarioReport::ExecutionFailed {
-                task_id,
-                generation,
-                error,
-                execution: *execution,
-            },
-            Self::Panicked { stage, reason } => match stage {
-                PanicStage::Build => ScenarioReport::BuildPanicked {
-                    task_id,
-                    generation,
-                    reason,
-                },
-                PanicStage::Execution => ScenarioReport::ExecutionPanicked {
-                    task_id,
-                    generation,
-                    reason,
-                },
-                PanicStage::Runtime => ScenarioReport::Panicked {
-                    task_id,
-                    generation,
-                    reason,
-                },
-            },
-        })
-    }
-
     pub(super) fn build_failed(error: ScenarioBuildError) -> Self {
         match error {
             ScenarioBuildError::Panicked(reason) => {
@@ -300,174 +231,6 @@ pub(in crate::monitor) enum UpdateData {
     Resumed,
 }
 
-impl From<ScenarioUpdate> for ScenarioReport {
-    fn from(update: ScenarioUpdate) -> Self {
-        let ScenarioUpdate {
-            task_id,
-            generation,
-            data,
-        } = update;
-        match data {
-            UpdateData::Progress(progress) => Self::Progress {
-                task_id,
-                generation,
-                progress,
-            },
-            UpdateData::Built => Self::Built {
-                task_id,
-                generation,
-            },
-            UpdateData::OperationStarted(operation) => Self::OperationStarted {
-                task_id,
-                context: operation.context,
-                purpose: operation.purpose,
-                started_at: operation.started_at,
-                config: operation.config,
-            },
-            UpdateData::RunFinished(execution) => Self::RunFinished {
-                task_id,
-                generation,
-                execution,
-                limit_reached: false,
-            },
-            UpdateData::Paused => Self::Paused {
-                task_id,
-                generation,
-            },
-            UpdateData::Resumed => Self::Resumed {
-                task_id,
-                generation,
-            },
-        }
-    }
-}
-
-#[derive(Debug)]
-pub(in crate::monitor) enum ScenarioReport {
-    Completed {
-        task_id: TaskId,
-        generation: Generation,
-    },
-    Progress {
-        task_id: TaskId,
-        generation: Generation,
-        progress: TaskProgress,
-    },
-    OperationStarted {
-        task_id: TaskId,
-        context: OperationContext,
-        purpose: String,
-        started_at: DateTime<Utc>,
-        config: AttemptConfig,
-    },
-    Built {
-        task_id: TaskId,
-        generation: Generation,
-    },
-    BuildFailed {
-        task_id: TaskId,
-        generation: Generation,
-        error: ScenarioBuildError,
-    },
-    BuildPanicked {
-        task_id: TaskId,
-        generation: Generation,
-        reason: String,
-    },
-    /// Marks a complete run and carries the report of its final operation.
-    RunFinished {
-        task_id: TaskId,
-        generation: Generation,
-        execution: ScenarioExecution,
-        limit_reached: bool,
-    },
-    ExecutionFailed {
-        task_id: TaskId,
-        generation: Generation,
-        error: ScenarioExecutionError,
-        execution: ScenarioExecution,
-    },
-    ExecutionPanicked {
-        task_id: TaskId,
-        generation: Generation,
-        reason: String,
-    },
-    Panicked {
-        task_id: TaskId,
-        generation: Generation,
-        reason: String,
-    },
-    Paused {
-        task_id: TaskId,
-        generation: Generation,
-    },
-    Resumed {
-        task_id: TaskId,
-        generation: Generation,
-    },
-}
-
-impl ScenarioReport {
-    pub(in crate::monitor) const fn key(&self) -> (TaskId, Generation) {
-        match self {
-            Self::OperationStarted {
-                task_id, context, ..
-            } => (*task_id, context.generation),
-            Self::Progress {
-                task_id,
-                generation,
-                ..
-            }
-            | Self::Completed {
-                task_id,
-                generation,
-            }
-            | Self::Built {
-                task_id,
-                generation,
-            }
-            | Self::BuildFailed {
-                task_id,
-                generation,
-                ..
-            }
-            | Self::BuildPanicked {
-                task_id,
-                generation,
-                ..
-            }
-            | Self::RunFinished {
-                task_id,
-                generation,
-                ..
-            }
-            | Self::ExecutionFailed {
-                task_id,
-                generation,
-                ..
-            }
-            | Self::ExecutionPanicked {
-                task_id,
-                generation,
-                ..
-            }
-            | Self::Panicked {
-                task_id,
-                generation,
-                ..
-            }
-            | Self::Paused {
-                task_id,
-                generation,
-            }
-            | Self::Resumed {
-                task_id,
-                generation,
-            } => (*task_id, *generation),
-        }
-    }
-}
-
 pub(super) struct Operations<M> {
     task_id: TaskId,
     generation: Generation,
@@ -498,7 +261,7 @@ impl<M: From<ScenarioUpdate>> Operations<M> {
         adapter: &A,
         purpose: &str,
     ) -> Option<(OperationContext, PollReport<A::Output, A::Error>)> {
-        let permit = self.report_tx.reserve_while_running().await.ok()?;
+        let permit = self.report_tx.reserve_while_running().ok()?;
         let context =
             OperationContext::new(OperationId::new(self.next_id), self.generation, self.revision);
         self.next_id += 1;
@@ -585,7 +348,7 @@ mod tests {
     use std::{collections::VecDeque, sync::Mutex};
 
     use async_trait::async_trait;
-    use tokio::time::sleep;
+    use tokio::{sync::mpsc, time::sleep};
 
     use super::*;
     use crate::polling::{AttemptOutcome, PollOutcome};
@@ -621,8 +384,9 @@ mod tests {
         let config =
             AttemptConfig::try_new(Duration::from_millis(100), 1, Duration::from_millis(10))
                 .unwrap();
-        let (tx, mut rx) = mpsc::channel(8);
-        let mut operations = Operations::new(TaskId(5), generation, revision, tx.into());
+        let (tx, mut rx) = mpsc::channel::<ScenarioUpdate>(8);
+        let mut operations =
+            Operations::new(TaskId(5), generation, revision, ChannelSender::for_test(tx));
         let adapter = Scripted(Mutex::new(VecDeque::from([
             Step {
                 elapsed: Duration::from_secs(1),
@@ -650,18 +414,23 @@ mod tests {
                 .unwrap();
             (first, second)
         });
-        let ScenarioReport::OperationStarted {
+        let ScenarioUpdate {
             task_id,
+            generation: actual_generation,
+            data,
+        } = rx.recv().await.unwrap();
+        let UpdateData::OperationStarted(crate::monitor::OperationStarted {
             context,
             purpose,
             started_at,
             config: actual,
-        } = rx.recv().await.unwrap()
+        }) = data
         else {
             panic!("expected operation start");
         };
         assert!(!running.is_finished());
         assert_eq!(task_id, TaskId(5));
+        assert_eq!(actual_generation, generation);
         assert_eq!(context, OperationContext::new(OperationId::new(0), generation, revision));
         assert_eq!(purpose, "Read state");
         assert_eq!(actual, config);
@@ -672,11 +441,11 @@ mod tests {
         assert_eq!(first.attempts[0].outcome, AttemptOutcome::TimedOut);
         assert_eq!(first.outcome, PollOutcome::Succeeded(2));
         assert_eq!(first.elapsed, Duration::from_millis(115));
-        let ScenarioReport::OperationStarted {
+        let UpdateData::OperationStarted(crate::monitor::OperationStarted {
             context,
             started_at,
             ..
-        } = rx.recv().await.unwrap()
+        }) = rx.recv().await.unwrap().data
         else {
             panic!("expected second operation start");
         };
@@ -694,9 +463,13 @@ mod tests {
     async fn exhausted_attempts_remain_one_operation_and_new_runs_restart_numbering() {
         let config = AttemptConfig::try_new(Duration::from_millis(10), 1, Duration::ZERO).unwrap();
         for generation in [Generation::first(), Generation::first().next()] {
-            let (tx, mut rx) = mpsc::channel(8);
-            let mut operations =
-                Operations::new(TaskId(5), generation, SpecRevision::new(1), tx.into());
+            let (tx, mut rx) = mpsc::channel::<ScenarioUpdate>(8);
+            let mut operations = Operations::new(
+                TaskId(5),
+                generation,
+                SpecRevision::new(1),
+                ChannelSender::for_test(tx),
+            );
             let adapter = Scripted(Mutex::new(VecDeque::from([
                 Step {
                     elapsed: Duration::from_secs(1),
@@ -716,7 +489,7 @@ mod tests {
             assert_eq!(report.outcome, PollOutcome::RetryLimitReached);
             assert_eq!(report.attempts.len(), 2);
             assert!(
-                matches!(rx.try_recv().unwrap(), ScenarioReport::OperationStarted { context: actual, .. } if actual == context)
+                matches!(rx.try_recv().unwrap().data, UpdateData::OperationStarted(started) if started.context == context)
             );
             assert!(rx.try_recv().is_err());
         }
@@ -724,10 +497,14 @@ mod tests {
 
     #[tokio::test]
     async fn closed_report_channel_prevents_starting_an_operation() {
-        let (tx, rx) = mpsc::channel::<ScenarioReport>(1);
+        let (tx, rx) = mpsc::channel::<ScenarioUpdate>(1);
         drop(rx);
-        let mut operations =
-            Operations::new(TaskId(5), Generation::first(), SpecRevision::new(1), tx.into());
+        let mut operations = Operations::new(
+            TaskId(5),
+            Generation::first(),
+            SpecRevision::new(1),
+            ChannelSender::for_test(tx),
+        );
         let adapter = Scripted(Mutex::new(VecDeque::new()));
         let config = AttemptConfig::try_new(Duration::from_secs(1), 0, Duration::ZERO).unwrap();
         assert!(

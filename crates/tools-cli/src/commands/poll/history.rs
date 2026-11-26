@@ -186,7 +186,7 @@ mod tests {
 
     async fn record_session(path: &Path) -> ApplicationId {
         let file = open(path).await.unwrap();
-        let application = Application::new_ordered(AppConfig::default(), vec![]);
+        let application = Application::new(AppConfig::default(), vec![]);
         let mut writer = Some(tokio::spawn(write(file, application.subscribe())));
         let running = application.spawn();
         let app = running.handle();

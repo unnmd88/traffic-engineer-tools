@@ -10,7 +10,7 @@ use tokio::{
 
 use super::*;
 use crate::{
-    monitor::{TaskProgress, task::TaskId},
+    monitor::{TaskProgress, channel::ChannelSender, task::TaskId},
     polling::{AttemptConfig, AttemptOutcome, PollDetails, PollOutcome},
     snmp::{
         RawSnmpOidItem, RawSnmpSetItem, SnmpGetSpec, SnmpSetSpec, business_value::BusinessValue,
@@ -19,60 +19,59 @@ use crate::{
 };
 
 struct Session {
-    join: JoinHandle<()>,
+    join: JoinHandle<ScenarioExit>,
     mode_tx: watch::Sender<RunMode>,
-    reports: mpsc::Receiver<ScenarioReport>,
+    reports: mpsc::Receiver<ScenarioUpdate>,
     progress: Vec<TaskProgress>,
     operations: Vec<(crate::monitor::OperationContext, chrono::DateTime<chrono::Utc>)>,
 }
 
 impl Session {
-    async fn next_report(&mut self) -> Option<ScenarioReport> {
+    async fn next_update(&mut self) -> Option<UpdateData> {
         loop {
-            match self.reports.recv().await? {
-                ScenarioReport::Progress {
-                    task_id,
-                    generation,
-                    progress,
-                } => {
-                    assert_eq!(task_id, TaskId(7));
-                    assert_eq!(generation, Generation::first().next());
-                    self.progress.push(progress);
-                }
-                ScenarioReport::OperationStarted {
-                    task_id,
-                    context,
-                    started_at,
-                    ..
-                } => {
-                    assert_eq!(task_id, TaskId(7));
-                    assert_eq!(context.generation, Generation::first().next());
+            let update = self.reports.recv().await?;
+            assert_eq!(update.task_id, TaskId(7));
+            assert_eq!(update.generation, Generation::first().next());
+            match update.data {
+                UpdateData::Progress(progress) => self.progress.push(progress),
+                UpdateData::OperationStarted(operation) => {
+                    let context = operation.context;
+                    assert_eq!(context.generation, update.generation);
                     assert_eq!(context.revision, crate::monitor::SpecRevision::new(3));
                     assert_eq!(
                         context.operation_id.get(),
                         u64::try_from(self.operations.len()).unwrap()
                     );
-                    self.operations.push((context, started_at));
+                    self.operations.push((context, operation.started_at));
                 }
-                report => {
-                    if let ScenarioReport::RunFinished { execution, .. }
-                    | ScenarioReport::ExecutionFailed { execution, .. } = &report
-                    {
-                        let (context, started_at) = self.operations.last().unwrap();
-                        assert_eq!(&execution.context, context);
-                        let report_start = execution.report.started_at;
-                        assert_eq!(report_start, *started_at);
-                    }
-                    return Some(report);
+                UpdateData::RunFinished(execution) => {
+                    self.check_execution(&execution);
+                    return Some(UpdateData::RunFinished(execution));
                 }
+                data => return Some(data),
             }
         }
     }
 
+    fn check_execution(&self, execution: &ScenarioExecution) {
+        let (context, started_at) = self.operations.last().unwrap();
+        assert_eq!(&execution.context, context);
+        assert_eq!(execution.report.started_at, *started_at);
+    }
+
+    async fn exit(&mut self) -> ScenarioExit {
+        assert!(self.next_update().await.is_none());
+        let exit = (&mut self.join).await.unwrap();
+        if let ScenarioExit::Completed(Some(execution)) = &exit {
+            self.check_execution(execution);
+        }
+        exit
+    }
+
     fn drain_preparation(&mut self) {
-        while let Ok(report) = self.reports.try_recv() {
-            match report {
-                ScenarioReport::Progress { progress, .. } => self.progress.push(progress),
+        while let Ok(update) = self.reports.try_recv() {
+            match update.data {
+                UpdateData::Progress(progress) => self.progress.push(progress),
                 _ => panic!("scenario became ready before SCN was provided"),
             }
         }
@@ -166,7 +165,7 @@ fn spawn(scenario: ScenarioSpec) -> Session {
 fn spawn_with_budget(scenario: ScenarioSpec, budget: RunBudget) -> Session {
     let (report_tx, reports) = mpsc::channel(64);
     let (mode_tx, mode_rx) = watch::channel(RunMode::Running);
-    let join = tokio::spawn(run_scenario(
+    let join = tokio::spawn(execute(
         scenario,
         ScenarioContext {
             task_id: TaskId(7),
@@ -174,8 +173,11 @@ fn spawn_with_budget(scenario: ScenarioSpec, budget: RunBudget) -> Session {
             revision: crate::monitor::SpecRevision::new(3),
         },
         budget,
-        report_tx,
-        mode_rx,
+        ScenarioChannels {
+            reports: ChannelSender::for_test(report_tx),
+            mode: mode_rx,
+        },
+        std::future::pending(),
     ));
     Session {
         join,
@@ -201,9 +203,8 @@ async fn start_with_budget(
         Operation::Set => set_scenario(set_request(&peer, None, None), retries),
     };
     let mut session = spawn_with_budget(scenario, budget);
-    let report = session.next_report().await.unwrap();
-    assert!(matches!(report, ScenarioReport::Built { .. }));
-    assert_eq!(report.key(), (TaskId(7), Generation::first().next()));
+    let report = session.next_update().await.unwrap();
+    assert!(matches!(report, UpdateData::Built));
     (session, peer)
 }
 
@@ -241,15 +242,7 @@ async fn exhausted_budget_prevents_another_request_without_a_report_consumer() {
                 .await
                 .is_err()
         );
-        assert!(matches!(
-            session.next_report().await,
-            Some(ScenarioReport::RunFinished {
-                limit_reached: true,
-                ..
-            })
-        ));
-        assert!(session.next_report().await.is_none());
-        session.join.await.unwrap();
+        assert!(matches!(session.exit().await, ScenarioExit::Completed(Some(_))));
     }
 }
 
@@ -271,9 +264,8 @@ async fn waits_for_interval_before_first_request_and_after_execution() {
         response.varbinds[0].value = Value::Integer(42);
         reply(&peer, message, source, response).await;
 
-        let report = session.next_report().await.unwrap();
-        assert_eq!(report.key(), (TaskId(7), Generation::first().next()));
-        let ScenarioReport::RunFinished { execution, .. } = report else {
+        let report = session.next_update().await.unwrap();
+        let UpdateData::RunFinished(execution) = report else {
             panic!("expected execution report");
         };
         match (operation, execution.report.detail().unwrap()) {
@@ -305,7 +297,7 @@ async fn waits_for_interval_before_first_request_and_after_execution() {
         let finished_at = Instant::now();
         receive(&peer).await;
         assert_eq!(finished_at.elapsed(), Duration::from_secs(10));
-        assert!(matches!(session.next_report().await, Some(ScenarioReport::RunFinished { .. })));
+        assert!(matches!(session.next_update().await, Some(UpdateData::RunFinished(_))));
         stop(session).await;
     }
 }
@@ -317,12 +309,7 @@ async fn pause_waits_for_all_attempts_and_resume_starts_a_new_interval() {
         receive(&peer).await;
         session.mode_tx.send(RunMode::Paused).unwrap();
         receive(&peer).await;
-        let ScenarioReport::RunFinished {
-            execution,
-            limit_reached: false,
-            ..
-        } = session.next_report().await.unwrap()
-        else {
+        let UpdateData::RunFinished(execution) = session.next_update().await.unwrap() else {
             panic!("expected execution before pause");
         };
         assert!(execution.elapsed() >= Duration::from_secs(1));
@@ -336,7 +323,7 @@ async fn pause_waits_for_all_attempts_and_resume_starts_a_new_interval() {
                 ScenarioOutcome::SnmpSet(PollDetails { outcome: PollOutcome::RetryLimitReached, attempts, .. })
             ) if attempts.len() == 2
         ));
-        assert!(matches!(session.next_report().await, Some(ScenarioReport::Paused { .. })));
+        assert!(matches!(session.next_update().await, Some(UpdateData::Paused)));
         advance(Duration::from_secs(100)).await;
         session.mode_tx.send(RunMode::Paused).unwrap();
         yield_now().await;
@@ -346,19 +333,12 @@ async fn pause_waits_for_all_attempts_and_resume_starts_a_new_interval() {
 
         let resumed_at = Instant::now();
         session.mode_tx.send(RunMode::Running).unwrap();
-        assert!(matches!(session.next_report().await, Some(ScenarioReport::Resumed { .. })));
+        assert!(matches!(session.next_update().await, Some(UpdateData::Resumed)));
         let (message, source) = receive(&peer).await;
         assert_eq!(resumed_at.elapsed(), Duration::from_secs(10));
         let response = message.pdu.standard().unwrap().to_response();
         reply(&peer, message, source, response).await;
-        assert!(matches!(
-            session.next_report().await,
-            Some(ScenarioReport::RunFinished {
-                limit_reached: true,
-                ..
-            })
-        ));
-        stop(session).await;
+        assert!(matches!(session.exit().await, ScenarioExit::Completed(Some(_))));
     }
 }
 
@@ -371,28 +351,14 @@ async fn resume_replaces_a_pause_requested_during_an_operation() {
         session.mode_tx.send(RunMode::Running).unwrap();
         let response = message.pdu.standard().unwrap().to_response();
         reply(&peer, message, source, response).await;
-        assert!(matches!(
-            session.next_report().await,
-            Some(ScenarioReport::RunFinished {
-                limit_reached: false,
-                ..
-            })
-        ));
+        assert!(matches!(session.next_update().await, Some(UpdateData::RunFinished(_))));
 
         let (message, source) = timeout(Duration::from_secs(20), receive(&peer))
             .await
             .unwrap();
         let response = message.pdu.standard().unwrap().to_response();
         reply(&peer, message, source, response).await;
-        assert!(matches!(
-            session.next_report().await,
-            Some(ScenarioReport::RunFinished {
-                limit_reached: true,
-                ..
-            })
-        ));
-        assert!(session.next_report().await.is_none());
-        session.join.await.unwrap();
+        assert!(matches!(session.exit().await, ScenarioExit::Completed(Some(_))));
     }
 }
 
@@ -420,10 +386,7 @@ async fn closed_channels_end_active_and_paused_scenarios() {
                 let (mut session, _peer) = start(operation, 0).await;
                 if paused {
                     session.mode_tx.send(RunMode::Paused).unwrap();
-                    assert!(matches!(
-                        session.next_report().await,
-                        Some(ScenarioReport::Paused { .. })
-                    ));
+                    assert!(matches!(session.next_update().await, Some(UpdateData::Paused)));
                 }
                 if close_reports {
                     drop(session.reports);
@@ -453,7 +416,7 @@ async fn resolves_scn_before_reporting_built() {
     assert_eq!(response.varbinds[0].oid.to_string(), "1.3.6.1.4.1.13267.3.2.5.1.1.2.0");
     response.varbinds[0].value = Value::OctetString(b"CO1".as_slice().into());
     reply(&peer, message, source, response).await;
-    assert!(matches!(session.next_report().await, Some(ScenarioReport::Built { .. })));
+    assert!(matches!(session.next_update().await, Some(UpdateData::Built)));
     assert_eq!(
         session
             .progress
@@ -474,7 +437,7 @@ async fn resolves_scn_before_reporting_built() {
     );
     response.varbinds[0].value = Value::OctetString(vec![4].into());
     reply(&peer, message, source, response).await;
-    let ScenarioReport::RunFinished { execution, .. } = session.next_report().await.unwrap() else {
+    let UpdateData::RunFinished(execution) = session.next_update().await.unwrap() else {
         panic!("expected execution report");
     };
     let ScenarioOutcome::SnmpGet(PollDetails {
@@ -503,18 +466,15 @@ async fn failed_scn_resolution_ends_scenario_without_built() {
         response.varbinds[0].value = Value::Integer(42);
         reply(&peer, message, source, response).await;
         assert!(matches!(
-            session.next_report().await,
-            Some(ScenarioReport::BuildFailed {
-                error: ScenarioBuildError::Snmp(crate::snmp::SnmpError::UnexpectedValueType { .. }),
-                ..
-            })
+            session.exit().await,
+            ScenarioExit::PreparationFailed(ScenarioBuildError::Snmp(
+                crate::snmp::SnmpError::UnexpectedValueType { .. }
+            ))
         ));
         assert_eq!(
             session.progress.last().unwrap().message,
             "Reading SCN: selected OIDs require a site identifier"
         );
-        assert!(session.next_report().await.is_none());
-        session.join.await.unwrap();
     }
 }
 
@@ -530,8 +490,7 @@ async fn device_rejection_finishes_one_run_and_preserves_all_attempts() {
             .unwrap()
             .to_error_response(ErrorStatus::GenErr, 1);
         reply(&peer, message, source, response).await;
-        let Some(ScenarioReport::RunFinished { execution, .. }) = session.next_report().await
-        else {
+        let Some(UpdateData::RunFinished(execution)) = session.next_update().await else {
             panic!("expected a completed run with the rejected operation");
         };
         assert_eq!(execution.report.status(), crate::monitor::OperationStatus::Failed);
@@ -567,7 +526,7 @@ async fn device_rejection_finishes_one_run_and_preserves_all_attempts() {
         assert_eq!(finished_at.elapsed(), Duration::from_secs(10));
         let response = message.pdu.standard().unwrap().to_response();
         reply(&peer, message, source, response).await;
-        assert!(matches!(session.next_report().await, Some(ScenarioReport::RunFinished { .. })));
+        assert!(matches!(session.next_update().await, Some(UpdateData::RunFinished(_))));
         stop(session).await;
     }
 }
@@ -585,17 +544,18 @@ async fn parser_panic_is_reported_as_execution_panic() {
         oids,
     );
     let mut session = spawn(get_scenario(spec, 0));
-    assert!(matches!(session.next_report().await, Some(ScenarioReport::Built { .. })));
+    assert!(matches!(session.next_update().await, Some(UpdateData::Built)));
     let (message, source) = receive(&peer).await;
     let response = message.pdu.standard().unwrap().to_response();
     reply(&peer, message, source, response).await;
-    let ScenarioReport::ExecutionPanicked { reason, .. } = session.next_report().await.unwrap()
+    let ScenarioExit::Panicked {
+        stage: PanicStage::Execution,
+        reason,
+    } = session.exit().await
     else {
         panic!("expected execution panic report");
     };
     assert_eq!(reason, "test parser panic");
-    assert!(session.next_report().await.is_none());
-    session.join.await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
@@ -623,7 +583,7 @@ async fn set_resolves_scn_with_read_community_and_sends_with_write_community() {
         assert_eq!(response.varbinds[0].oid.to_string(), "1.3.6.1.4.1.13267.3.2.5.1.1.2.0");
         response.varbinds[0].value = Value::OctetString(b"CO1".as_slice().into());
         reply(&peer, message, source, response).await;
-        assert!(matches!(session.next_report().await, Some(ScenarioReport::Built { .. })));
+        assert!(matches!(session.next_update().await, Some(UpdateData::Built)));
 
         let built_at = Instant::now();
         assert_eq!(session.progress.first().unwrap().message, "Creating SNMP write client");
@@ -638,8 +598,7 @@ async fn set_resolves_scn_with_read_community_and_sends_with_write_community() {
         assert_eq!(pdu.varbinds[0].value, Value::OctetString(vec![4].into()));
         let response = pdu.to_response();
         reply(&peer, message, source, response).await;
-        let ScenarioReport::RunFinished { execution, .. } = session.next_report().await.unwrap()
-        else {
+        let UpdateData::RunFinished(execution) = session.next_update().await.unwrap() else {
             panic!("expected execution report");
         };
         assert!(matches!(
@@ -670,7 +629,7 @@ async fn scenario_clone_resolves_scn_independently_for_each_run() {
             let mut response = message.pdu.standard().unwrap().to_response();
             response.varbinds[0].value = Value::OctetString(scn.as_bytes().to_vec().into());
             reply(&peer, message, source, response).await;
-            assert!(matches!(session.next_report().await, Some(ScenarioReport::Built { .. })));
+            assert!(matches!(session.next_update().await, Some(UpdateData::Built)));
 
             let (message, source) = receive(&peer).await;
             let pdu = message.pdu.standard().unwrap();
@@ -683,14 +642,7 @@ async fn scenario_clone_resolves_scn_independently_for_each_run() {
             let mut response = pdu.to_response();
             response.varbinds[0].value = Value::OctetString(vec![4].into());
             reply(&peer, message, source, response).await;
-            assert!(matches!(
-                session.next_report().await,
-                Some(ScenarioReport::RunFinished {
-                    limit_reached: true,
-                    ..
-                })
-            ));
-            stop(session).await;
+            assert!(matches!(session.exit().await, ScenarioExit::Completed(Some(_))));
         }
     }
 }
@@ -702,7 +654,7 @@ async fn set_retries_after_timeout_and_stops_on_success() {
     let (message, source) = receive(&peer).await;
     let response = message.pdu.standard().unwrap().to_response();
     reply(&peer, message, source, response).await;
-    let ScenarioReport::RunFinished { execution, .. } = session.next_report().await.unwrap() else {
+    let UpdateData::RunFinished(execution) = session.next_update().await.unwrap() else {
         panic!("expected execution report");
     };
     let ScenarioOutcome::SnmpSet(PollDetails {
@@ -734,7 +686,7 @@ async fn stop_during_publication_keeps_a_completed_nonfinal_operation() {
             Operation::Get => get_scenario(request(&peer, None, "1.3.6.1.2.1.1.1.0"), 0),
             Operation::Set => set_scenario(set_request(&peer, None, None), 0),
         };
-        let (tx, mut updates) = mpsc::channel::<ScenarioUpdate>(1);
+        let (tx, mut updates) = mpsc::channel::<ScenarioUpdate>(8);
         let (_mode_tx, mode) = watch::channel(RunMode::Running);
         let (stop, cancelled) = tokio::sync::oneshot::channel::<()>();
         let context = ScenarioContext {
@@ -747,7 +699,7 @@ async fn stop_during_publication_keeps_a_completed_nonfinal_operation() {
             context,
             RunBudget::Unlimited,
             ScenarioChannels {
-                reports: tx.clone().into(),
+                reports: ChannelSender::for_test(tx.clone()),
                 mode,
             },
             async {
@@ -768,6 +720,7 @@ async fn stop_during_publication_keeps_a_completed_nonfinal_operation() {
         })
         .await
         .unwrap();
+        let permits = tx.reserve_many(tx.capacity() - 1).await.unwrap();
         tokio::select! {
             biased;
             _ = &mut run => panic!("scenario exited before the first request"),
@@ -779,8 +732,9 @@ async fn stop_during_publication_keeps_a_completed_nonfinal_operation() {
         stop.send(()).unwrap();
         assert!(futures_util::poll!(&mut run).is_pending());
         let UpdateData::OperationStarted(started) = updates.try_recv().unwrap().data else {
-            panic!("expected the start to occupy the mailbox slot");
+            panic!("expected the start to occupy the available mailbox slot");
         };
+        drop(permits);
 
         assert!(matches!(
             timeout(Duration::from_secs(5), run)
@@ -798,7 +752,7 @@ async fn stop_during_publication_keeps_a_completed_nonfinal_operation() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn ordered_monitor_recovers_from_a_parser_panic_with_the_remaining_budget() {
+async fn monitor_recovers_from_a_parser_panic_with_the_remaining_budget() {
     use crate::monitor::{
         AppConfig, Application, EventData, InitialTask, RunLimit, TaskConfig, TaskStatus,
         TaskTransitionCause,
@@ -813,7 +767,7 @@ async fn ordered_monitor_recovers_from_a_parser_panic_with_the_remaining_budget(
     });
     let spec = SnmpGetSpec::new(peer.local_addr().unwrap(), spec.community().clone(), None, oids);
     let config = TaskConfig::try_new("recovery".into(), get_scenario(spec, 0), 1).unwrap();
-    let application = Application::new_ordered(
+    let application = Application::new(
         AppConfig::default(),
         vec![InitialTask {
             config,
@@ -882,7 +836,7 @@ async fn ordered_monitor_recovers_from_a_parser_panic_with_the_remaining_budget(
 }
 
 #[tokio::test(start_paused = true)]
-async fn ordered_pause_during_set_preserves_the_result_and_resumes_the_same_run() {
+async fn pause_during_set_preserves_the_result_and_resumes_the_same_run() {
     use crate::monitor::{
         AppConfig, Application, EventData, InitialTask, RunLimit, TaskConfig, TaskStatus,
     };
@@ -890,7 +844,7 @@ async fn ordered_pause_during_set_preserves_the_result_and_resumes_the_same_run(
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let spec = set_scenario(set_request(&peer, None, None), 0);
     let config = TaskConfig::try_new("writer".into(), spec, 1).unwrap();
-    let application = Application::new_ordered(
+    let application = Application::new(
         AppConfig::default(),
         vec![InitialTask {
             config,

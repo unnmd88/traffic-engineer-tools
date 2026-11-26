@@ -1,4 +1,4 @@
-//! An alternative monitor runtime with one FIFO for commands, scenario updates and exits.
+//! Monitor runtime with one queue for commands, scenario updates, and exits.
 
 mod entry;
 mod queue_pressure;
@@ -63,7 +63,7 @@ impl From<ScenarioUpdate> for QueuedMessage {
     }
 }
 
-pub(super) struct OrderedOrchestrator {
+pub(super) struct Orchestrator {
     id: ApplicationId,
     next_id: u64,
     seq: u64,
@@ -80,7 +80,7 @@ pub(super) struct OrderedOrchestrator {
     shutdown: Option<oneshot::Sender<()>>,
 }
 
-impl OrderedOrchestrator {
+impl Orchestrator {
     pub(super) fn new(
         id: ApplicationId,
         config: AppConfig,
@@ -90,7 +90,7 @@ impl OrderedOrchestrator {
         let (saturation, saturated) = watch::channel(false);
         let tx = ChannelSender::monitored(tx, id, saturation);
         let (events, _) = broadcast::channel(1024);
-        let handle = OrchestratorHandle::ordered(tx.clone(), events.downgrade());
+        let handle = OrchestratorHandle::new(tx.clone(), events.downgrade());
         let mut actor = Self {
             id,
             next_id: 1,
@@ -610,12 +610,10 @@ impl OrderedOrchestrator {
             self.workers.spawn(
                 async move {
                     sleep_until(deadline).await;
-                    let _ = tx
-                        .send_while_running(Command::Respawn {
-                            task_id: id,
-                            generation,
-                        })
-                        .await;
+                    let _ = tx.send_while_running(Command::Respawn {
+                        task_id: id,
+                        generation,
+                    });
                 }
                 .in_current_span(),
             ),

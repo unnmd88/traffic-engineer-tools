@@ -10,29 +10,16 @@ use super::ApplicationId;
 
 pub(super) struct ChannelSender<T> {
     sender: mpsc::Sender<T>,
-    saturation: Option<Saturation>,
-}
-
-#[derive(Clone)]
-struct Saturation {
     application_id: ApplicationId,
-    full: watch::Sender<bool>,
+    saturated: watch::Sender<bool>,
 }
 
 impl<T> Clone for ChannelSender<T> {
     fn clone(&self) -> Self {
         Self {
             sender: self.sender.clone(),
-            saturation: self.saturation.clone(),
-        }
-    }
-}
-
-impl<T> From<mpsc::Sender<T>> for ChannelSender<T> {
-    fn from(sender: mpsc::Sender<T>) -> Self {
-        Self {
-            sender,
-            saturation: None,
+            application_id: self.application_id,
+            saturated: self.saturated.clone(),
         }
     }
 }
@@ -41,14 +28,12 @@ impl<T> ChannelSender<T> {
     pub(super) fn monitored(
         sender: mpsc::Sender<T>,
         application_id: ApplicationId,
-        full: watch::Sender<bool>,
+        saturated: watch::Sender<bool>,
     ) -> Self {
         Self {
             sender,
-            saturation: Some(Saturation {
-                application_id,
-                full,
-            }),
+            application_id,
+            saturated,
         }
     }
 
@@ -57,46 +42,36 @@ impl<T> ChannelSender<T> {
         Ok(())
     }
 
-    pub(super) async fn send_while_running(
-        &self,
-        message: impl Into<T>,
-    ) -> Result<(), SendError<()>> {
-        self.reserve_while_running().await?.send(message.into());
+    pub(super) fn send_while_running(&self, message: impl Into<T>) -> Result<(), SendError<()>> {
+        self.reserve_while_running()?.send(message.into());
         Ok(())
     }
 
     pub(super) async fn reserve(&self) -> Result<mpsc::Permit<'_, T>, SendError<()>> {
-        if let Some(saturation) = &self.saturation {
-            match self.try_reserve(saturation) {
-                Ok(permit) => return Ok(permit),
-                Err(TrySendError::Closed(())) => return Err(SendError(())),
-                Err(TrySendError::Full(())) => {}
-            }
+        match self.try_reserve() {
+            Ok(permit) => Ok(permit),
+            Err(TrySendError::Closed(())) => Err(SendError(())),
+            Err(TrySendError::Full(())) => self.sender.reserve().await,
         }
-        self.sender.reserve().await
     }
 
     /// Rejects new work on saturation, leaving reliable reservations available for results.
-    pub(super) async fn reserve_while_running(&self) -> Result<mpsc::Permit<'_, T>, SendError<()>> {
-        match &self.saturation {
-            Some(saturation) if *saturation.full.borrow() => Err(SendError(())),
-            Some(saturation) => self.try_reserve(saturation).map_err(|_| SendError(())),
-            None => self.sender.reserve().await,
+    pub(super) fn reserve_while_running(&self) -> Result<mpsc::Permit<'_, T>, SendError<()>> {
+        if *self.saturated.borrow() {
+            return Err(SendError(()));
         }
+        self.try_reserve().map_err(|_| SendError(()))
     }
 
-    fn try_reserve(
-        &self,
-        saturation: &Saturation,
-    ) -> Result<mpsc::Permit<'_, T>, TrySendError<()>> {
+    fn try_reserve(&self) -> Result<mpsc::Permit<'_, T>, TrySendError<()>> {
         let result = self.sender.try_reserve();
         if matches!(result, Err(TrySendError::Full(())))
-            && saturation
-                .full
+            && self
+                .saturated
                 .send_if_modified(|full| !std::mem::replace(full, true))
         {
             tracing::error!(
-                application_id = %saturation.application_id,
+                application_id = %self.application_id,
                 capacity = self.sender.max_capacity(),
                 "ordered monitor queue is full; shutting down"
             );
@@ -106,6 +81,11 @@ impl<T> ChannelSender<T> {
 
     pub(super) async fn closed(&self) {
         self.sender.closed().await;
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_test(sender: mpsc::Sender<T>) -> Self {
+        Self::monitored(sender, ApplicationId::generate(), watch::channel(false).0)
     }
 
     #[cfg(test)]
