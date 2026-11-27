@@ -9,20 +9,15 @@ mod tests;
 
 use std::path::PathBuf;
 
-use tools_core::monitor::{Monitor, MonitorConfig, MonitorError};
+use tools_core::monitor::MonitorError;
 
 use crate::cli::PollView;
 
 pub async fn run(config: PathBuf, view: PollView) -> anyhow::Result<()> {
     let content = std::fs::read_to_string(&config)?;
     let config_dir = config.parent().unwrap_or_else(|| std::path::Path::new("."));
-    let config = config::load_from_yaml(&content)?;
-    let mut monitor_config = MonitorConfig::default();
-    if let Some(capacity) = config.ordered_queue_capacity {
-        monitor_config.ordered_queue_capacity = capacity;
-    }
-    let monitor = Monitor::new(monitor_config, config.tasks);
-    let mut history_writer = match config.history_sink {
+    let (monitor, history_sink) = config::load_from_yaml(&content)?.prepare_monitor()?;
+    let mut history_writer = match history_sink {
         Some(path) => {
             let file = history::open(&config_dir.join(path)).await?;
             Some(tokio::spawn(history::write(file, monitor.subscribe())))

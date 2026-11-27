@@ -114,8 +114,7 @@ fn clear_screen() {
 mod tests {
     use tools_core::{
         monitor::{
-            Monitor, MonitorConfig, PollSchedule, ScenarioSpec, SnmpGetScenarioSpec, SnmpGetSpec,
-            TaskConfig,
+            Monitor, PollSchedule, ScenarioSpec, SnmpGetScenarioSpec, SnmpGetSpec, TaskConfig,
         },
         polling::AttemptConfig,
     };
@@ -142,7 +141,7 @@ mod tests {
 
     #[tokio::test]
     async fn subscription_updates_skip_events_already_in_the_snapshot() {
-        let running = Monitor::new(MonitorConfig::default(), vec![]).spawn();
+        let running = Monitor::new().spawn();
         let handle = running.handle();
         let mut events = handle.subscribe();
         handle.add_task(task("first")).await.unwrap();
@@ -156,7 +155,7 @@ mod tests {
 
     #[tokio::test]
     async fn subscription_updates_finish_after_covered_events_and_channel_closure() {
-        let running = Monitor::new(MonitorConfig::default(), vec![]).spawn();
+        let running = Monitor::new().spawn();
         let handle = running.handle();
         let mut events = handle.subscribe();
         handle.add_task(task("first")).await.unwrap();
@@ -168,7 +167,7 @@ mod tests {
 
     #[tokio::test]
     async fn subscription_updates_request_refresh_after_lagging() {
-        let running = Monitor::new(MonitorConfig::default(), vec![]).spawn();
+        let running = Monitor::new().spawn();
         let handle = running.handle();
         let mut source_events = handle.subscribe();
         let (sender, mut events) = broadcast::channel(1);
@@ -186,11 +185,11 @@ mod tests {
 
     #[tokio::test]
     async fn subscription_updates_request_refresh_when_the_application_changes() {
-        let running = Monitor::new(MonitorConfig::default(), vec![]).spawn();
+        let running = Monitor::new().spawn();
         let handle = running.handle();
         handle.add_task(task("first")).await.unwrap();
         let snapshot = handle.get_snapshot().await.unwrap();
-        let other_running = Monitor::new(MonitorConfig::default(), vec![]).spawn();
+        let other_running = Monitor::new().spawn();
         let other = other_running.handle();
         let mut events = other.subscribe();
         other.add_task(task("other")).await.unwrap();

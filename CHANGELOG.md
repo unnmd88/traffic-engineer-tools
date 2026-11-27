@@ -18,6 +18,10 @@ internal refactors are not listed individually.
 - Public documentation consolidated at the repo root; private notes moved to a gitignored
   `notes/` folder.
 - CI build steps now use `--locked` for reproducible builds.
+- `Monitor::new()` prepares an empty monitor with defaults. Register startup tasks with
+  `add_initial_task`, which returns each task ID, and override the queue capacity with
+  `with_ordered_queue_capacity`. The previous constructor and its configuration types
+  have been removed.
 
 ### Fixed
 - `mise run run` now runs the `tctl` binary (`cargo run -p tctl`) instead of failing to

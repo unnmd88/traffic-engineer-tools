@@ -19,6 +19,9 @@ pub enum Error {
     ScenarioExecution(#[from] crate::monitor::ScenarioExecutionError),
     #[error(transparent)]
     MonitorCommand(#[from] crate::monitor::MonitorCommandError),
+    /// A monitor setting was rejected during preparation.
+    #[error(transparent)]
+    MonitorConfig(#[from] crate::monitor::MonitorConfigError),
     #[error(transparent)]
     Monitor(#[from] crate::monitor::MonitorError),
     #[error(transparent)]

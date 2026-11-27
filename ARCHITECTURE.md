@@ -31,8 +31,16 @@ The CLI hosts the service through `tctl poll`, loads its configuration, and
 displays live results. [Monitor API](crates/tools-core/src/monitor/mod.rs) ·
 [CLI entry point](crates/tools-cli/src/commands/poll/mod.rs)
 
-`Monitor::new` prepares the Monitor, and `Monitor::spawn` starts it as a
-Tokio task. `RunningMonitor` owns that execution and its shutdown. A cloneable
+`Monitor::new` prepares an empty Monitor with default settings.
+`add_initial_task` registers a task synchronously for automatic startup and
+returns its ID. `with_ordered_queue_capacity` validates an optional override
+for the command and report queue. Consumers can subscribe and take a snapshot
+before spawning.
+
+`Monitor::spawn` creates the command and report queue and moves the existing
+task registry and event channel into the orchestrator. It starts the
+orchestrator as a Tokio task, which then starts preparing the initial scenarios.
+`RunningMonitor` owns the execution and its shutdown. A cloneable
 `MonitorHandle` sends task commands and snapshot requests through the
 orchestrator's queue and lets consumers subscribe to events.
 [Monitor API](crates/tools-core/src/monitor/runtime/app.rs)

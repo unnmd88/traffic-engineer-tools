@@ -67,7 +67,7 @@ mod tests {
     use std::time::Duration;
 
     use tokio::io::{AsyncBufReadExt, BufReader, duplex};
-    use tools_core::monitor::{EventData, Monitor, MonitorConfig, MonitorId};
+    use tools_core::monitor::{EventData, Monitor, MonitorId};
 
     use super::*;
     use crate::commands::poll::config;
@@ -186,7 +186,7 @@ mod tests {
 
     async fn record_session(path: &Path) -> MonitorId {
         let file = open(path).await.unwrap();
-        let monitor = Monitor::new(MonitorConfig::default(), vec![]);
+        let monitor = Monitor::new();
         let mut writer = Some(tokio::spawn(write(file, monitor.subscribe())));
         let running = monitor.spawn();
         let handle = running.handle();

@@ -68,7 +68,7 @@ a design decision remain proposals rather than accepted API changes.
 - [ ] Add a flat accessor for a task's last result (avoid `view.result.outcome` → enum →
       `Response` → payload nesting for the common "did it succeed / what value" case).
 - [ ] Decide and show the error story: `tools_core::Error` umbrella vs `anyhow` in the example.
-- [ ] Make `RestartPolicy` configurable; give `MonitorConfig` a builder or private fields.
+- [ ] Make `RestartPolicy` configurable.
 
 ### Forward compatibility
 

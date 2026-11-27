@@ -1,17 +1,12 @@
-use std::{
-    num::{NonZeroU64, NonZeroUsize},
-    path::PathBuf,
-    time::Duration,
-};
+use std::{num::NonZeroU64, path::PathBuf, time::Duration};
 
-use anyhow::ensure;
+use anyhow::Context;
 use serde::Deserialize;
-use tokio::sync::Semaphore;
 
 use tools_core::{
     error::Error,
     monitor::{
-        InitialTask, PollSchedule, RawSnmpOidItem, RawSnmpSetItem, RunLimit, ScenarioSpec,
+        Monitor, PollSchedule, RawSnmpOidItem, RawSnmpSetItem, RunLimit, ScenarioSpec,
         SnmpGetScenarioSpec, SnmpGetSpec, SnmpSetScenarioSpec, SnmpSetSpec, TaskConfig,
     },
     polling::AttemptConfig,
@@ -22,15 +17,36 @@ use tools_core::{
 #[serde(deny_unknown_fields)]
 struct AppConfigDto {
     history_sink: Option<PathBuf>,
-    ordered_queue_capacity: Option<NonZeroUsize>,
+    ordered_queue_capacity: Option<usize>,
     tasks: Vec<TaskConfigDto>,
 }
 
 #[derive(Debug)]
 pub struct PollConfig {
-    pub history_sink: Option<PathBuf>,
-    pub ordered_queue_capacity: Option<NonZeroUsize>,
-    pub tasks: Vec<InitialTask>,
+    history_sink: Option<PathBuf>,
+    ordered_queue_capacity: Option<usize>,
+    pub(super) tasks: Vec<InitialTask>,
+}
+
+impl PollConfig {
+    pub(super) fn prepare_monitor(self) -> anyhow::Result<(Monitor, Option<PathBuf>)> {
+        let mut monitor = Monitor::new();
+        if let Some(capacity) = self.ordered_queue_capacity {
+            monitor = monitor
+                .with_ordered_queue_capacity(capacity)
+                .context("invalid ordered_queue_capacity")?;
+        }
+        for task in self.tasks {
+            monitor.add_initial_task(task.config, task.limit);
+        }
+        Ok((monitor, self.history_sink))
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct InitialTask {
+    pub(super) config: TaskConfig,
+    limit: RunLimit,
 }
 
 #[derive(Debug, Deserialize)]
@@ -101,13 +117,6 @@ struct SnmpSetQueryDto {
 pub fn load_from_yaml(content: &str) -> anyhow::Result<PollConfig> {
     let de = serde_norway::Deserializer::from_str(content);
     let app_dto: AppConfigDto = serde_path_to_error::deserialize(de)?;
-    ensure!(
-        app_dto
-            .ordered_queue_capacity
-            .is_none_or(|capacity| capacity.get() <= Semaphore::MAX_PERMITS),
-        "ordered_queue_capacity must not exceed {}",
-        Semaphore::MAX_PERMITS
-    );
     let specs = app_dto
         .tasks
         .into_iter()
@@ -182,15 +191,27 @@ mod tests {
     fn ordered_queue_capacity_is_optional_and_must_fit_the_channel() {
         let default = load_from_yaml("tasks: []\n").unwrap();
         assert_eq!(default.ordered_queue_capacity, None);
+        assert!(default.prepare_monitor().is_ok());
 
         let custom = load_from_yaml("ordered_queue_capacity: 8192\ntasks: []\n").unwrap();
-        assert_eq!(custom.ordered_queue_capacity, NonZeroUsize::new(8192));
-        assert!(load_from_yaml("ordered_queue_capacity: 0\ntasks: []\n").is_err());
+        assert_eq!(custom.ordered_queue_capacity, Some(8192));
+        assert!(custom.prepare_monitor().is_ok());
 
-        let too_large = Semaphore::MAX_PERMITS + 1;
-        let error = load_from_yaml(&format!("ordered_queue_capacity: {too_large}\ntasks: []\n"))
-            .unwrap_err();
-        assert!(error.to_string().contains("ordered_queue_capacity"));
+        for capacity in [0, tokio::sync::Semaphore::MAX_PERMITS + 1] {
+            let result =
+                load_from_yaml(&format!("ordered_queue_capacity: {capacity}\ntasks: []\n"))
+                    .unwrap()
+                    .prepare_monitor();
+            let Err(error) = result else {
+                panic!("expected monitor preparation to reject {capacity}");
+            };
+            assert!(error.to_string().contains("ordered_queue_capacity"));
+            assert!(
+                error
+                    .downcast_ref::<tools_core::monitor::MonitorConfigError>()
+                    .is_some()
+            );
+        }
     }
 
     #[test]

@@ -25,10 +25,13 @@ assert_eq!(parsed, s);
 ### Monitor
 
 ```rust
-use tools_core::monitor::{MonitorConfig, Monitor};
+use tools_core::monitor::Monitor;
 
-let monitor = Monitor::new(MonitorConfig::default(), vec![]);
-assert!(monitor.task_ids().is_empty());
+let monitor = Monitor::new();
+let subscription = monitor.subscribe_with_snapshot();
+assert!(subscription.snapshot.tasks.is_empty());
 ```
 
-A full async launch example — `examples/monitor.rs`.
+Use `add_initial_task` to register a task and obtain its ID. Call `spawn` from
+a Tokio runtime to start the monitor and its initial tasks. See the full [async
+launch example](examples/monitor.rs).

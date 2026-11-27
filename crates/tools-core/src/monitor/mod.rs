@@ -15,8 +15,8 @@ pub use operation::{
     OperationCompletion, OperationContext, OperationId, OperationReport, OperationStatus,
 };
 pub use runtime::{
-    InitialTask, Monitor, MonitorCommandError, MonitorConfig, MonitorError, MonitorHandle,
-    MonitorId, MonitorSubscription, RestartPolicy, RunningMonitor,
+    Monitor, MonitorCommandError, MonitorConfigError, MonitorError, MonitorHandle, MonitorId,
+    MonitorSubscription, RestartPolicy, RunningMonitor,
 };
 pub use scenario::{
     Generation, OutcomeStatus, PanicStage, PollSchedule, ScenarioBuildError, ScenarioDescription,

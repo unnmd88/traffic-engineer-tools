@@ -4,6 +4,20 @@ use thiserror::Error;
 
 use crate::monitor::task::{TaskId, TaskStatus};
 
+/// An invalid setting for a prepared monitor.
+#[derive(Error, Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MonitorConfigError {
+    /// The requested capacity is outside the supported range.
+    #[error("ordered queue capacity must be between 1 and {max} messages (got {capacity})")]
+    InvalidOrderedQueueCapacity {
+        /// The requested capacity in messages.
+        capacity: usize,
+        /// The maximum supported capacity in messages.
+        max: usize,
+    },
+}
+
 #[derive(Error, Debug, Clone)]
 pub enum MonitorError {
     #[error(transparent)]

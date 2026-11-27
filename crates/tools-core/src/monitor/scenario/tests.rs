@@ -754,8 +754,7 @@ async fn stop_during_publication_keeps_a_completed_nonfinal_operation() {
 #[tokio::test(start_paused = true)]
 async fn monitor_recovers_from_a_parser_panic_with_the_remaining_budget() {
     use crate::monitor::{
-        EventData, InitialTask, Monitor, MonitorConfig, RunLimit, TaskConfig, TaskStatus,
-        TaskTransitionCause,
+        EventData, Monitor, RunLimit, TaskConfig, TaskStatus, TaskTransitionCause,
     };
 
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -767,13 +766,8 @@ async fn monitor_recovers_from_a_parser_panic_with_the_remaining_budget() {
     });
     let spec = SnmpGetSpec::new(peer.local_addr().unwrap(), spec.community().clone(), None, oids);
     let config = TaskConfig::try_new("recovery".into(), get_scenario(spec, 0), 1).unwrap();
-    let monitor = Monitor::new(
-        MonitorConfig::default(),
-        vec![InitialTask {
-            config,
-            limit: RunLimit::Runs(2.try_into().unwrap()),
-        }],
-    );
+    let mut monitor = Monitor::new();
+    monitor.add_initial_task(config, RunLimit::Runs(2.try_into().unwrap()));
     let mut events = monitor.subscribe();
     let running = monitor.spawn();
     let handle = running.handle();
@@ -837,21 +831,13 @@ async fn monitor_recovers_from_a_parser_panic_with_the_remaining_budget() {
 
 #[tokio::test(start_paused = true)]
 async fn pause_during_set_preserves_the_result_and_resumes_the_same_run() {
-    use crate::monitor::{
-        EventData, InitialTask, Monitor, MonitorConfig, RunLimit, TaskConfig, TaskStatus,
-    };
+    use crate::monitor::{EventData, Monitor, RunLimit, TaskConfig, TaskStatus};
 
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let spec = set_scenario(set_request(&peer, None, None), 0);
     let config = TaskConfig::try_new("writer".into(), spec, 1).unwrap();
-    let monitor = Monitor::new(
-        MonitorConfig::default(),
-        vec![InitialTask {
-            config,
-            limit: RunLimit::Runs(2.try_into().unwrap()),
-        }],
-    );
-    let id = monitor.task_ids()[0];
+    let mut monitor = Monitor::new();
+    let id = monitor.add_initial_task(config, RunLimit::Runs(2.try_into().unwrap()));
     let mut events = monitor.subscribe();
     let running = monitor.spawn();
     let handle = running.handle();

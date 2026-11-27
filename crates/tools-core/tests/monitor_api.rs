@@ -2,12 +2,12 @@ use std::{num::NonZeroU64, time::Duration};
 
 use tools_core::{
     monitor::{
-        EventData, EventMeta, ExecutionMetrics, Generation, InitialTask, Monitor,
-        MonitorCommandError, MonitorConfig, MonitorError, MonitorEvent, MonitorHandle, MonitorId,
-        MonitorSnapshot, MonitorSubscription, PollSchedule, RestartPolicy, RunLimit,
-        RunningMonitor, ScenarioDescription, ScenarioExecution, ScenarioSpec, SnmpGetScenarioSpec,
-        SnmpGetSpec, SnmpSetScenarioSpec, SnmpSetSpec, SpecRevision, TaskConfig,
-        TaskConfigurationSnapshot, TaskId, TaskSnapshot, TaskStatus,
+        EventData, EventMeta, ExecutionMetrics, Generation, Monitor, MonitorCommandError,
+        MonitorConfigError, MonitorError, MonitorEvent, MonitorHandle, MonitorId, MonitorSnapshot,
+        MonitorSubscription, PollSchedule, RunLimit, RunningMonitor, ScenarioDescription,
+        ScenarioExecution, ScenarioSpec, SnmpGetScenarioSpec, SnmpGetSpec, SnmpSetScenarioSpec,
+        SnmpSetSpec, SpecRevision, TaskConfig, TaskConfigurationSnapshot, TaskId, TaskSnapshot,
+        TaskStatus,
     },
     polling::AttemptConfig,
 };
@@ -31,36 +31,23 @@ fn task(name: &str, set: bool) -> TaskConfig {
 
 #[test]
 fn prepared_monitor_exposes_configuration_and_snapshot_types() {
-    let monitor = Monitor::new(
-        MonitorConfig {
-            restart: RestartPolicy::default(),
-            ..MonitorConfig::default()
-        },
-        vec![
-            InitialTask {
-                config: task("get", false),
-                limit: RunLimit::Unlimited,
-            },
-            InitialTask {
-                config: task("set", true),
-                limit: RunLimit::Runs(NonZeroU64::MIN),
-            },
-        ],
-    );
+    let mut monitor = Monitor::new();
+    let get = monitor.add_initial_task(task("get", false), RunLimit::Unlimited);
+    let set = monitor.add_initial_task(task("set", true), RunLimit::Runs(NonZeroU64::MIN));
     let id: &MonitorId = monitor.id();
     let subscription: MonitorSubscription = monitor.subscribe_with_snapshot();
     let snapshot: MonitorSnapshot = subscription.snapshot;
     assert_eq!(snapshot.monitor_id, *id);
     assert_eq!(snapshot.tasks.len(), 2);
 
-    for (index, view) in snapshot.tasks.iter().enumerate() {
+    for (view, registered_id) in snapshot.tasks.iter().zip([get, set]) {
         let view: &TaskSnapshot = view;
         let configuration: &TaskConfigurationSnapshot = &view.configuration;
         let task_id: TaskId = view.id;
         let revision: SpecRevision = configuration.revision;
         let metrics: ExecutionMetrics = view.metrics;
         let history: &[ScenarioExecution] = &view.history;
-        assert_eq!(task_id, monitor.task_ids()[index]);
+        assert_eq!(task_id, registered_id);
         assert_eq!(revision, SpecRevision::new(1));
         assert_eq!(view.status, TaskStatus::Idle);
         assert_eq!(view.run_limit, None);
@@ -83,9 +70,25 @@ fn prepared_monitor_exposes_configuration_and_snapshot_types() {
     ));
 }
 
+#[test]
+fn ordered_queue_capacity_is_validated_during_preparation() {
+    let max = tokio::sync::Semaphore::MAX_PERMITS;
+    for capacity in [0, max + 1] {
+        assert!(matches!(
+            Monitor::new().with_ordered_queue_capacity(capacity),
+            Err(MonitorConfigError::InvalidOrderedQueueCapacity {
+                capacity: rejected,
+                max: supported,
+            }) if rejected == capacity && supported == max
+        ));
+    }
+    assert!(Monitor::new().with_ordered_queue_capacity(1).is_ok());
+    assert!(Monitor::new().with_ordered_queue_capacity(max).is_ok());
+}
+
 #[tokio::test]
 async fn handle_updates_configuration_and_publishes_public_events() {
-    let running: RunningMonitor = Monitor::new(MonitorConfig::default(), vec![]).spawn();
+    let running: RunningMonitor = Monitor::new().spawn();
     let handle: MonitorHandle = running.handle();
     let mut subscription = handle.subscribe_with_snapshot().await.unwrap();
     let id = handle.add_task(task("initial", false)).await.unwrap();
@@ -162,7 +165,7 @@ async fn one_registered_task_can_start_again_with_a_different_limit() {
         AttemptConfig::try_new(Duration::from_secs(1), 0, Duration::ZERO).unwrap(),
     )
     .unwrap();
-    let running = Monitor::new(MonitorConfig::default(), vec![]).spawn();
+    let running = Monitor::new().spawn();
     let handle = running.handle();
     let config = TaskConfig::try_new("get".to_string(), scenario, 3).unwrap();
     let id = handle.add_task(config.clone()).await.unwrap();
@@ -275,18 +278,20 @@ async fn preparation_is_observable_before_scn_returns_and_available_to_other_sub
     )
     .unwrap();
     let config = TaskConfig::try_new("prepare".to_string(), scenario, 3).unwrap();
-    let monitor = Monitor::new(
-        MonitorConfig::default(),
-        vec![InitialTask {
-            config,
-            limit: RunLimit::Runs(NonZeroU64::MIN),
-        }],
-    );
+    let mut monitor = Monitor::new();
+    let id = monitor.add_initial_task(config, RunLimit::Runs(NonZeroU64::MIN));
     let mut recorded = monitor.subscribe();
     let mut events = monitor.subscribe();
+    let monitor = monitor.with_ordered_queue_capacity(8192).unwrap();
     let running = monitor.spawn();
     let handle = running.handle();
-    let mut observed = Vec::new();
+    let registered = tokio::time::timeout(Duration::from_secs(5), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(registered.metadata.task_id, id);
+    assert!(matches!(registered.data, EventData::TaskRegistered(_)));
+    let mut observed = vec![serde_json::to_value(registered).unwrap()];
     loop {
         let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
             .await
@@ -369,7 +374,7 @@ async fn preparation_is_observable_before_scn_returns_and_available_to_other_sub
 async fn subscription_recovers_from_lag_during_concurrent_changes() {
     use tokio::sync::broadcast::error::RecvError;
 
-    let running = Monitor::new(MonitorConfig::default(), vec![]).spawn();
+    let running = Monitor::new().spawn();
     let handle = running.handle();
     let first_config = task("first", false);
     let first = handle.add_task(first_config.clone()).await.unwrap();

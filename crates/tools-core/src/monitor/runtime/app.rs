@@ -1,10 +1,10 @@
 use serde::{Deserialize, Serialize};
 
-use std::{num::NonZeroUsize, sync::Arc};
+use std::sync::Arc;
 
 use derive_more::Display;
 use tokio::{
-    sync::{broadcast, mpsc::error::TrySendError, oneshot},
+    sync::{Semaphore, broadcast, mpsc::error::TrySendError, oneshot},
     task::JoinHandle,
 };
 use uuid::Uuid;
@@ -14,13 +14,15 @@ use crate::monitor::{
     event::MonitorEvent,
     runtime::{
         command::Command,
-        error::{MonitorCommandError, MonitorError},
-        orchestrator::{Orchestrator, QueuedMessage},
-        restart_policy::RestartPolicy,
+        error::{MonitorCommandError, MonitorConfigError, MonitorError},
+        orchestrator::{Orchestrator, QueuedMessage, TaskRegistry},
     },
     snapshot::MonitorSnapshot,
     task::{RunLimit, TaskConfig, TaskId},
 };
+
+pub(super) const DEFAULT_ORDERED_QUEUE_CAPACITY: usize = 4096;
+const EVENT_CAPACITY: usize = 1024;
 
 #[derive(Clone, Copy, Debug, Display, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct MonitorId(Uuid);
@@ -31,51 +33,31 @@ impl MonitorId {
     }
 }
 
-pub struct MonitorConfig {
-    pub restart: RestartPolicy,
-    /// Capacity of the command and report queue used by [`Monitor::new`].
-    /// Defaults to 4096 messages.
-    pub ordered_queue_capacity: NonZeroUsize,
-}
-
-impl Default for MonitorConfig {
-    fn default() -> Self {
-        Self {
-            restart: RestartPolicy::default(),
-            ordered_queue_capacity: NonZeroUsize::new(4096).unwrap(),
-        }
-    }
-}
-
-/// A task to register and start automatically when the monitor is spawned.
-#[derive(Clone, Debug)]
-pub struct InitialTask {
-    /// The task to register before the monitor starts.
-    pub config: TaskConfig,
-    /// The limit to use for the automatic start.
-    pub limit: RunLimit,
-}
-
 /// A prepared monitor, before it is started.
 ///
-/// `Monitor::new` is synchronous, assigns ids to the initial tasks, and does
-/// not touch the network. Subscribe before [`Monitor::spawn`] to receive startup
-/// events through the bounded event stream.
+/// Preparation is synchronous and performs no network I/O.
+/// Use [`Monitor::add_initial_task`] to register tasks that start automatically
+/// at [`Monitor::spawn`]. Subscribe before spawning to observe startup events.
 ///
 /// # Example
 ///
 /// ```
-/// use tools_core::monitor::{MonitorConfig, Monitor};
+/// use tools_core::monitor::Monitor;
 ///
-/// let monitor = Monitor::new(MonitorConfig::default(), vec![]);
+/// # fn main() -> Result<(), tools_core::monitor::MonitorConfigError> {
+/// let monitor = Monitor::new().with_ordered_queue_capacity(8192)?;
 /// let sub = monitor.subscribe_with_snapshot();
-/// assert_eq!(sub.snapshot.tasks.len(), 0);
+/// assert!(sub.snapshot.tasks.is_empty());
+/// # Ok(())
+/// # }
 /// ```
 #[must_use]
 pub struct Monitor {
-    orchestrator: Orchestrator,
-    handle: MonitorHandle,
-    task_ids: Vec<TaskId>,
+    id: MonitorId,
+    tasks: TaskRegistry,
+    initial: Vec<(TaskId, RunLimit)>,
+    events: broadcast::Sender<MonitorEvent>,
+    ordered_queue_capacity: usize,
 }
 
 /// A cloneable client for a running monitor.
@@ -106,45 +88,88 @@ pub struct MonitorSubscription {
 }
 
 impl Monitor {
-    /// Prepares the monitor and its command and report queue.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the queue capacity exceeds [`tokio::sync::Semaphore::MAX_PERMITS`].
-    pub fn new(config: MonitorConfig, tasks: Vec<InitialTask>) -> Self {
-        let id = MonitorId::generate();
-        let (orchestrator, handle, task_ids) = Orchestrator::new(id, config, tasks);
+    /// Prepares an empty monitor with default settings. Works outside a Tokio runtime.
+    pub fn new() -> Self {
+        let (events, _) = broadcast::channel(EVENT_CAPACITY);
         Self {
-            orchestrator,
-            handle,
-            task_ids,
+            id: MonitorId::generate(),
+            tasks: TaskRegistry::default(),
+            initial: Vec::new(),
+            events,
+            ordered_queue_capacity: DEFAULT_ORDERED_QUEUE_CAPACITY,
         }
     }
 
+    /// Sets the capacity of the command and report queue allocated by [`Monitor::spawn`].
+    ///
+    /// The default capacity is 4096 messages.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MonitorConfigError::InvalidOrderedQueueCapacity`] if the
+    /// capacity is zero or exceeds the supported maximum.
+    pub fn with_ordered_queue_capacity(
+        mut self,
+        capacity: usize,
+    ) -> Result<Self, MonitorConfigError> {
+        let max = Semaphore::MAX_PERMITS;
+        if !(1..=max).contains(&capacity) {
+            return Err(MonitorConfigError::InvalidOrderedQueueCapacity { capacity, max });
+        }
+        self.ordered_queue_capacity = capacity;
+        Ok(self)
+    }
+
+    /// Returns the identity shared with the running monitor and its events.
     pub const fn id(&self) -> &MonitorId {
-        self.handle.id()
+        &self.id
     }
 
-    pub fn task_ids(&self) -> &[TaskId] {
-        &self.task_ids
+    /// Registers a task for automatic startup and returns its identifier.
+    ///
+    /// The task appears idle in snapshots until [`Monitor::spawn`].
+    pub fn add_initial_task(&mut self, config: TaskConfig, limit: RunLimit) -> TaskId {
+        let id = self.tasks.register(config);
+        self.initial.push((id, limit));
+        id
     }
 
+    /// Subscribes to the bounded event stream before startup.
     pub fn subscribe(&self) -> broadcast::Receiver<MonitorEvent> {
-        self.handle.subscribe()
+        self.events.subscribe()
     }
 
+    /// Captures the prepared tasks and subscribes to events from startup.
     pub fn subscribe_with_snapshot(&self) -> MonitorSubscription {
         MonitorSubscription {
-            snapshot: self.orchestrator.snapshot(),
+            snapshot: self.tasks.snapshot(self.id, 0),
             events: self.subscribe(),
         }
     }
 
+    /// Starts the monitor and schedules its initial tasks for preparation.
+    ///
+    /// # Panics
+    ///
+    /// Panics when called outside a Tokio runtime.
     pub fn spawn(self) -> RunningMonitor {
+        let (orchestrator, handle) = Orchestrator::new(
+            self.id,
+            self.tasks,
+            self.initial,
+            self.events,
+            self.ordered_queue_capacity,
+        );
         RunningMonitor {
-            handle: self.handle,
-            join: tokio::spawn(self.orchestrator.run()),
+            handle,
+            join: tokio::spawn(orchestrator.run()),
         }
+    }
+}
+
+impl Default for Monitor {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -325,7 +350,7 @@ mod tests {
     use crate::{
         monitor::{
             event::EventData,
-            runtime::{InitialTask, Monitor, MonitorConfig, error::MonitorCommandError},
+            runtime::{Monitor, error::MonitorCommandError},
             scenario::{PollSchedule, ScenarioSpec, SnmpGetScenarioSpec},
             task::{RunLimit, TaskConfig, TaskStatus},
         },
@@ -355,16 +380,9 @@ mod tests {
 
     #[test]
     fn construction_prepares_tasks_without_a_tokio_runtime() {
-        let monitor = Monitor::new(
-            MonitorConfig::default(),
-            ["first", "second"]
-                .into_iter()
-                .map(|name| InitialTask {
-                    config: spec(name),
-                    limit: RunLimit::Unlimited,
-                })
-                .collect(),
-        );
+        let mut monitor = Monitor::new();
+        let first = monitor.add_initial_task(spec("first"), RunLimit::Unlimited);
+        let second = monitor.add_initial_task(spec("second"), RunLimit::Unlimited);
         let mut subscription = monitor.subscribe_with_snapshot();
         assert_eq!(subscription.snapshot.monitor_id, *monitor.id());
         assert_eq!(subscription.snapshot.next_seq, 0);
@@ -389,8 +407,8 @@ mod tests {
             .iter()
             .map(|task| task.id)
             .collect();
-        assert_eq!(monitor.task_ids(), ids);
-        assert_ne!(ids[0], ids[1]);
+        assert_eq!(ids, [first, second]);
+        assert_ne!(first, second);
         assert!(
             subscription
                 .snapshot
@@ -412,7 +430,7 @@ mod tests {
 
     #[tokio::test]
     async fn subscription_before_spawn_observes_commands_from_cloned_handles() {
-        let monitor = Monitor::new(MonitorConfig::default(), vec![]);
+        let monitor = Monitor::new();
         let mut subscription = monitor.subscribe_with_snapshot();
         let running = monitor.spawn();
         let handle = running.handle();
@@ -440,7 +458,7 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_running_monitor_closes_events_with_handles_alive() {
-        let monitor = Monitor::new(MonitorConfig::default(), vec![]);
+        let monitor = Monitor::new();
         let mut events = monitor.subscribe();
         let running = monitor.spawn();
         let handle = running.handle();
@@ -457,7 +475,7 @@ mod tests {
 
     #[tokio::test]
     async fn subscription_returns_all_registered_tasks_before_the_next_event() {
-        let running = Monitor::new(MonitorConfig::default(), vec![]).spawn();
+        let running = Monitor::new().spawn();
         let handle = running.handle();
         let first = handle.add_task(spec("first")).await.unwrap();
         let second = handle.add_task(spec("second")).await.unwrap();
@@ -478,7 +496,7 @@ mod tests {
 
     #[tokio::test]
     async fn add_then_snapshot_then_remove() {
-        let running = Monitor::new(MonitorConfig::default(), vec![]).spawn();
+        let running = Monitor::new().spawn();
         let handle = running.handle();
         let id = handle.add_task(spec("t-1")).await.unwrap();
 

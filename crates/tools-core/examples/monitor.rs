@@ -6,10 +6,7 @@
 use std::{num::NonZeroU64, time::Duration};
 
 use tools_core::{
-    monitor::{
-        EventData, InitialTask, Monitor, MonitorConfig, PollSchedule, RunLimit, ScenarioSpec,
-        TaskConfig, TaskStatus,
-    },
+    monitor::{EventData, Monitor, PollSchedule, RunLimit, ScenarioSpec, TaskConfig, TaskStatus},
     polling::AttemptConfig,
     snmp::{RawSnmpOidItem, SnmpGetSpec},
 };
@@ -34,14 +31,9 @@ async fn main() -> anyhow::Result<()> {
     )?;
     let task = TaskConfig::try_new("sysDescr".to_string(), scenario, 3)?;
 
-    // 2. Assemble the monitor and subscribe BEFORE start so no event is missed.
-    let monitor = Monitor::new(
-        MonitorConfig::default(),
-        vec![InitialTask {
-            config: task,
-            limit: RunLimit::Runs(NonZeroU64::new(3).unwrap()),
-        }],
-    );
+    // 2. Register the task and subscribe before starting to observe startup events.
+    let mut monitor = Monitor::new();
+    let task_id = monitor.add_initial_task(task, RunLimit::Runs(NonZeroU64::new(3).unwrap()));
     let mut sub = monitor.subscribe_with_snapshot();
     println!("snapshot before start: {} task(s)", sub.snapshot.tasks.len());
 
@@ -70,7 +62,8 @@ async fn main() -> anyhow::Result<()> {
             }
             data => println!("seq {}: {data:?}", event.metadata.seq),
         }
-        if matches!(event.data, EventData::TaskStateChanged(ref transition) if transition.current == TaskStatus::Completed)
+        if event.metadata.task_id == task_id
+            && matches!(event.data, EventData::TaskStateChanged(ref transition) if transition.current == TaskStatus::Completed)
         {
             break;
         }

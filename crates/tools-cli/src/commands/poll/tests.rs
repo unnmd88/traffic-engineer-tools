@@ -2,9 +2,7 @@ use std::{num::NonZeroU64, time::Duration};
 
 use chrono::Local;
 use tools_core::{
-    monitor::{
-        InitialTask, Monitor, MonitorConfig, PollSchedule, RunLimit, ScenarioSpec, TaskConfig,
-    },
+    monitor::{Monitor, PollSchedule, RunLimit, ScenarioSpec, TaskConfig},
     polling::AttemptConfig,
     snmp::{SnmpGetItem, SnmpGetSpec, SnmpOid, SnmpProfile, SnmpSetItem, SnmpSetSpec, SnmpValue},
 };
@@ -38,27 +36,26 @@ async fn both_renderers_display_task_configuration_and_run_limits() {
         }],
     )
     .unwrap();
-    let configs = vec![
-        InitialTask {
-            config: TaskConfig::try_new(
-                "read phase".to_string(),
-                ScenarioSpec::snmp_get(get, schedule, attempt).unwrap(),
-                4,
-            )
-            .unwrap(),
-            limit: RunLimit::Runs(NonZeroU64::new(10).unwrap()),
-        },
-        InitialTask {
-            config: TaskConfig::try_new(
-                "write phase".to_string(),
-                ScenarioSpec::snmp_set(set, schedule, attempt).unwrap(),
-                5,
-            )
-            .unwrap(),
-            limit: RunLimit::Runs(NonZeroU64::new(20).unwrap()),
-        },
-    ];
-    let running = Monitor::new(MonitorConfig::default(), configs).spawn();
+    let mut monitor = Monitor::new();
+    monitor.add_initial_task(
+        TaskConfig::try_new(
+            "read phase".to_string(),
+            ScenarioSpec::snmp_get(get, schedule, attempt).unwrap(),
+            4,
+        )
+        .unwrap(),
+        RunLimit::Runs(NonZeroU64::new(10).unwrap()),
+    );
+    monitor.add_initial_task(
+        TaskConfig::try_new(
+            "write phase".to_string(),
+            ScenarioSpec::snmp_set(set, schedule, attempt).unwrap(),
+            5,
+        )
+        .unwrap(),
+        RunLimit::Runs(NonZeroU64::new(20).unwrap()),
+    );
+    let running = monitor.spawn();
     let snapshot = running.handle().get_snapshot().await.unwrap();
     let classic = render::format_snapshot(&snapshot.tasks);
     let now = Local::now();

@@ -3,9 +3,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tools_core::{
     monitor::{
-        EventData, InitialTask, Monitor, MonitorConfig, PollSchedule, RunLimit,
-        ScenarioDescription, ScenarioSpec, SpecRevision, TaskConfig, TaskConfigurationSnapshot,
-        TaskDescription,
+        EventData, Monitor, PollSchedule, RunLimit, ScenarioDescription, ScenarioSpec,
+        SpecRevision, TaskConfig, TaskConfigurationSnapshot, TaskDescription,
     },
     polling::AttemptConfig,
     snmp::{
@@ -137,7 +136,7 @@ fn set_description_retains_binary_values_and_excludes_both_communities() {
 
 #[tokio::test]
 async fn queued_descriptions_keep_each_revision_after_consecutive_updates_and_removal() {
-    let monitor = Monitor::new(MonitorConfig::default(), vec![]);
+    let monitor = Monitor::new();
     let mut recorded = monitor.subscribe();
     let running = monitor.spawn();
     let handle = running.handle();
@@ -221,13 +220,8 @@ fn task_snapshot_describes_custom_requests_and_owns_its_configuration() {
         4,
     )
     .unwrap();
-    let monitor = Monitor::new(
-        MonitorConfig::default(),
-        vec![InitialTask {
-            config,
-            limit: RunLimit::Unlimited,
-        }],
-    );
+    let mut monitor = Monitor::new();
+    monitor.add_initial_task(config, RunLimit::Unlimited);
     let mut snapshot = monitor.subscribe_with_snapshot().snapshot.tasks.remove(0);
     let record = serde_json::to_value(&snapshot.configuration).unwrap();
     assert_no_credentials(&record);
