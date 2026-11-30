@@ -33,9 +33,10 @@ displays live results. [Monitor API](crates/tools-core/src/monitor/mod.rs) ·
 
 `Monitor::new` prepares an empty Monitor with default settings.
 `add_initial_task` registers a task synchronously for automatic startup and
-returns its ID. `with_ordered_queue_capacity` validates an optional override
-for the command and report queue. Consumers can subscribe and take a snapshot
-before spawning.
+returns its ID. `add_initial_tasks` registers a batch and returns its IDs in
+input order. `with_ordered_queue_capacity` validates an optional override for
+the command and report queue. Consumers can subscribe and take a snapshot before
+spawning.
 
 `Monitor::spawn` creates the command and report queue and moves the existing
 task registry and event channel into the orchestrator. It starts the

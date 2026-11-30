@@ -36,8 +36,9 @@ impl MonitorId {
 /// A prepared monitor, before it is started.
 ///
 /// Preparation is synchronous and performs no network I/O.
-/// Use [`Monitor::add_initial_task`] to register tasks that start automatically
-/// at [`Monitor::spawn`]. Subscribe before spawning to observe startup events.
+/// Use [`Monitor::add_initial_task`] or [`Monitor::add_initial_tasks`] to register tasks
+/// that start automatically at [`Monitor::spawn`]. Subscribe before spawning to observe
+/// startup events.
 ///
 /// # Example
 ///
@@ -132,6 +133,19 @@ impl Monitor {
         let id = self.tasks.register(config);
         self.initial.push((id, limit));
         id
+    }
+
+    /// Registers tasks for automatic startup and returns their identifiers in input order.
+    ///
+    /// Like [`Monitor::add_initial_task`], this works synchronously before [`Monitor::spawn`].
+    pub fn add_initial_tasks(
+        &mut self,
+        tasks: impl IntoIterator<Item = (TaskConfig, RunLimit)>,
+    ) -> Vec<TaskId> {
+        tasks
+            .into_iter()
+            .map(|(config, limit)| self.add_initial_task(config, limit))
+            .collect()
     }
 
     /// Subscribes to the bounded event stream before startup.

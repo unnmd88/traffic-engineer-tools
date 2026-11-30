@@ -32,6 +32,7 @@ let subscription = monitor.subscribe_with_snapshot();
 assert!(subscription.snapshot.tasks.is_empty());
 ```
 
-Use `add_initial_task` to register a task and obtain its ID. Call `spawn` from
-a Tokio runtime to start the monitor and its initial tasks. See the full [async
-launch example](examples/monitor.rs).
+Use `add_initial_task` to register one task and obtain its ID. Use
+`add_initial_tasks` to register a list of `(TaskConfig, RunLimit)` pairs and
+obtain the IDs in input order. Call `spawn` from a Tokio runtime to start the
+monitor and its initial tasks. See the full [async launch example](examples/monitor.rs).

@@ -36,9 +36,7 @@ impl PollConfig {
                 .with_ordered_queue_capacity(capacity)
                 .context("invalid ordered_queue_capacity")?;
         }
-        for task in self.tasks {
-            monitor.add_initial_task(task.config, task.limit);
-        }
+        monitor.add_initial_tasks(self.tasks.into_iter().map(|task| (task.config, task.limit)));
         Ok((monitor, self.history_sink))
     }
 }

@@ -32,15 +32,19 @@ fn task(name: &str, set: bool) -> TaskConfig {
 #[test]
 fn prepared_monitor_exposes_configuration_and_snapshot_types() {
     let mut monitor = Monitor::new();
-    let get = monitor.add_initial_task(task("get", false), RunLimit::Unlimited);
-    let set = monitor.add_initial_task(task("set", true), RunLimit::Runs(NonZeroU64::MIN));
+    assert!(monitor.add_initial_tasks([]).is_empty());
+    let ids = monitor.add_initial_tasks([
+        (task("get", false), RunLimit::Unlimited),
+        (task("set", true), RunLimit::Runs(NonZeroU64::MIN)),
+    ]);
     let id: &MonitorId = monitor.id();
     let subscription: MonitorSubscription = monitor.subscribe_with_snapshot();
     let snapshot: MonitorSnapshot = subscription.snapshot;
     assert_eq!(snapshot.monitor_id, *id);
     assert_eq!(snapshot.tasks.len(), 2);
+    assert_eq!(ids.len(), snapshot.tasks.len());
 
-    for (view, registered_id) in snapshot.tasks.iter().zip([get, set]) {
+    for (view, registered_id) in snapshot.tasks.iter().zip(ids) {
         let view: &TaskSnapshot = view;
         let configuration: &TaskConfigurationSnapshot = &view.configuration;
         let task_id: TaskId = view.id;
