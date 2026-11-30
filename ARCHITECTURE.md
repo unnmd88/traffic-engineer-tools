@@ -46,6 +46,12 @@ orchestrator as a Tokio task, which then starts preparing the initial scenarios.
 orchestrator's queue and lets consumers subscribe to events.
 [Monitor API](crates/tools-core/src/monitor/runtime/app.rs)
 
+`MonitorHandle::register_task` creates an idle task for a later `start_task`.
+`add_and_start_task` registers a task and initiates its preparation in one
+command. It publishes registration and the transition to `Preparing` before
+returning the task ID. Consumers can subscribe before calling it to observe
+startup, then use the same ID to read the task's state or control its execution.
+
 When the shared command and report queue saturates, the monitor logs the
 saturation and starts shutting down. While the saturated queue remains open,
 the monitor rejects new requests, including snapshot reads, with

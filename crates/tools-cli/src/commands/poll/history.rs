@@ -196,7 +196,7 @@ mod tests {
         )
         .unwrap();
         let id = handle
-            .add_task(config.tasks.remove(0).config)
+            .register_task(config.tasks.remove(0).config)
             .await
             .unwrap();
         handle.remove_task(id).await.unwrap();

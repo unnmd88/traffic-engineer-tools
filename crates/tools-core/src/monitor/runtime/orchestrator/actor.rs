@@ -248,10 +248,18 @@ impl Orchestrator {
             return;
         }
         match command {
-            Command::AddTask { spec, reply } => {
-                let id = self.tasks.register(spec);
-                self.registered(id);
-                let _ = reply.send(Ok(id));
+            Command::RegisterTask { config, reply } => {
+                let _ = reply.send(self.register_task(config));
+            }
+            Command::AddAndStartTask {
+                config,
+                limit,
+                reply,
+            } => {
+                let id = self.register_task(config);
+                self.start(id, limit, TaskTransitionCause::Command(TaskCommandKind::Start))
+                    .expect("newly registered task can start");
+                let _ = reply.send(id);
             }
             Command::StartTask {
                 task_id,
@@ -349,6 +357,12 @@ impl Orchestrator {
                     .expect("registered task");
             }
         }
+    }
+
+    fn register_task(&mut self, config: TaskConfig) -> TaskId {
+        let id = self.tasks.register(config);
+        self.registered(id);
+        id
     }
 
     fn update_config(&mut self, id: TaskId, spec: TaskConfig) -> Result<(), MonitorCommandError> {
@@ -901,7 +915,7 @@ mod tests {
             finish: _finish,
         } = controlled(RunLimit::Unlimited);
         let mut remove = Box::pin(handle.remove_task(context.task_id));
-        let mut add = Box::pin(handle.add_task(config()));
+        let mut add = Box::pin(handle.register_task(config()));
         assert!(poll!(&mut remove).is_pending());
         assert!(poll!(&mut add).is_pending());
         next(&mut actor).await;
@@ -925,7 +939,7 @@ mod tests {
             dropped,
         } = controlled(RunLimit::Runs(NonZeroU64::MIN));
         let mut events = handle.subscribe();
-        let mut add = Box::pin(handle.add_task(config()));
+        let mut add = Box::pin(handle.register_task(config()));
         assert!(poll!(&mut add).is_pending());
         let reserved = actor.tx.raw().clone();
         assert_eq!(reserved.max_capacity(), 4096);
@@ -1070,8 +1084,8 @@ mod tests {
     async fn shutdown_rejects_queued_commands_and_leaves_pending_events_for_subscribers() {
         let (actor, handle) = empty_orchestrator();
         let mut events = handle.subscribe();
-        let mut first = Box::pin(handle.add_task(config()));
-        let mut second = Box::pin(handle.add_task(config()));
+        let mut first = Box::pin(handle.register_task(config()));
+        let mut second = Box::pin(handle.register_task(config()));
         let mut shutdown = Box::pin(handle.shutdown());
         let mut snapshot = Box::pin(handle.get_snapshot());
         assert!(poll!(&mut first).is_pending());

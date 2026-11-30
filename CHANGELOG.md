@@ -11,6 +11,8 @@ internal refactors are not listed individually.
 ### Added
 - Root `README.md` and per-crate READMEs (`tools-core`, `tctl`, `net-monitor`).
 - `CHANGELOG.md`.
+- `MonitorHandle::add_and_start_task` registers a task and starts its preparation
+  in one command, then returns the task ID.
 
 ### Changed
 - `ARCHITECTURE.md` rewritten in English and synced with the current code (scenario
@@ -22,6 +24,7 @@ internal refactors are not listed individually.
   `add_initial_task`, which returns each task ID, and override the queue capacity with
   `with_ordered_queue_capacity`. The previous constructor and its configuration types
   have been removed.
+- `MonitorHandle::register_task` replaces `add_task` for registering an idle task.
 
 ### Fixed
 - `mise run run` now runs the `tctl` binary (`cargo run -p tctl`) instead of failing to

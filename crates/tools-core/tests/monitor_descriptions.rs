@@ -147,7 +147,7 @@ async fn queued_descriptions_keep_each_revision_after_consecutive_updates_and_re
         .map(|config| serde_json::to_value(TaskDescription::from(config)).unwrap())
         .collect();
 
-    let id = handle.add_task(configs[0].clone()).await.unwrap();
+    let id = handle.register_task(configs[0].clone()).await.unwrap();
     let mut snapshots = vec![handle.get_snapshot().await.unwrap().tasks.remove(0)];
     for config in &configs[1..] {
         handle.update_task(id, config.clone()).await.unwrap();

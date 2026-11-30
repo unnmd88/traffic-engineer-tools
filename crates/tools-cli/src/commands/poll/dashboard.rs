@@ -144,9 +144,9 @@ mod tests {
         let running = Monitor::new().spawn();
         let handle = running.handle();
         let mut events = handle.subscribe();
-        handle.add_task(task("first")).await.unwrap();
+        handle.register_task(task("first")).await.unwrap();
         let snapshot = handle.get_snapshot().await.unwrap();
-        handle.add_task(task("second")).await.unwrap();
+        handle.register_task(task("second")).await.unwrap();
 
         assert!(wait_for_update(&snapshot, &mut events).await);
         assert!(matches!(events.try_recv(), Err(broadcast::error::TryRecvError::Empty)));
@@ -158,7 +158,7 @@ mod tests {
         let running = Monitor::new().spawn();
         let handle = running.handle();
         let mut events = handle.subscribe();
-        handle.add_task(task("first")).await.unwrap();
+        handle.register_task(task("first")).await.unwrap();
         let snapshot = handle.get_snapshot().await.unwrap();
         running.shutdown().await.unwrap();
 
@@ -172,7 +172,7 @@ mod tests {
         let mut source_events = handle.subscribe();
         let (sender, mut events) = broadcast::channel(1);
         for name in ["first", "second", "third"] {
-            handle.add_task(task(name)).await.unwrap();
+            handle.register_task(task(name)).await.unwrap();
             sender.send(source_events.recv().await.unwrap()).unwrap();
         }
         let snapshot = handle.get_snapshot().await.unwrap();
@@ -187,12 +187,12 @@ mod tests {
     async fn subscription_updates_request_refresh_when_the_application_changes() {
         let running = Monitor::new().spawn();
         let handle = running.handle();
-        handle.add_task(task("first")).await.unwrap();
+        handle.register_task(task("first")).await.unwrap();
         let snapshot = handle.get_snapshot().await.unwrap();
         let other_running = Monitor::new().spawn();
         let other = other_running.handle();
         let mut events = other.subscribe();
-        other.add_task(task("other")).await.unwrap();
+        other.register_task(task("other")).await.unwrap();
 
         assert!(wait_for_update(&snapshot, &mut events).await);
         running.shutdown().await.unwrap();

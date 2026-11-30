@@ -1,4 +1,4 @@
-use std::{num::NonZeroU64, time::Duration};
+use std::{net::SocketAddr, num::NonZeroU64, time::Duration};
 
 use tools_core::{
     monitor::{
@@ -10,6 +10,7 @@ use tools_core::{
         TaskStatus,
     },
     polling::AttemptConfig,
+    snmp::RawSnmpOidItem,
 };
 
 fn task(name: &str, set: bool) -> TaskConfig {
@@ -95,7 +96,7 @@ async fn handle_updates_configuration_and_publishes_public_events() {
     let running: RunningMonitor = Monitor::new().spawn();
     let handle: MonitorHandle = running.handle();
     let mut subscription = handle.subscribe_with_snapshot().await.unwrap();
-    let id = handle.add_task(task("initial", false)).await.unwrap();
+    let id = handle.register_task(task("initial", false)).await.unwrap();
     let initial = handle.get_snapshot().await.unwrap().tasks.remove(0);
     let event: MonitorEvent = subscription.events.recv().await.unwrap();
     let metadata: EventMeta = event.metadata;
@@ -172,7 +173,7 @@ async fn one_registered_task_can_start_again_with_a_different_limit() {
     let running = Monitor::new().spawn();
     let handle = running.handle();
     let config = TaskConfig::try_new("get".to_string(), scenario, 3).unwrap();
-    let id = handle.add_task(config.clone()).await.unwrap();
+    let id = handle.register_task(config.clone()).await.unwrap();
     let mut events = handle.subscribe();
     let mut previous_result = None;
 
@@ -251,18 +252,10 @@ async fn one_registered_task_can_start_again_with_a_different_limit() {
     running.shutdown().await.unwrap();
 }
 
-#[tokio::test]
-async fn preparation_is_observable_before_scn_returns_and_available_to_other_subscribers() {
-    use async_snmp::{Value, message::CommunityMessage};
-    use tools_core::{
-        monitor::{ScenarioBuildError, ScenarioFailure, TaskTransitionCause},
-        snmp::{RawSnmpOidItem, SnmpError},
-    };
-
-    let peer = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+fn task_requiring_scn(target: SocketAddr, attempt: AttemptConfig) -> TaskConfig {
     let request = SnmpGetSpec::from_raw(
-        "127.0.0.1".to_string(),
-        peer.local_addr().unwrap().port(),
+        target.ip().to_string(),
+        target.port(),
         "public".to_string(),
         Some("potok_ug405".to_string()),
         vec![RawSnmpOidItem {
@@ -271,8 +264,6 @@ async fn preparation_is_observable_before_scn_returns_and_available_to_other_sub
         }],
     )
     .unwrap();
-    let attempt =
-        AttemptConfig::try_new(Duration::from_secs(1), 3, Duration::from_millis(100)).unwrap();
     let scenario = ScenarioSpec::snmp_get(
         request,
         PollSchedule::FixedDelay {
@@ -281,7 +272,67 @@ async fn preparation_is_observable_before_scn_returns_and_available_to_other_sub
         attempt,
     )
     .unwrap();
-    let config = TaskConfig::try_new("prepare".to_string(), scenario, 3).unwrap();
+    TaskConfig::try_new("prepare".to_string(), scenario, 3).unwrap()
+}
+
+#[tokio::test]
+async fn add_and_start_task_returns_the_id_and_publishes_startup_before_scn_returns() {
+    use tokio::{net::UdpSocket, time::timeout};
+
+    let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let attempt = AttemptConfig::try_new(Duration::from_secs(30), 0, Duration::ZERO).unwrap();
+    let config = task_requiring_scn(peer.local_addr().unwrap(), attempt);
+    let limit = RunLimit::Runs(NonZeroU64::MIN);
+    let deadline = Duration::from_secs(5);
+    let running = Monitor::new().spawn();
+    let handle = running.handle();
+    let mut events = handle.subscribe();
+
+    let id = timeout(deadline, handle.add_and_start_task(config, limit))
+        .await
+        .unwrap()
+        .unwrap();
+    let registered = events.try_recv().unwrap();
+    assert_eq!(registered.metadata.task_id, id);
+    assert!(matches!(registered.data, EventData::TaskRegistered(_)));
+    let preparing = events.try_recv().unwrap();
+    assert_eq!(preparing.metadata.task_id, id);
+    assert_eq!(preparing.metadata.seq, registered.metadata.seq + 1);
+    assert!(matches!(preparing.data, EventData::TaskStateChanged(transition)
+        if transition.previous == TaskStatus::Idle && transition.current == TaskStatus::Preparing
+            && transition.run_limit == Some(limit)));
+
+    let mut packet = [0; 2048];
+    timeout(deadline, peer.recv_from(&mut packet))
+        .await
+        .unwrap()
+        .unwrap();
+    let snapshot = handle.get_snapshot().await.unwrap();
+    assert_eq!(snapshot.tasks[0].id, id);
+    assert_eq!(snapshot.tasks[0].status, TaskStatus::Preparing);
+
+    timeout(deadline, handle.stop_task(id))
+        .await
+        .unwrap()
+        .unwrap();
+    let snapshot = handle.get_snapshot().await.unwrap();
+    assert_eq!(snapshot.tasks[0].status, TaskStatus::Stopped);
+    assert!(snapshot.tasks[0].result.is_none());
+    running.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn preparation_is_observable_before_scn_returns_and_available_to_other_subscribers() {
+    use async_snmp::{Value, message::CommunityMessage};
+    use tools_core::{
+        monitor::{ScenarioBuildError, ScenarioFailure, TaskTransitionCause},
+        snmp::SnmpError,
+    };
+
+    let peer = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let attempt =
+        AttemptConfig::try_new(Duration::from_secs(1), 3, Duration::from_millis(100)).unwrap();
+    let config = task_requiring_scn(peer.local_addr().unwrap(), attempt);
     let mut monitor = Monitor::new();
     let id = monitor.add_initial_task(config, RunLimit::Runs(NonZeroU64::MIN));
     let mut recorded = monitor.subscribe();
@@ -381,7 +432,7 @@ async fn subscription_recovers_from_lag_during_concurrent_changes() {
     let running = Monitor::new().spawn();
     let handle = running.handle();
     let first_config = task("first", false);
-    let first = handle.add_task(first_config.clone()).await.unwrap();
+    let first = handle.register_task(first_config.clone()).await.unwrap();
     let mut slow = handle.subscribe_with_snapshot().await.unwrap();
     for _ in 0..1025 {
         handle
@@ -391,7 +442,7 @@ async fn subscription_recovers_from_lag_during_concurrent_changes() {
     }
     assert!(matches!(slow.events.recv().await, Err(RecvError::Lagged(_))));
     let (subscription, second) =
-        tokio::join!(handle.subscribe_with_snapshot(), handle.add_task(task("second", true)),);
+        tokio::join!(handle.subscribe_with_snapshot(), handle.register_task(task("second", true)),);
     let mut subscription = subscription.unwrap();
     let second = second.unwrap();
     assert_eq!(subscription.snapshot.tasks[0].configuration.revision, SpecRevision::new(1026));

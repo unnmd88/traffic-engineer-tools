@@ -36,3 +36,8 @@ Use `add_initial_task` to register one task and obtain its ID. Use
 `add_initial_tasks` to register a list of `(TaskConfig, RunLimit)` pairs and
 obtain the IDs in input order. Call `spawn` from a Tokio runtime to start the
 monitor and its initial tasks. See the full [async launch example](examples/monitor.rs).
+
+On a running monitor, `handle.register_task(config).await?` registers an idle
+task for a later `start_task`. Call `handle.add_and_start_task(config, limit).await?`
+to register and start preparation in one command. It returns the task ID while
+the scenario prepares in the background. Subscribe first to observe startup events.

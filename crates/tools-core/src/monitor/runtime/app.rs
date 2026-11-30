@@ -227,9 +227,36 @@ impl MonitorHandle {
         &self.id
     }
 
-    pub async fn add_task(&self, spec: TaskConfig) -> Result<TaskId, MonitorCommandError> {
-        self.request(|reply| Command::AddTask { spec, reply })
-            .await?
+    /// Registers an idle task and returns its ID. Use [`Self::start_task`] to start it.
+    ///
+    /// # Errors
+    ///
+    /// See [`MonitorHandle`] for errors common to queued requests.
+    pub async fn register_task(&self, config: TaskConfig) -> Result<TaskId, MonitorCommandError> {
+        self.request(|reply| Command::RegisterTask { config, reply })
+            .await
+    }
+
+    /// Registers a task and starts its preparation in a single command.
+    ///
+    /// The reply returns the task ID after the `TaskRegistered` event and the transition to
+    /// `Preparing` have been published. Preparation continues in the background. Subscribe
+    /// with [`Self::subscribe`] before calling this method to observe startup events.
+    ///
+    /// # Errors
+    ///
+    /// See [`MonitorHandle`] for errors common to queued requests.
+    pub async fn add_and_start_task(
+        &self,
+        config: TaskConfig,
+        limit: RunLimit,
+    ) -> Result<TaskId, MonitorCommandError> {
+        self.request(|reply| Command::AddAndStartTask {
+            config,
+            limit,
+            reply,
+        })
+        .await
     }
 
     /// Removes the task, waiting for local scenario exit and publication of finished results.
@@ -450,7 +477,7 @@ mod tests {
         let handle = running.handle();
         let other = handle.clone();
 
-        let id = other.add_task(spec("first")).await.unwrap();
+        let id = other.register_task(spec("first")).await.unwrap();
         let added = subscription.events.recv().await.unwrap();
         assert_eq!(added.metadata.seq, subscription.snapshot.next_seq);
         assert_eq!(added.metadata.monitor_id, subscription.snapshot.monitor_id);
@@ -491,8 +518,8 @@ mod tests {
     async fn subscription_returns_all_registered_tasks_before_the_next_event() {
         let running = Monitor::new().spawn();
         let handle = running.handle();
-        let first = handle.add_task(spec("first")).await.unwrap();
-        let second = handle.add_task(spec("second")).await.unwrap();
+        let first = handle.register_task(spec("first")).await.unwrap();
+        let second = handle.register_task(spec("second")).await.unwrap();
         let mut subscription = handle.subscribe_with_snapshot().await.unwrap();
         assert_eq!(subscription.snapshot.monitor_id, *handle.id());
         assert_eq!(subscription.snapshot.next_seq, 2);
@@ -512,7 +539,7 @@ mod tests {
     async fn add_then_snapshot_then_remove() {
         let running = Monitor::new().spawn();
         let handle = running.handle();
-        let id = handle.add_task(spec("t-1")).await.unwrap();
+        let id = handle.register_task(spec("t-1")).await.unwrap();
 
         let snap = handle.get_snapshot().await.unwrap();
         assert_eq!(snap.tasks.len(), 1);

@@ -6,9 +6,14 @@ use crate::monitor::{
 };
 
 pub(super) enum Command {
-    AddTask {
-        spec: TaskConfig,
-        reply: oneshot::Sender<Result<TaskId, MonitorCommandError>>,
+    RegisterTask {
+        config: TaskConfig,
+        reply: oneshot::Sender<TaskId>,
+    },
+    AddAndStartTask {
+        config: TaskConfig,
+        limit: RunLimit,
+        reply: oneshot::Sender<TaskId>,
     },
     RemoveTask {
         task_id: TaskId,
