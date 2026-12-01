@@ -72,7 +72,7 @@ pub(in crate::monitor::scenario) async fn run<M: From<ScenarioUpdate>>(
                     OperationReport::from_poll(report, ScenarioOutcome::SnmpSet),
                 );
                 if let Some(error) = error {
-                    return ScenarioExit::ExecutionFailed(error, Box::new(execution));
+                    return ScenarioExit::ExecutionFailed(Box::new(error), execution);
                 }
                 timer.execution_finished(Instant::now());
                 if budget.record_finished_run() {

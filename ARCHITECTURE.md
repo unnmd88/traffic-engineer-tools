@@ -52,6 +52,12 @@ command. It publishes registration and the transition to `Preparing` before
 returning the task ID. Consumers can subscribe before calling it to observe
 startup, then use the same ID to read the task's state or control its execution.
 
+A scenario wraps each operation report in an `Arc` when it creates a
+`ScenarioExecution`. The retained result, task history, snapshots, and
+`OperationFinished` events share the immutable report. Rust consumers borrow it
+through `report()`. Serde serializes the report as the same nested value in the
+event and retained result.
+
 When the shared command and report queue saturates, the monitor logs the
 saturation and starts shutting down. While the saturated queue remains open,
 the monitor rejects new requests, including snapshot reads, with

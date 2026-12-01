@@ -56,7 +56,7 @@ impl Session {
     fn check_execution(&self, execution: &ScenarioExecution) {
         let (context, started_at) = self.operations.last().unwrap();
         assert_eq!(&execution.context, context);
-        assert_eq!(execution.report.started_at, *started_at);
+        assert_eq!(execution.report().started_at, *started_at);
     }
 
     async fn exit(&mut self) -> ScenarioExit {
@@ -268,7 +268,7 @@ async fn waits_for_interval_before_first_request_and_after_execution() {
         let UpdateData::RunFinished(execution) = report else {
             panic!("expected execution report");
         };
-        match (operation, execution.report.detail().unwrap()) {
+        match (operation, execution.report().detail().unwrap()) {
             (
                 Operation::Get,
                 ScenarioOutcome::SnmpGet(PollDetails {
@@ -314,7 +314,7 @@ async fn pause_waits_for_all_attempts_and_resume_starts_a_new_interval() {
         };
         assert!(execution.elapsed() >= Duration::from_secs(1));
         assert!(matches!(
-            (operation, execution.report.detail().unwrap()),
+            (operation, execution.report().detail().unwrap()),
             (
                 Operation::Get,
                 ScenarioOutcome::SnmpGet(PollDetails { outcome: PollOutcome::RetryLimitReached, attempts, .. })
@@ -443,7 +443,7 @@ async fn resolves_scn_before_reporting_built() {
     let ScenarioOutcome::SnmpGet(PollDetails {
         outcome: PollOutcome::Succeeded(payload),
         ..
-    }) = execution.report.detail().unwrap()
+    }) = execution.report().detail().unwrap()
     else {
         panic!("expected successful GET");
     };
@@ -467,9 +467,10 @@ async fn failed_scn_resolution_ends_scenario_without_built() {
         reply(&peer, message, source, response).await;
         assert!(matches!(
             session.exit().await,
-            ScenarioExit::PreparationFailed(ScenarioBuildError::Snmp(
-                crate::snmp::SnmpError::UnexpectedValueType { .. }
-            ))
+            ScenarioExit::PreparationFailed(error)
+                if matches!(*error, ScenarioBuildError::Snmp(
+                    crate::snmp::SnmpError::UnexpectedValueType { .. }
+                ))
         ));
         assert_eq!(
             session.progress.last().unwrap().message,
@@ -493,13 +494,13 @@ async fn device_rejection_finishes_one_run_and_preserves_all_attempts() {
         let Some(UpdateData::RunFinished(execution)) = session.next_update().await else {
             panic!("expected a completed run with the rejected operation");
         };
-        assert_eq!(execution.report.status(), crate::monitor::OperationStatus::Failed);
-        let (attempts, finished_at, elapsed) = match execution.report.detail().unwrap() {
+        assert_eq!(execution.report().status(), crate::monitor::OperationStatus::Failed);
+        let (attempts, finished_at, elapsed) = match execution.report().detail().unwrap() {
             ScenarioOutcome::SnmpGet(report) => {
-                (&report.attempts, execution.report.finished_at, execution.report.elapsed)
+                (&report.attempts, execution.finished_at(), execution.elapsed())
             }
             ScenarioOutcome::SnmpSet(report) => {
-                (&report.attempts, execution.report.finished_at, execution.report.elapsed)
+                (&report.attempts, execution.finished_at(), execution.elapsed())
             }
         };
         assert_eq!(execution.finished_at(), finished_at);
@@ -602,7 +603,7 @@ async fn set_resolves_scn_with_read_community_and_sends_with_write_community() {
             panic!("expected execution report");
         };
         assert!(matches!(
-            execution.report.detail().unwrap(),
+            execution.report().detail().unwrap(),
             ScenarioOutcome::SnmpSet(PollDetails {
                 outcome: PollOutcome::Succeeded(()),
                 ..
@@ -661,7 +662,7 @@ async fn set_retries_after_timeout_and_stops_on_success() {
         outcome: PollOutcome::Succeeded(()),
         attempts,
         ..
-    }) = execution.report.detail().unwrap()
+    }) = execution.report().detail().unwrap()
     else {
         panic!("expected successful SET");
     };
@@ -746,7 +747,7 @@ async fn stop_during_publication_keeps_a_completed_nonfinal_operation() {
             panic!("expected the completed operation before exit");
         };
         assert_eq!(finished.context, started.context);
-        assert_eq!(finished.report.status(), crate::monitor::OperationStatus::Failed);
+        assert_eq!(finished.report().status(), crate::monitor::OperationStatus::Failed);
         assert!(updates.try_recv().is_err());
     }
 }

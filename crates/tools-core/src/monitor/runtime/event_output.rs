@@ -1,6 +1,4 @@
-use crate::monitor::{
-    EventData, MonitorEvent, OperationFinished, ScenarioFailure, TaskTransitionCause,
-};
+use crate::monitor::{EventData, MonitorEvent, ScenarioFailure, TaskTransitionCause};
 
 pub(super) fn log_event(event: &MonitorEvent) {
     let metadata = &event.metadata;
@@ -45,14 +43,14 @@ pub(super) fn log_event(event: &MonitorEvent) {
             seq = metadata.seq,
             "operation started"
         ),
-        EventData::OperationFinished(OperationFinished { context, report }) => tracing::debug!(
+        EventData::OperationFinished(operation) => tracing::debug!(
             monitor_id = %metadata.monitor_id,
             task_id = metadata.task_id.0,
-            generation = ?context.generation,
-            revision = context.revision.0,
-            operation_id = context.operation_id.get(),
+            generation = ?operation.context.generation,
+            revision = operation.context.revision.0,
+            operation_id = operation.context.operation_id.get(),
             seq = metadata.seq,
-            status = ?report.status(),
+            status = ?operation.report().status(),
             "operation finished"
         ),
         EventData::Preparation(_) => {}

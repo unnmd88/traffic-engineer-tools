@@ -109,23 +109,23 @@ fn format_results(view: &TaskSnapshot) -> String {
 }
 
 fn format_response(view: &TaskSnapshot) -> String {
-    match view.result.as_ref() {
-        Some(execution) => match execution.report.detail() {
+    match view.result.as_ref().map(ScenarioExecution::report) {
+        Some(operation) => match operation.detail() {
             Some(ScenarioOutcome::SnmpGet(report)) => {
-                let mut out = format_report(report, execution.report.elapsed);
+                let mut out = format_report(report, operation.elapsed);
                 if let PollOutcome::Succeeded(samples) = &report.outcome {
                     out.push_str(&format!("Snmp-get response:\n{}\n", format_oids_table(samples)));
                 }
                 out
             }
             Some(ScenarioOutcome::SnmpSet(report)) => {
-                let mut out = format_report(report, execution.report.elapsed);
+                let mut out = format_report(report, operation.elapsed);
                 if matches!(report.outcome, PollOutcome::Succeeded(())) {
                     out.push_str("Snmp-set response: ok\n");
                 }
                 out
             }
-            _ => format!("Scenario outcome: {:?}\n", execution.report.status()),
+            _ => format!("Scenario outcome: {:?}\n", operation.status()),
         },
         None => String::new(),
     }
@@ -167,14 +167,15 @@ fn format_history(view: &TaskSnapshot) -> String {
 }
 
 fn format_execution_summary(execution: &ScenarioExecution) -> String {
-    match execution.report.detail() {
+    let report = execution.report();
+    match report.detail() {
         Some(ScenarioOutcome::SnmpGet(response)) => {
-            format_response_summary(response, execution.report.elapsed)
+            format_response_summary(response, report.elapsed)
         }
         Some(ScenarioOutcome::SnmpSet(response)) => {
-            format_response_summary(response, execution.report.elapsed)
+            format_response_summary(response, report.elapsed)
         }
-        _ => format!("{:?}", execution.report.status()),
+        _ => format!("{:?}", report.status()),
     }
 }
 

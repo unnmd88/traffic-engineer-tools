@@ -25,6 +25,9 @@ internal refactors are not listed individually.
   `with_ordered_queue_capacity`. The previous constructor and its configuration types
   have been removed.
 - `MonitorHandle::register_task` replaces `add_task` for registering an idle task.
+- Monitor events and retained results share operation reports. In Rust, use
+  `report()` to access the report on `OperationFinished` and `ScenarioExecution`.
+  The serialized `report` field retains its existing shape.
 
 ### Fixed
 - `mise run run` now runs the `tctl` binary (`cargo run -p tctl`) instead of failing to

@@ -66,8 +66,8 @@ impl RunBudget {
 pub(in crate::monitor) enum ScenarioExit {
     /// Carries the final counted run at the limit, or no run for independent scenario completion.
     Completed(Option<ScenarioExecution>),
-    PreparationFailed(ScenarioBuildError),
-    ExecutionFailed(ScenarioExecutionError, Box<ScenarioExecution>),
+    PreparationFailed(Box<ScenarioBuildError>),
+    ExecutionFailed(Box<ScenarioExecutionError>, ScenarioExecution),
     Panicked {
         stage: super::PanicStage,
         reason: String,
@@ -81,7 +81,7 @@ impl ScenarioExit {
             ScenarioBuildError::Panicked(reason) => {
                 Self::panicked(super::PanicStage::Build, reason)
             }
-            error => Self::PreparationFailed(error),
+            error => Self::PreparationFailed(Box::new(error)),
         }
     }
 
@@ -225,7 +225,7 @@ pub(in crate::monitor) struct ScenarioUpdate {
 pub(in crate::monitor) enum UpdateData {
     Progress(TaskProgress),
     Built,
-    OperationStarted(crate::monitor::OperationStarted),
+    OperationStarted(Box<crate::monitor::OperationStarted>),
     RunFinished(ScenarioExecution),
     Paused,
     Resumed,
@@ -274,12 +274,14 @@ impl<M: From<ScenarioUpdate>> Operations<M> {
                     ScenarioUpdate {
                         task_id: self.task_id,
                         generation: self.generation,
-                        data: UpdateData::OperationStarted(crate::monitor::OperationStarted {
-                            context,
-                            purpose,
-                            started_at: at,
-                            config: *config,
-                        }),
+                        data: UpdateData::OperationStarted(Box::new(
+                            crate::monitor::OperationStarted {
+                                context,
+                                purpose,
+                                started_at: at,
+                                config: *config,
+                            },
+                        )),
                     }
                     .into(),
                 );
@@ -419,39 +421,34 @@ mod tests {
             generation: actual_generation,
             data,
         } = rx.recv().await.unwrap();
-        let UpdateData::OperationStarted(crate::monitor::OperationStarted {
-            context,
-            purpose,
-            started_at,
-            config: actual,
-        }) = data
-        else {
+        let UpdateData::OperationStarted(first_start) = data else {
             panic!("expected operation start");
         };
         assert!(!running.is_finished());
         assert_eq!(task_id, TaskId(5));
         assert_eq!(actual_generation, generation);
-        assert_eq!(context, OperationContext::new(OperationId::new(0), generation, revision));
-        assert_eq!(purpose, "Read state");
-        assert_eq!(actual, config);
+        assert_eq!(
+            first_start.context,
+            OperationContext::new(OperationId::new(0), generation, revision)
+        );
+        assert_eq!(first_start.purpose, "Read state");
+        assert_eq!(first_start.config, config);
         let ((first_context, first), (second_context, second)) = running.await.unwrap();
-        assert_eq!(first_context, context);
-        assert_eq!(first.started_at, started_at);
+        assert_eq!(first_context, first_start.context);
+        assert_eq!(first.started_at, first_start.started_at);
         assert_eq!(first.attempts.len(), 2);
         assert_eq!(first.attempts[0].outcome, AttemptOutcome::TimedOut);
         assert_eq!(first.outcome, PollOutcome::Succeeded(2));
         assert_eq!(first.elapsed, Duration::from_millis(115));
-        let UpdateData::OperationStarted(crate::monitor::OperationStarted {
-            context,
-            started_at,
-            ..
-        }) = rx.recv().await.unwrap().data
-        else {
+        let UpdateData::OperationStarted(second_start) = rx.recv().await.unwrap().data else {
             panic!("expected second operation start");
         };
-        assert_eq!(context, second_context);
-        assert_eq!(context, OperationContext::new(OperationId::new(1), generation, revision));
-        assert_eq!(second.started_at, started_at);
+        assert_eq!(second_start.context, second_context);
+        assert_eq!(
+            second_start.context,
+            OperationContext::new(OperationId::new(1), generation, revision)
+        );
+        assert_eq!(second.started_at, second_start.started_at);
         assert_eq!(second.outcome, PollOutcome::NonRetryableFailure);
         assert!(
             matches!(second.non_retryable_error(), Some(SnmpError::InvalidOid(value)) if value == "bad oid")

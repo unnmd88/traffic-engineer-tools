@@ -137,7 +137,7 @@ impl Task {
     }
 
     pub fn apply_execution(&mut self, result: ScenarioExecution) {
-        if let Some(detail) = result.report.detail() {
+        if let Some(detail) = result.report().detail() {
             self.metrics.record(detail.status(), result.elapsed());
         }
         self.store_execution(result);

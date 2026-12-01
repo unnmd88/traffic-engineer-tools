@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 use chrono::{DateTime, Utc};
@@ -57,23 +59,34 @@ const fn response_status<T, E>(report: &PollDetails<T, E>) -> OutcomeStatus {
 pub struct ScenarioExecution {
     /// The operation and applied configuration that produced this result.
     pub context: OperationContext,
-    /// The complete operation report, shared with operation-finished events.
-    pub report: OperationReport,
+    report: Arc<OperationReport>,
 }
 
 impl ScenarioExecution {
     /// Retains an operation's original context and complete report.
-    pub const fn new(context: OperationContext, report: OperationReport) -> Self {
-        Self { context, report }
+    pub fn new(context: OperationContext, report: OperationReport) -> Self {
+        Self {
+            context,
+            report: Arc::new(report),
+        }
+    }
+
+    /// Borrows the complete report shared with operation-finished events.
+    pub fn report(&self) -> &OperationReport {
+        &self.report
+    }
+
+    pub(in crate::monitor) fn shared_report(&self) -> Arc<OperationReport> {
+        Arc::clone(&self.report)
     }
 
     /// Returns the operation completion time.
-    pub const fn finished_at(&self) -> DateTime<Utc> {
+    pub fn finished_at(&self) -> DateTime<Utc> {
         self.report.finished_at
     }
 
     /// Returns the monotonic operation duration.
-    pub const fn elapsed(&self) -> Duration {
+    pub fn elapsed(&self) -> Duration {
         self.report.elapsed
     }
 }

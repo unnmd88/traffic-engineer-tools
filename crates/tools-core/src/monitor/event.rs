@@ -1,10 +1,12 @@
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 use chrono::{DateTime, Utc};
 
 use crate::monitor::{
     MonitorId, OperationContext, OperationReport, TaskDescription, TaskProgress, TaskTransition,
-    scenario::Generation,
+    scenario::{Generation, ScenarioExecution},
     task::{SpecRevision, TaskId},
 };
 use crate::polling::AttemptConfig;
@@ -47,8 +49,21 @@ pub struct OperationStarted {
 pub struct OperationFinished {
     /// The operation's original run and applied configuration revision.
     pub context: OperationContext,
-    /// Common timing and the scenario-specific completion evidence.
-    pub report: Box<OperationReport>,
+    report: Arc<OperationReport>,
+}
+
+impl OperationFinished {
+    pub(super) fn from_execution(execution: &ScenarioExecution) -> Self {
+        Self {
+            context: execution.context,
+            report: execution.shared_report(),
+        }
+    }
+
+    /// Borrows the operation timing and scenario-specific completion evidence.
+    pub fn report(&self) -> &OperationReport {
+        &self.report
+    }
 }
 
 /// Task lifecycle, preparation activity, and operation evidence.
@@ -222,7 +237,7 @@ mod tests {
             EventData::TaskRemoved,
             EventData::OperationFinished(OperationFinished {
                 context: context(),
-                report: Box::new(OperationReport::from_poll(
+                report: Arc::new(OperationReport::from_poll(
                     report(
                         at,
                         elapsed,
@@ -250,7 +265,7 @@ mod tests {
             })));
             data.push(EventData::OperationFinished(OperationFinished {
                 context: context(),
-                report: Box::new(outcome),
+                report: Arc::new(outcome),
             }));
         }
         for error in [

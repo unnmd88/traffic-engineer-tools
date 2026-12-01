@@ -497,7 +497,7 @@ impl Orchestrator {
             }
             UpdateData::Progress(_) => {}
             UpdateData::OperationStarted(operation) => {
-                self.publish(id, EventData::OperationStarted(Box::new(operation)))
+                self.publish(id, EventData::OperationStarted(operation))
             }
             UpdateData::RunFinished(execution) => self.record(id, execution, true),
             UpdateData::Paused => self.transition(
@@ -516,21 +516,16 @@ impl Orchestrator {
     }
 
     fn record(&mut self, id: TaskId, execution: ScenarioExecution, counted: bool) {
+        let finished = OperationFinished::from_execution(&execution);
         let entry = self.tasks.entries.get_mut(&id).expect("registered task");
         if counted {
-            entry.task.apply_execution(execution.clone());
+            entry.task.apply_execution(execution);
             entry.task.record_completed_run();
             entry.last_failure = None;
         } else {
-            entry.task.store_execution(execution.clone());
+            entry.task.store_execution(execution);
         }
-        self.publish(
-            id,
-            EventData::OperationFinished(OperationFinished {
-                context: execution.context,
-                report: Box::new(execution.report),
-            }),
-        );
+        self.publish(id, EventData::OperationFinished(finished));
     }
 
     fn exited(&mut self, context: ScenarioContext, exit: ScenarioExit) {
@@ -560,11 +555,11 @@ impl Orchestrator {
                 self.transition(id, TaskStatus::Completed, cause, None);
             }
             ScenarioExit::PreparationFailed(error) => {
-                self.failure(id, ScenarioFailure::Preparation(error), closing)
+                self.failure(id, ScenarioFailure::Preparation(*error), closing)
             }
             ScenarioExit::ExecutionFailed(error, execution) => {
-                self.record(id, *execution, false);
-                self.failure(id, ScenarioFailure::Execution(error), closing);
+                self.record(id, execution, false);
+                self.failure(id, ScenarioFailure::Execution(*error), closing);
             }
             ScenarioExit::Panicked { stage, reason } => {
                 self.failure(id, ScenarioFailure::Panicked { stage, reason }, closing)
@@ -643,9 +638,9 @@ mod tests {
     use super::*;
     use crate::{
         monitor::{
-            Monitor, OperationCompletion, OperationContext, OperationId, PollSchedule,
-            ScenarioBuildError, ScenarioExecutionError, ScenarioOutcome, ScenarioSpec, SnmpGetSpec,
-            runtime::app::DEFAULT_ORDERED_QUEUE_CAPACITY,
+            Monitor, OperationCompletion, OperationContext, OperationId, OperationReport,
+            PollSchedule, ScenarioBuildError, ScenarioExecutionError, ScenarioOutcome,
+            ScenarioSpec, SnmpGetSpec, runtime::app::DEFAULT_ORDERED_QUEUE_CAPACITY,
         },
         polling::{AttemptConfig, AttemptOutcome, PollOutcome},
         snmp::SnmpError,
@@ -724,15 +719,19 @@ mod tests {
         }
     }
 
-    fn execution(context: ScenarioContext) -> ScenarioExecution {
+    fn operation_report_fixture() -> OperationReport {
         let fixture = include_str!("../../../../tests/fixtures/monitor_operation.json");
         let event: MonitorEvent = serde_json::from_str(fixture).unwrap();
         let EventData::OperationFinished(operation) = event.data else {
             panic!("operation fixture")
         };
+        operation.report().clone()
+    }
+
+    fn execution(context: ScenarioContext) -> ScenarioExecution {
         ScenarioExecution::new(
             OperationContext::new(OperationId::new(0), context.generation, context.revision),
-            *operation.report,
+            operation_report_fixture(),
         )
     }
 
@@ -760,7 +759,7 @@ mod tests {
         request.await.unwrap();
         assert!(
             finish
-                .send(ScenarioExit::PreparationFailed(ScenarioBuildError::Timeout))
+                .send(ScenarioExit::PreparationFailed(Box::new(ScenarioBuildError::Timeout)))
                 .is_ok()
         );
         next(&mut actor).await;
@@ -822,9 +821,8 @@ mod tests {
         actor.record(context.task_id, execution(context), true);
         let before = actor.snapshot().tasks.remove(0);
         let mut events = handle.subscribe();
-        let mut failed = execution(context);
-        failed.context.operation_id = OperationId::new(1);
-        let OperationCompletion::Returned { detail } = &mut failed.report.completion else {
+        let mut failed_report = operation_report_fixture();
+        let OperationCompletion::Returned { detail } = &mut failed_report.completion else {
             panic!("expected a returned operation");
         };
         let ScenarioOutcome::SnmpGet(report) = detail.as_mut() else {
@@ -836,18 +834,20 @@ mod tests {
             error: error.clone(),
             retryable: false,
         };
-        let failed_context = failed.context;
+        let failed_context =
+            OperationContext::new(OperationId::new(1), context.generation, context.revision);
+        let failed = ScenarioExecution::new(failed_context, failed_report);
         assert!(
             finish
-                .send(ScenarioExit::ExecutionFailed(error.into(), Box::new(failed)))
+                .send(ScenarioExit::ExecutionFailed(Box::new(error.into()), failed))
                 .is_ok()
         );
         next(&mut actor).await;
 
-        assert!(matches!(
-            events.try_recv().unwrap().data, EventData::OperationFinished(operation)
-                if operation.context == failed_context
-        ));
+        let EventData::OperationFinished(operation) = events.try_recv().unwrap().data else {
+            panic!("expected a finished operation");
+        };
+        assert_eq!(operation.context, failed_context);
         assert!(matches!(
             events.try_recv().unwrap().data, EventData::TaskStateChanged(change)
                 if change.current == TaskStatus::Restarting
@@ -855,8 +855,12 @@ mod tests {
         let view = actor.snapshot().tasks.remove(0);
         assert_eq!(view.completed_runs, 1);
         assert_eq!(view.metrics, before.metrics);
-        assert_eq!(view.result.unwrap().context, failed_context);
-        assert_eq!(view.history[0].context, before.result.unwrap().context);
+        let result = view.result.as_ref().unwrap();
+        assert_eq!(result.context, failed_context);
+        assert!(std::ptr::eq(operation.report(), result.report()));
+        let previous = before.result.as_ref().unwrap();
+        assert_eq!(view.history[0].context, previous.context);
+        assert!(std::ptr::eq(view.history[0].report(), previous.report()));
         assert!(matches!(
             view.last_failure,
             Some(ScenarioFailure::Execution(ScenarioExecutionError::Snmp(
@@ -1009,7 +1013,7 @@ mod tests {
         let id = context.task_id;
         assert!(
             finish
-                .send(ScenarioExit::PreparationFailed(ScenarioBuildError::Timeout))
+                .send(ScenarioExit::PreparationFailed(Box::new(ScenarioBuildError::Timeout)))
                 .is_ok()
         );
         next(&mut actor).await;

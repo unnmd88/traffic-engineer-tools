@@ -112,7 +112,8 @@ fn format_task(out: &mut String, task: &TaskSnapshot, now: DateTime<Local>, widt
         push_line(out, "Last result: No data", width);
         return;
     };
-    let status = match execution.report.status() {
+    let report = execution.report();
+    let status = match report.status() {
         OperationStatus::Succeeded => "OK",
         OperationStatus::Degraded => "DEGRADED",
         OperationStatus::Failed => "FAILED",
@@ -132,7 +133,7 @@ fn format_task(out: &mut String, task: &TaskSnapshot, now: DateTime<Local>, widt
         ),
         width,
     );
-    match execution.report.detail() {
+    match report.detail() {
         Some(ScenarioOutcome::SnmpGet(response)) => {
             format_response(out, response, width);
             if let PollOutcome::Succeeded(samples) = &response.outcome {

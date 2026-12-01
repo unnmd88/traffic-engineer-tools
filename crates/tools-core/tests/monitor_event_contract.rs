@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use tools_core::monitor::{OperationFinished, OperationStarted};
+use tools_core::monitor::OperationStarted;
 use tools_core::{
     monitor::{
         EventData, Generation, MonitorEvent, OperationCancellationReason, OperationCompletion,
@@ -51,12 +51,11 @@ fn interrupted_report() -> Value {
 #[test]
 fn fixture_preserves_operation_identity_attempts_and_raw_results() {
     let event = round_trip(fixture());
-    let EventData::OperationFinished(OperationFinished {
-        context, report, ..
-    }) = event.data
-    else {
+    let EventData::OperationFinished(operation) = event.data else {
         panic!("expected operation completion");
     };
+    let context = operation.context;
+    let report = operation.report();
     assert_eq!(
         context,
         OperationContext::new(
@@ -70,15 +69,15 @@ fn fixture_preserves_operation_identity_attempts_and_raw_results() {
     assert_eq!(report.elapsed, std::time::Duration::from_millis(1150));
     assert_eq!(report.started_at.to_rfc3339(), "2026-11-18T09:00:00+00:00");
     assert_eq!(report.finished_at.to_rfc3339(), "2026-11-18T09:00:01.150+00:00");
-    let OperationCompletion::Returned { detail } = report.completion else {
+    let OperationCompletion::Returned { detail } = &report.completion else {
         panic!("expected normal completion");
     };
-    let ScenarioOutcome::SnmpGet(report) = *detail else {
+    let ScenarioOutcome::SnmpGet(report) = detail.as_ref() else {
         panic!("expected GET details");
     };
     assert_eq!(report.attempt_count(), 2);
     assert_eq!(report.attempts[0].outcome, AttemptOutcome::TimedOut);
-    let PollOutcome::Succeeded(samples) = report.outcome else {
+    let PollOutcome::Succeeded(samples) = &report.outcome else {
         panic!("expected successful samples");
     };
     assert!(
@@ -90,23 +89,22 @@ fn fixture_preserves_operation_identity_attempts_and_raw_results() {
 #[test]
 fn retained_result_keeps_operation_context_and_uses_report_timing() {
     let event = round_trip(fixture());
-    let EventData::OperationFinished(OperationFinished {
-        context, report, ..
-    }) = event.data
-    else {
+    let EventData::OperationFinished(operation) = event.data else {
         panic!("expected operation result");
     };
-    let result = ScenarioExecution::new(context, *report);
+    let context = operation.context;
+    let result = ScenarioExecution::new(context, operation.report().clone());
     let record = serde_json::to_value(&result).unwrap();
     assert_eq!(record.as_object().unwrap().len(), 2);
     assert_eq!(record["context"]["revision"], 3);
+    assert_eq!(record["report"], fixture()["data"]["report"]);
     assert!(record.get("finished_at").is_none());
     assert!(record.get("elapsed").is_none());
     let restored: ScenarioExecution = serde_json::from_value(record).unwrap();
     assert_eq!(restored.context, context);
-    assert_eq!(restored.finished_at(), restored.report.finished_at);
-    assert_eq!(restored.elapsed(), restored.report.elapsed);
-    assert!(matches!(restored.report.detail(), Some(ScenarioOutcome::SnmpGet(_))));
+    assert_eq!(restored.finished_at(), restored.report().finished_at);
+    assert_eq!(restored.elapsed(), restored.report().elapsed);
+    assert!(matches!(restored.report().detail(), Some(ScenarioOutcome::SnmpGet(_))));
 }
 
 #[test]
@@ -119,14 +117,15 @@ fn normal_failure_remains_an_operation_result_with_its_original_error() {
         "retryable": false
     } });
     let event = round_trip(record);
-    let EventData::OperationFinished(OperationFinished { report, .. }) = event.data else {
+    let EventData::OperationFinished(operation) = event.data else {
         panic!("expected operation completion");
     };
+    let report = operation.report();
     assert_eq!(report.status(), OperationStatus::Failed);
-    let OperationCompletion::Returned { detail } = report.completion else {
+    let OperationCompletion::Returned { detail } = &report.completion else {
         panic!("expected a normal failure report");
     };
-    let ScenarioOutcome::SnmpGet(report) = *detail else {
+    let ScenarioOutcome::SnmpGet(report) = detail.as_ref() else {
         panic!("expected GET details");
     };
     assert_eq!(report.attempt_count(), 2);
@@ -157,23 +156,21 @@ fn cancelled_report_keeps_original_run_and_distinguishes_the_interrupted_attempt
         "completion": { "type": "cancelled", "reason": "ConfigurationChanged", "evidence": report }
     });
     let event = round_trip(record);
-    let EventData::OperationFinished(OperationFinished {
-        context, report, ..
-    }) = event.data
-    else {
+    let EventData::OperationFinished(operation) = event.data else {
         panic!("expected operation completion");
     };
-    assert_eq!(context.revision, SpecRevision::new(3));
+    assert_eq!(operation.context.revision, SpecRevision::new(3));
+    let report = operation.report();
     assert_eq!(report.status(), OperationStatus::Cancelled);
     let OperationCompletion::Cancelled {
         reason,
         evidence: report,
         ..
-    } = report.completion
+    } = &report.completion
     else {
         panic!("expected cancellation evidence");
     };
-    assert_eq!(reason, OperationCancellationReason::ConfigurationChanged);
+    assert_eq!(*reason, OperationCancellationReason::ConfigurationChanged);
     assert_eq!(report.attempts.len(), 1);
     assert!(report.interrupted_attempt.is_some());
     assert!(matches!(&report.attempts[0].outcome,
@@ -206,15 +203,16 @@ fn panic_during_retry_delay_does_not_invent_an_active_attempt() {
         "completion": { "type": "panicked", "reason": "unexpected state\nwhile waiting", "evidence": progress }
     });
     let event = round_trip(record);
-    let EventData::OperationFinished(OperationFinished { report, .. }) = event.data else {
+    let EventData::OperationFinished(operation) = event.data else {
         panic!("expected operation completion");
     };
+    let report = operation.report();
     assert_eq!(report.status(), OperationStatus::Panicked);
     let OperationCompletion::Panicked {
         reason,
         evidence: report,
         ..
-    } = report.completion
+    } = &report.completion
     else {
         panic!("expected panic evidence");
     };

@@ -52,12 +52,13 @@ async fn main() -> anyhow::Result<()> {
                 );
             }
             EventData::OperationFinished(operation) => {
+                let report = operation.report();
                 println!(
                     "operation {} finished: {:?}, {} ms, at {}",
                     operation.context.operation_id.get(),
-                    operation.report.status(),
-                    operation.report.elapsed.as_millis(),
-                    operation.report.finished_at,
+                    report.status(),
+                    report.elapsed.as_millis(),
+                    report.finished_at,
                 );
             }
             data => println!("seq {}: {data:?}", event.metadata.seq),
