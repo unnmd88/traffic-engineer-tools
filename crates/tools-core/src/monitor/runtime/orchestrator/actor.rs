@@ -62,7 +62,7 @@ pub(in crate::monitor::runtime) struct Orchestrator {
     tasks: TaskRegistry,
     initial: Vec<(TaskId, RunLimit)>,
     tx: ChannelSender<QueuedMessage>,
-    rx: mpsc::Receiver<QueuedMessage>,
+    rx: mpsc::UnboundedReceiver<QueuedMessage>,
     queue_pressure: QueuePressure,
     saturated: watch::Receiver<bool>,
     events: broadcast::Sender<MonitorEvent>,
@@ -80,9 +80,9 @@ impl Orchestrator {
         events: broadcast::Sender<MonitorEvent>,
         ordered_queue_capacity: usize,
     ) -> (Self, MonitorHandle) {
-        let (tx, rx) = mpsc::channel(ordered_queue_capacity);
+        let (tx, rx) = mpsc::unbounded_channel();
         let (saturation, saturated) = watch::channel(false);
-        let tx = ChannelSender::monitored(tx, id, saturation);
+        let tx = ChannelSender::monitored(tx, id, saturation, ordered_queue_capacity);
         let handle = MonitorHandle::new(id, tx.clone(), events.downgrade());
         let actor = Self {
             id,
@@ -140,7 +140,7 @@ impl Orchestrator {
                 }
             }
         }
-        let capacity = self.rx.max_capacity();
+        let capacity = self.tx.admission_limit();
         drop(self.rx);
         self.workers.shutdown().await;
         if let Some(reply) = self.shutdown {
@@ -158,6 +158,7 @@ impl Orchestrator {
     }
 
     fn handle_message(&mut self, queued: QueuedMessage) {
+        self.tx.message_received();
         self.stop_if_saturated();
         self.report_queue_pressure(queued.enqueued_at);
         match queued.message {
@@ -169,7 +170,7 @@ impl Orchestrator {
     }
 
     fn report_queue_pressure(&mut self, enqueued_at: Instant) {
-        let depth = (self.rx.len() + 1).min(self.rx.max_capacity());
+        let depth = self.rx.len() + 1;
         if let Some(peak_depth) = self.queue_pressure.sample(depth) {
             let queue_wait_ms = enqueued_at.elapsed().as_secs_f64() * 1000.0;
             if depth > WARNING_DEPTH {
@@ -604,7 +605,7 @@ impl Orchestrator {
             self.workers.spawn(
                 async move {
                     sleep_until(deadline).await;
-                    let _ = tx.send_while_running(Command::Respawn {
+                    let _ = tx.send(Command::Respawn {
                         task_id: id,
                         generation,
                     });
@@ -934,9 +935,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn queue_saturation_stops_the_actor_and_preserves_a_completed_result() {
+    async fn worker_can_enqueue_exit_with_a_result_before_an_overloaded_actor_reads() {
         let ControlledRun {
-            actor,
+            mut actor,
             handle,
             context,
             finish,
@@ -945,29 +946,41 @@ mod tests {
         let mut events = handle.subscribe();
         let mut add = Box::pin(handle.register_task(config()));
         assert!(poll!(&mut add).is_pending());
-        let reserved = actor.tx.raw().clone();
-        assert_eq!(reserved.max_capacity(), 4096);
-        let remaining = reserved.capacity();
-        let permits = reserved.reserve_many(remaining).await.unwrap();
+        let capacity = actor.tx.admission_limit();
+        for _ in 1..capacity {
+            actor
+                .tx
+                .send(ScenarioUpdate {
+                    task_id: context.task_id,
+                    generation: context.generation.next(),
+                    data: UpdateData::Built,
+                })
+                .unwrap();
+        }
         assert!(
             finish
                 .send(ScenarioExit::Completed(Some(execution(context))))
                 .is_ok()
         );
         assert!(dropped.await.is_err());
-        assert!(*actor.saturated.borrow());
-        drop(permits);
-        assert!(reserved.capacity() > 0);
+        tokio::time::timeout(Duration::from_secs(5), actor.workers.join_next())
+            .await
+            .expect("worker sent its exit without the actor reading")
+            .unwrap()
+            .unwrap();
+        assert_eq!(actor.rx.len(), capacity + 1);
+        assert!(!*actor.saturated.borrow());
         assert!(matches!(
             poll!(Box::pin(handle.get_snapshot())),
-            std::task::Poll::Ready(Err(MonitorCommandError::QueueFull { capacity: 4096 }))
+            std::task::Poll::Ready(Err(MonitorCommandError::QueueFull { capacity: reported }))
+                if reported == capacity
         ));
 
         assert!(matches!(
             tokio::time::timeout(Duration::from_secs(5), actor.run())
                 .await
                 .unwrap(),
-            Err(MonitorError::QueueFull { capacity: 4096 })
+            Err(MonitorError::QueueFull { capacity: reported }) if reported == capacity
         ));
         assert!(matches!(add.await, Err(MonitorCommandError::ChannelClosed)));
         assert!(matches!(events.try_recv().unwrap().data, EventData::OperationFinished(result)

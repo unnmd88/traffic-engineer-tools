@@ -95,38 +95,6 @@ pub(in crate::monitor) struct ScenarioChannels<M> {
     pub mode: watch::Receiver<RunMode>,
 }
 
-/// Keeps a finished operation until the channel has accepted it, including across cancellation.
-pub(super) struct RunReports<M> {
-    pub(super) sender: ChannelSender<M>,
-    pending: Option<ScenarioExecution>,
-}
-
-impl<M: From<ScenarioUpdate>> RunReports<M> {
-    pub(super) async fn finished(
-        &mut self,
-        context: ScenarioContext,
-        execution: ScenarioExecution,
-    ) -> bool {
-        self.pending = Some(execution);
-        self.flush(context).await
-    }
-
-    async fn flush(&mut self, context: ScenarioContext) -> bool {
-        if self.pending.is_none() {
-            return true;
-        }
-        let Ok(permit) = self.sender.reserve().await else {
-            return false;
-        };
-        let execution = self
-            .pending
-            .take()
-            .expect("pending result owns the reserved slot");
-        permit.send(context.update(UpdateData::RunFinished(execution)).into());
-        true
-    }
-}
-
 pub(in crate::monitor) async fn execute<M: From<ScenarioUpdate>>(
     spec: ScenarioSpec,
     context: ScenarioContext,
@@ -134,42 +102,23 @@ pub(in crate::monitor) async fn execute<M: From<ScenarioUpdate>>(
     channels: ScenarioChannels<M>,
     stop: impl std::future::Future<Output = ()>,
 ) -> ScenarioExit {
-    let mut reports = RunReports {
-        sender: channels.reports,
-        pending: None,
-    };
+    let ScenarioChannels { reports, mode } = channels;
     let execution = async {
         match spec {
             ScenarioSpec::SnmpGet(spec) => {
-                super::impls::repeat_snmp_get::run(
-                    spec,
-                    context,
-                    budget,
-                    &mut reports,
-                    channels.mode,
-                )
-                .await
+                super::impls::repeat_snmp_get::run(spec, context, budget, &reports, mode).await
             }
             ScenarioSpec::SnmpSet(spec) => {
-                super::impls::repeat_snmp_set::run(
-                    spec,
-                    context,
-                    budget,
-                    &mut reports,
-                    channels.mode,
-                )
-                .await
+                super::impls::repeat_snmp_set::run(spec, context, budget, &reports, mode).await
             }
         }
     };
-    let exit = tokio::select! {
+    tokio::select! {
         biased;
         () = stop => ScenarioExit::Cancelled,
         outcome = AssertUnwindSafe(execution).catch_unwind() => outcome.unwrap_or_else(|panic|
             ScenarioExit::panicked(super::PanicStage::Runtime, panic_message(panic.as_ref()))),
-    };
-    reports.flush(context).await;
-    exit
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,7 +146,7 @@ pub(super) async fn wait_for_next_operation<M: From<ScenarioUpdate>>(
                 }
                 RunMode::Paused => UpdateData::Paused,
             };
-            if report_tx.send(context.update(data)).await.is_err() {
+            if report_tx.send(context.update(data)).is_err() {
                 return false;
             }
             continue;
@@ -261,30 +210,26 @@ impl<M: From<ScenarioUpdate>> Operations<M> {
         adapter: &A,
         purpose: &str,
     ) -> Option<(OperationContext, PollReport<A::Output, A::Error>)> {
-        let permit = self.report_tx.reserve_while_running().ok()?;
+        if self.report_tx.is_closed() {
+            return None;
+        }
         let context =
             OperationContext::new(OperationId::new(self.next_id), self.generation, self.revision);
         self.next_id += 1;
-        let mut start = Some((permit, purpose.to_string()));
         let report = poll_observed(config, adapter, |progress| {
-            if let PollProgress::Started { at } = progress
-                && let Some((permit, purpose)) = start.take()
-            {
-                permit.send(
-                    ScenarioUpdate {
-                        task_id: self.task_id,
-                        generation: self.generation,
-                        data: UpdateData::OperationStarted(Box::new(
-                            crate::monitor::OperationStarted {
-                                context,
-                                purpose,
-                                started_at: at,
-                                config: *config,
-                            },
-                        )),
-                    }
-                    .into(),
-                );
+            if let PollProgress::Started { at } = progress {
+                let _ = self.report_tx.send(ScenarioUpdate {
+                    task_id: self.task_id,
+                    generation: self.generation,
+                    data: UpdateData::OperationStarted(Box::new(
+                        crate::monitor::OperationStarted {
+                            context,
+                            purpose: purpose.to_string(),
+                            started_at: at,
+                            config: *config,
+                        },
+                    )),
+                });
             }
         })
         .await;
@@ -386,7 +331,7 @@ mod tests {
         let config =
             AttemptConfig::try_new(Duration::from_millis(100), 1, Duration::from_millis(10))
                 .unwrap();
-        let (tx, mut rx) = mpsc::channel::<ScenarioUpdate>(8);
+        let (tx, mut rx) = mpsc::unbounded_channel::<ScenarioUpdate>();
         let mut operations =
             Operations::new(TaskId(5), generation, revision, ChannelSender::for_test(tx));
         let adapter = Scripted(Mutex::new(VecDeque::from([
@@ -460,7 +405,7 @@ mod tests {
     async fn exhausted_attempts_remain_one_operation_and_new_runs_restart_numbering() {
         let config = AttemptConfig::try_new(Duration::from_millis(10), 1, Duration::ZERO).unwrap();
         for generation in [Generation::first(), Generation::first().next()] {
-            let (tx, mut rx) = mpsc::channel::<ScenarioUpdate>(8);
+            let (tx, mut rx) = mpsc::unbounded_channel::<ScenarioUpdate>();
             let mut operations = Operations::new(
                 TaskId(5),
                 generation,
@@ -494,7 +439,7 @@ mod tests {
 
     #[tokio::test]
     async fn closed_report_channel_prevents_starting_an_operation() {
-        let (tx, rx) = mpsc::channel::<ScenarioUpdate>(1);
+        let (tx, rx) = mpsc::unbounded_channel::<ScenarioUpdate>();
         drop(rx);
         let mut operations = Operations::new(
             TaskId(5),

@@ -16,21 +16,21 @@ use crate::{
     snmp::{SnmpClient, SnmpGetItem, SnmpGetSample, business_value::BusinessValue, oid::SnmpOid},
 };
 
-use crate::monitor::OperationReport;
 use crate::monitor::scenario::{
     PanicStage, ScenarioExecution, ScenarioExit, ScenarioOutcome, SnmpGetScenarioSpec, prepare,
     runtime::{
-        Operations, RunBudget, RunMode, RunReports, ScenarioContext, ScenarioUpdate, UpdateData,
+        Operations, RunBudget, RunMode, ScenarioContext, ScenarioUpdate, UpdateData,
         classify_error, fatal_request_error, panic_message, wait_for_next_operation,
     },
     schedule::PollTimer,
 };
+use crate::monitor::{OperationReport, channel::ChannelSender};
 
 pub(in crate::monitor::scenario) async fn run<M: From<ScenarioUpdate>>(
     spec: SnmpGetScenarioSpec,
     context: ScenarioContext,
     mut budget: RunBudget,
-    reports: &mut RunReports<M>,
+    reports: &ChannelSender<M>,
     mut mode_rx: watch::Receiver<RunMode>,
 ) -> ScenarioExit {
     let ScenarioContext {
@@ -43,24 +43,18 @@ pub(in crate::monitor::scenario) async fn run<M: From<ScenarioUpdate>>(
         schedule,
         attempt,
     } = spec;
-    let request =
-        match prepare::get(request, attempt, task_id, generation, reports.sender.clone()).await {
-            Ok((client, items)) => SnmpGetRequest { client, items },
-            Err(error) => return ScenarioExit::build_failed(error),
-        };
+    let request = match prepare::get(request, attempt, task_id, generation, reports.clone()).await {
+        Ok((client, items)) => SnmpGetRequest { client, items },
+        Err(error) => return ScenarioExit::build_failed(error),
+    };
 
     let mut timer = PollTimer::new(schedule, Instant::now());
-    if reports
-        .sender
-        .send(context.update(UpdateData::Built))
-        .await
-        .is_err()
-    {
+    if reports.send(context.update(UpdateData::Built)).is_err() {
         return ScenarioExit::Cancelled;
     }
 
-    let mut operations = Operations::new(task_id, generation, revision, reports.sender.clone());
-    while wait_for_next_operation(&mut timer, &mut mode_rx, &reports.sender, context).await {
+    let mut operations = Operations::new(task_id, generation, revision, reports.clone());
+    while wait_for_next_operation(&mut timer, &mut mode_rx, reports, context).await {
         let polling = operations.poll(&attempt, &request, "Read configured SNMP OIDs");
         let executed = AssertUnwindSafe(polling).catch_unwind().await;
         match executed {
@@ -78,7 +72,10 @@ pub(in crate::monitor::scenario) async fn run<M: From<ScenarioUpdate>>(
                 if budget.record_finished_run() {
                     return ScenarioExit::Completed(Some(execution));
                 }
-                if !reports.finished(context, execution).await {
+                if reports
+                    .send(context.update(UpdateData::RunFinished(execution)))
+                    .is_err()
+                {
                     return ScenarioExit::Cancelled;
                 }
             }

@@ -24,10 +24,10 @@ pub enum MonitorError {
     Command(#[from] MonitorCommandError),
     #[error("monitor runtime failed: {0}")]
     Runtime(#[source] Arc<tokio::task::JoinError>),
-    /// The ordered monitor stopped after exhausting its command and report queue.
+    /// The monitor stopped after a request reached the queue admission limit.
     #[error("ordered monitor queue is full (capacity: {capacity} messages)")]
     QueueFull {
-        /// The number of slots in the ordered monitor queue.
+        /// The queue admission limit in messages.
         capacity: usize,
     },
 }
@@ -47,10 +47,10 @@ pub enum MonitorCommandError {
         /// The task's status when the update was checked.
         status: TaskStatus,
     },
-    /// The monitor rejected the command before enqueueing it because the queue saturated.
+    /// The monitor rejected the command before enqueueing it because of the queue admission limit.
     #[error("monitor rejected the command due to queue saturation (capacity: {capacity} messages)")]
     QueueFull {
-        /// The number of slots in the command and report queue.
+        /// The queue admission limit in messages.
         capacity: usize,
     },
     /// The monitor's command channel is closed or the response was dropped.

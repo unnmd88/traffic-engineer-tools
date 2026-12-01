@@ -21,7 +21,7 @@ use crate::{
 struct Session {
     join: JoinHandle<ScenarioExit>,
     mode_tx: watch::Sender<RunMode>,
-    reports: mpsc::Receiver<ScenarioUpdate>,
+    reports: mpsc::UnboundedReceiver<ScenarioUpdate>,
     progress: Vec<TaskProgress>,
     operations: Vec<(crate::monitor::OperationContext, chrono::DateTime<chrono::Utc>)>,
 }
@@ -163,7 +163,7 @@ fn spawn(scenario: ScenarioSpec) -> Session {
 }
 
 fn spawn_with_budget(scenario: ScenarioSpec, budget: RunBudget) -> Session {
-    let (report_tx, reports) = mpsc::channel(64);
+    let (report_tx, reports) = mpsc::unbounded_channel();
     let (mode_tx, mode_rx) = watch::channel(RunMode::Running);
     let join = tokio::spawn(execute(
         scenario,
@@ -680,14 +680,14 @@ async fn set_retries_after_timeout_and_stops_on_success() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn stop_during_publication_keeps_a_completed_nonfinal_operation() {
+async fn completed_nonfinal_operation_is_sent_before_stop_without_draining_reports() {
     for operation in [Operation::Get, Operation::Set] {
         let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let spec = match operation {
             Operation::Get => get_scenario(request(&peer, None, "1.3.6.1.2.1.1.1.0"), 0),
             Operation::Set => set_scenario(set_request(&peer, None, None), 0),
         };
-        let (tx, mut updates) = mpsc::channel::<ScenarioUpdate>(8);
+        let (tx, mut updates) = mpsc::unbounded_channel::<ScenarioUpdate>();
         let (_mode_tx, mode) = watch::channel(RunMode::Running);
         let (stop, cancelled) = tokio::sync::oneshot::channel::<()>();
         let context = ScenarioContext {
@@ -700,7 +700,7 @@ async fn stop_during_publication_keeps_a_completed_nonfinal_operation() {
             context,
             RunBudget::Unlimited,
             ScenarioChannels {
-                reports: ChannelSender::for_test(tx.clone()),
+                reports: ChannelSender::for_test(tx),
                 mode,
             },
             async {
@@ -721,26 +721,21 @@ async fn stop_during_publication_keeps_a_completed_nonfinal_operation() {
         })
         .await
         .unwrap();
-        let permits = tx.reserve_many(tx.capacity() - 1).await.unwrap();
-        tokio::select! {
-            biased;
-            _ = &mut run => panic!("scenario exited before the first request"),
-            packet = timeout(Duration::from_secs(30), receive(&peer)) => { packet.unwrap(); }
-        }
+        advance(Duration::from_secs(11)).await;
+        assert!(futures_util::poll!(&mut run).is_pending());
         assert_eq!(updates.len(), 1);
         advance(Duration::from_secs(2)).await;
         assert!(futures_util::poll!(&mut run).is_pending());
+        assert_eq!(updates.len(), 2);
         stop.send(()).unwrap();
-        assert!(futures_util::poll!(&mut run).is_pending());
         let UpdateData::OperationStarted(started) = updates.try_recv().unwrap().data else {
-            panic!("expected the start to occupy the available mailbox slot");
+            panic!("expected the operation start first");
         };
-        drop(permits);
 
         assert!(matches!(
             timeout(Duration::from_secs(5), run)
                 .await
-                .expect("stopped scenario flushed the pending result"),
+                .expect("scenario stopped"),
             ScenarioExit::Cancelled
         ));
         let UpdateData::RunFinished(finished) = updates.try_recv().unwrap().data else {

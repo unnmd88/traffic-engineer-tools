@@ -429,7 +429,10 @@ async fn preparation_is_observable_before_scn_returns_and_available_to_other_sub
 async fn subscription_recovers_from_lag_during_concurrent_changes() {
     use tokio::sync::broadcast::error::RecvError;
 
-    let running = Monitor::new().spawn();
+    let running = Monitor::new()
+        .with_ordered_queue_capacity(2)
+        .unwrap()
+        .spawn();
     let handle = running.handle();
     let first_config = task("first", false);
     let first = handle.register_task(first_config.clone()).await.unwrap();

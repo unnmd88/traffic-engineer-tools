@@ -34,8 +34,8 @@ displays live results. [Monitor API](crates/tools-core/src/monitor/mod.rs) ·
 `Monitor::new` prepares an empty Monitor with default settings.
 `add_initial_task` registers a task synchronously for automatic startup and
 returns its ID. `add_initial_tasks` registers a batch and returns its IDs in
-input order. `with_ordered_queue_capacity` validates an optional override for
-the command and report queue. Consumers can subscribe and take a snapshot before
+input order. `with_ordered_queue_capacity` sets the admission limit for requests
+in the shared queue. Consumers can subscribe and take a snapshot before
 spawning.
 
 `Monitor::spawn` creates the command and report queue and moves the existing
@@ -58,8 +58,14 @@ A scenario wraps each operation report in an `Arc` when it creates a
 through `report()`. Serde serializes the report as the same nested value in the
 event and retained result.
 
-When the shared command and report queue saturates, the monitor logs the
-saturation and starts shutting down. While the saturated queue remains open,
+Workers enqueue updates and exits synchronously in the same FIFO as commands.
+The FIFO accepts worker messages beyond the request admission limit. The
+orchestrator applies messages in FIFO order and publishes events to a bounded
+broadcast stream without waiting for subscribers. Lagging subscribers can take
+a new snapshot and subscribe at its sequence boundary.
+
+When a request reaches the admission limit, the monitor logs the rejection and
+starts shutting down. While the queue remains open,
 the monitor rejects new requests, including snapshot reads, with
 `MonitorCommandError::QueueFull`. A closed channel or a dropped reply returns
 `MonitorCommandError::ChannelClosed`. After the workers exit, the monitor logs
@@ -69,14 +75,14 @@ logs include the monitor ID and queue capacity.
 
 | Component | Responsibility |
 |---|---|
-| [Orchestrator](crates/tools-core/src/monitor/runtime/orchestrator/actor.rs) | Owns the task registry and running scenarios. Processes commands and scenario reports through one bounded queue, manages task lifecycles and restarts, and publishes events. |
+| [Orchestrator](crates/tools-core/src/monitor/runtime/orchestrator/actor.rs) | Owns the task registry and running scenarios. Processes commands and scenario reports through one FIFO with admission control for requests, manages task lifecycles and restarts, and publishes events. |
 | [Task model](crates/tools-core/src/monitor/task/mod.rs) | Defines task configuration, lifecycle types, results, metrics, and local history. A configured task selects a scenario. |
 | [Scenario execution](crates/tools-core/src/monitor/scenario/mod.rs) | Prepares requests, schedules and performs device operations, and reports progress and results to the orchestrator. |
 | [Events](crates/tools-core/src/monitor/event.rs) and [snapshots](crates/tools-core/src/monitor/snapshot.rs) | Give consumers the stream of changes and the current state of the Monitor, respectively. |
 
 ```mermaid
 flowchart LR
-    Host[Host application] -->|commands| Queue[Bounded queue]
+    Host[Host application] -->|commands| Queue[FIFO]
     Queue --> Actor[Orchestrator]
     Actor -->|starts and manages| Scenario[Scenario]
     Scenario -->|updates and exit reports| Queue

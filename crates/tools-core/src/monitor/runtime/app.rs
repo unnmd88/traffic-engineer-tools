@@ -63,8 +63,8 @@ pub struct Monitor {
 
 /// A cloneable client for a running monitor.
 ///
-/// Queued requests can fail with [`MonitorCommandError::QueueFull`] when the
-/// command and report queue saturates and the monitor starts shutting down.
+/// Queued requests can fail with [`MonitorCommandError::QueueFull`] when a
+/// request reaches the queue admission limit and the monitor starts shutting down.
 /// [`MonitorCommandError::ChannelClosed`] indicates a closed channel or a dropped reply.
 #[derive(Clone)]
 pub struct MonitorHandle {
@@ -80,6 +80,10 @@ pub struct RunningMonitor {
 }
 
 /// A monitor snapshot paired with the subsequent event stream.
+///
+/// The bounded stream publishes in sequence order without waiting for receivers.
+/// A lagging receiver reports the number of skipped events. Use
+/// [`MonitorHandle::subscribe_with_snapshot`] to recover the current state.
 #[derive(Debug)]
 pub struct MonitorSubscription {
     /// The state captured when the subscription was opened.
@@ -101,9 +105,10 @@ impl Monitor {
         }
     }
 
-    /// Sets the capacity of the command and report queue allocated by [`Monitor::spawn`].
+    /// Sets the admission limit for requests in the shared command and report queue.
     ///
-    /// The default capacity is 4096 messages.
+    /// The default limit is 4096 messages. Worker reports and exits can still enter
+    /// the queue at this limit and are handled in their original order.
     ///
     /// # Errors
     ///
@@ -371,7 +376,7 @@ impl MonitorHandle {
             .send_while_running(build(reply))
             .map_err(|error| match error {
                 TrySendError::Full(()) => MonitorCommandError::QueueFull {
-                    capacity: self.cmd_tx.max_capacity(),
+                    capacity: self.cmd_tx.admission_limit(),
                 },
                 TrySendError::Closed(()) => MonitorCommandError::ChannelClosed,
             })?;

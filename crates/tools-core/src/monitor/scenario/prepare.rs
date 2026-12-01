@@ -51,21 +51,18 @@ impl<M: From<ScenarioUpdate>> Preparation<M> {
         }
     }
 
-    async fn progress(&self, message: &str) {
+    fn progress(&self, message: &str) {
         let progress = TaskProgress {
             at: Utc::now(),
             message: message.to_string(),
         };
         tracing::info!(task_id = %self.task_id, generation = ?self.generation,
             at = %progress.at, message = %progress.message, "scenario preparation progress");
-        let _ = self
-            .reports
-            .send(ScenarioUpdate {
-                task_id: self.task_id,
-                generation: self.generation,
-                data: UpdateData::Progress(progress),
-            })
-            .await;
+        let _ = self.reports.send(ScenarioUpdate {
+            task_id: self.task_id,
+            generation: self.generation,
+            data: UpdateData::Progress(progress),
+        });
     }
 
     async fn action<T>(
@@ -73,7 +70,7 @@ impl<M: From<ScenarioUpdate>> Preparation<M> {
         message: &str,
         execute: impl Future<Output = Result<T, ScenarioBuildError>>,
     ) -> Result<T, ScenarioBuildError> {
-        self.progress(message).await;
+        self.progress(message);
         let started = Instant::now();
         let executed = AssertUnwindSafe(timeout_at(self.deadline, execute)
             .instrument(tracing::info_span!("preparation_action", task_id = %self.task_id, generation = ?self.generation, message)))
@@ -277,7 +274,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn activity_is_reported_before_the_action_completes() {
-        let (tx, mut rx) = mpsc::channel::<ScenarioUpdate>(16);
+        let (tx, mut rx) = mpsc::unbounded_channel::<ScenarioUpdate>();
         let preparation = Preparation::new(
             TaskId(7),
             Generation::first(),
@@ -309,7 +306,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn deadline_and_panic_preserve_typed_failures() {
         for panics in [false, true] {
-            let (tx, mut rx) = mpsc::channel::<ScenarioUpdate>(16);
+            let (tx, mut rx) = mpsc::unbounded_channel::<ScenarioUpdate>();
             let preparation = Preparation::new(
                 TaskId(7),
                 Generation::first(),

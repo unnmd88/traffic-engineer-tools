@@ -132,7 +132,7 @@ impl LiveRun {
         workers.spawn(
             async move {
                 let outcome = future.await;
-                let _ = tx.send(Message::Exited(context, outcome)).await;
+                let _ = tx.send(Message::Exited(context, outcome));
             }
             .instrument(span),
         );
