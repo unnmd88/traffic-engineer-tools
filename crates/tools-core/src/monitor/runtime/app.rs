@@ -21,8 +21,21 @@ use crate::monitor::{
     task::{RunLimit, TaskConfig, TaskId},
 };
 
-pub(super) const DEFAULT_ORDERED_QUEUE_CAPACITY: usize = 4096;
 const EVENT_CAPACITY: usize = 1024;
+
+pub(super) struct QueueSettings {
+    pub(super) admission_limit: usize,
+    pub(super) warning_depth: usize,
+}
+
+impl Default for QueueSettings {
+    fn default() -> Self {
+        Self {
+            admission_limit: 512,
+            warning_depth: 256,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Display, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct MonitorId(Uuid);
@@ -58,7 +71,7 @@ pub struct Monitor {
     tasks: TaskRegistry,
     initial: Vec<(TaskId, RunLimit)>,
     events: broadcast::Sender<MonitorEvent>,
-    ordered_queue_capacity: usize,
+    queue: QueueSettings,
 }
 
 /// A cloneable client for a running monitor.
@@ -101,13 +114,13 @@ impl Monitor {
             tasks: TaskRegistry::default(),
             initial: Vec::new(),
             events,
-            ordered_queue_capacity: DEFAULT_ORDERED_QUEUE_CAPACITY,
+            queue: QueueSettings::default(),
         }
     }
 
     /// Sets the admission limit for requests in the shared command and report queue.
     ///
-    /// The default limit is 4096 messages. Worker reports and exits can still enter
+    /// The default limit is 512 messages. Worker reports and exits can still enter
     /// the queue at this limit and are handled in their original order.
     ///
     /// # Errors
@@ -122,7 +135,23 @@ impl Monitor {
         if !(1..=max).contains(&capacity) {
             return Err(MonitorConfigError::InvalidOrderedQueueCapacity { capacity, max });
         }
-        self.ordered_queue_capacity = capacity;
+        self.queue.admission_limit = capacity;
+        Ok(self)
+    }
+
+    /// Sets the depth above which the orchestrator logs a backlog warning.
+    ///
+    /// The default is 256 messages. This setting controls logging independently
+    /// of the request admission limit.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MonitorConfigError::InvalidQueueWarningDepth`] if the depth is zero.
+    pub fn with_queue_warning_depth(mut self, depth: usize) -> Result<Self, MonitorConfigError> {
+        if depth == 0 {
+            return Err(MonitorConfigError::InvalidQueueWarningDepth);
+        }
+        self.queue.warning_depth = depth;
         Ok(self)
     }
 
@@ -172,13 +201,8 @@ impl Monitor {
     ///
     /// Panics when called outside a Tokio runtime.
     pub fn spawn(self) -> RunningMonitor {
-        let (orchestrator, handle) = Orchestrator::new(
-            self.id,
-            self.tasks,
-            self.initial,
-            self.events,
-            self.ordered_queue_capacity,
-        );
+        let (orchestrator, handle) =
+            Orchestrator::new(self.id, self.tasks, self.initial, self.events, self.queue);
         RunningMonitor {
             handle,
             join: tokio::spawn(orchestrator.run()),

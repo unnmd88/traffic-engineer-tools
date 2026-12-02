@@ -1,5 +1,6 @@
 history_sink: history.jsonl
-ordered_queue_capacity: 4096
+ordered_queue_capacity: 512
+queue_warning_depth: 256
 tasks:
   - name: local-snmp
     interval: 1s

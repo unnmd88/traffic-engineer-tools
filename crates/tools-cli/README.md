@@ -31,8 +31,10 @@ tctl poll --config examples/poll.yaml --view compact
 Each task is a repeating query (e.g. an SNMP GET) with an interval, attempt policy, and
 target. A `history_sink` path lets the CLI record monitor events as JSONL. If its writer
 lags behind the event stream, polling continues and the CLI reports an incomplete journal
-when it exits. The optional root setting `ordered_queue_capacity` sets the number
-of command and scenario report slots, with a default of 4096. See
+when it exits. The optional root setting `ordered_queue_capacity` sets the queue
+depth at which the monitor rejects external requests with `QueueFull`. It
+defaults to 512 messages. The optional `queue_warning_depth` setting defaults to
+256 messages. The monitor logs backlog warnings above that depth. See
 [`examples/poll.yaml`](examples/poll.yaml) for a minimal configuration.
 
 ### `to-scn` / `from-scn` — SCN conversion

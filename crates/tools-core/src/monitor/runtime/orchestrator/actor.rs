@@ -7,9 +7,9 @@ use tokio::{
 use tracing::Instrument;
 
 use super::{
-    super::{command::Command, event_output::log_event},
+    super::{app::QueueSettings, command::Command, event_output::log_event},
     entry::{Entry, Execution, LiveRun},
-    queue_pressure::{QueuePressure, WARNING_DEPTH},
+    queue_pressure::QueuePressure,
     task_registry::TaskRegistry,
 };
 use crate::monitor::{
@@ -78,11 +78,11 @@ impl Orchestrator {
         tasks: TaskRegistry,
         initial: Vec<(TaskId, RunLimit)>,
         events: broadcast::Sender<MonitorEvent>,
-        ordered_queue_capacity: usize,
+        queue: QueueSettings,
     ) -> (Self, MonitorHandle) {
         let (tx, rx) = mpsc::unbounded_channel();
         let (saturation, saturated) = watch::channel(false);
-        let tx = ChannelSender::monitored(tx, id, saturation, ordered_queue_capacity);
+        let tx = ChannelSender::monitored(tx, id, saturation, queue.admission_limit);
         let handle = MonitorHandle::new(id, tx.clone(), events.downgrade());
         let actor = Self {
             id,
@@ -91,7 +91,7 @@ impl Orchestrator {
             initial,
             tx,
             rx,
-            queue_pressure: QueuePressure::default(),
+            queue_pressure: QueuePressure::new(queue.warning_depth),
             saturated,
             events,
             workers: JoinSet::new(),
@@ -160,34 +160,13 @@ impl Orchestrator {
     fn handle_message(&mut self, queued: QueuedMessage) {
         self.tx.message_received();
         self.stop_if_saturated();
-        self.report_queue_pressure(queued.enqueued_at);
+        self.queue_pressure
+            .report(self.id, self.rx.len() + 1, queued.enqueued_at);
         match queued.message {
             Message::Command(command) if !self.stopping => self.command(*command),
             Message::Command(_) => {}
             Message::Update(update) => self.update_from_scenario(update),
             Message::Exited(context, exit) => self.exited(context, exit),
-        }
-    }
-
-    fn report_queue_pressure(&mut self, enqueued_at: Instant) {
-        let depth = self.rx.len() + 1;
-        if let Some(peak_depth) = self.queue_pressure.sample(depth) {
-            let queue_wait_ms = enqueued_at.elapsed().as_secs_f64() * 1000.0;
-            if depth > WARNING_DEPTH {
-                tracing::warn!(
-                    queue_depth = depth,
-                    peak_depth,
-                    queue_wait_ms,
-                    "ordered monitor queue backlog"
-                );
-            } else {
-                tracing::info!(
-                    queue_depth = depth,
-                    peak_depth,
-                    queue_wait_ms,
-                    "ordered monitor queue backlog"
-                );
-            }
         }
     }
 
@@ -641,7 +620,7 @@ mod tests {
         monitor::{
             Monitor, OperationCompletion, OperationContext, OperationId, OperationReport,
             PollSchedule, ScenarioBuildError, ScenarioExecutionError, ScenarioOutcome,
-            ScenarioSpec, SnmpGetSpec, runtime::app::DEFAULT_ORDERED_QUEUE_CAPACITY,
+            ScenarioSpec, SnmpGetSpec,
         },
         polling::{AttemptConfig, AttemptOutcome, PollOutcome},
         snmp::SnmpError,
@@ -677,7 +656,7 @@ mod tests {
             TaskRegistry::default(),
             Vec::new(),
             broadcast::channel(16).0,
-            DEFAULT_ORDERED_QUEUE_CAPACITY,
+            QueueSettings::default(),
         )
     }
 
@@ -991,27 +970,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn running_monitor_returns_the_configured_capacity_on_saturation() {
-        const CAPACITY: usize = 4;
-        let running = Monitor::new()
-            .with_ordered_queue_capacity(CAPACITY)
-            .unwrap()
-            .spawn();
-        let handle = running.handle();
-        for _ in 0..CAPACITY {
-            assert!(poll!(Box::pin(handle.get_snapshot())).is_pending());
+    async fn running_monitor_returns_the_default_and_custom_admission_limits() {
+        let monitors = [
+            (Monitor::new(), 512),
+            (Monitor::new().with_ordered_queue_capacity(4).unwrap(), 4),
+        ];
+        for (monitor, limit) in monitors {
+            let running = monitor.spawn();
+            let handle = running.handle();
+            for _ in 0..limit {
+                assert!(poll!(Box::pin(handle.get_snapshot())).is_pending());
+            }
+            assert!(matches!(
+                poll!(Box::pin(handle.get_snapshot())),
+                std::task::Poll::Ready(Err(MonitorCommandError::QueueFull { capacity }))
+                    if capacity == limit
+            ));
+            assert!(matches!(
+                tokio::time::timeout(Duration::from_secs(5), running.shutdown())
+                    .await
+                    .unwrap(),
+                Err(MonitorError::QueueFull { capacity }) if capacity == limit
+            ));
+            assert!(matches!(handle.get_snapshot().await, Err(MonitorCommandError::ChannelClosed)));
         }
-        assert!(matches!(
-            poll!(Box::pin(handle.get_snapshot())),
-            std::task::Poll::Ready(Err(MonitorCommandError::QueueFull { capacity: CAPACITY }))
-        ));
-        assert!(matches!(
-            tokio::time::timeout(Duration::from_secs(5), running.shutdown())
-                .await
-                .unwrap(),
-            Err(MonitorError::QueueFull { capacity: CAPACITY })
-        ));
-        assert!(matches!(handle.get_snapshot().await, Err(MonitorCommandError::ChannelClosed)));
     }
 
     #[tokio::test(start_paused = true)]

@@ -34,9 +34,11 @@ displays live results. [Monitor API](crates/tools-core/src/monitor/mod.rs) ·
 `Monitor::new` prepares an empty Monitor with default settings.
 `add_initial_task` registers a task synchronously for automatic startup and
 returns its ID. `add_initial_tasks` registers a batch and returns its IDs in
-input order. `with_ordered_queue_capacity` sets the admission limit for requests
-in the shared queue. Consumers can subscribe and take a snapshot before
-spawning.
+input order. `with_ordered_queue_capacity` sets the admission limit for
+requests in the shared queue and defaults to 512 messages.
+`with_queue_warning_depth` sets the depth above which the orchestrator logs a
+backlog warning and defaults to 256 messages. Consumers can subscribe and take
+a snapshot before spawning.
 
 `Monitor::spawn` creates the command and report queue and moves the existing
 task registry and event channel into the orchestrator. It starts the
@@ -63,6 +65,12 @@ The FIFO accepts worker messages beyond the request admission limit. The
 orchestrator applies messages in FIFO order and publishes events to a bounded
 broadcast stream without waiting for subscribers. Lagging subscribers can take
 a new snapshot and subscribe at its sequence boundary.
+
+Backlog warnings report the monitor ID, queue depth, peak depth, and how long
+the current message waited. They appear at the first crossing of the warning
+depth in a backlog period. While the depth remains above the threshold, the
+orchestrator can log another warning after five seconds. The warning depth
+controls diagnostics independently of request admission.
 
 When a request reaches the admission limit, the monitor logs the rejection and
 starts shutting down. While the queue remains open,

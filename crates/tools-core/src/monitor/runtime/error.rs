@@ -16,6 +16,9 @@ pub enum MonitorConfigError {
         /// The maximum supported capacity in messages.
         max: usize,
     },
+    /// The warning depth must be positive.
+    #[error("queue warning depth must be at least one message")]
+    InvalidQueueWarningDepth,
 }
 
 #[derive(Error, Debug, Clone)]
