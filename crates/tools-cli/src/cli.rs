@@ -24,8 +24,8 @@ pub enum OutputFormat {
 
 #[derive(Debug, Clone, Copy, Default, ValueEnum)]
 pub enum PollView {
-    #[default]
     Classic,
+    #[default]
     Compact,
 }
 
@@ -34,7 +34,7 @@ pub enum Commands {
     Poll {
         #[arg(short, long)]
         config: PathBuf,
-        #[arg(long, value_enum, default_value_t = PollView::Classic)]
+        #[arg(long, value_enum, default_value_t = PollView::default())]
         view: PollView,
     },
 

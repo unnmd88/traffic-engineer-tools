@@ -23,10 +23,10 @@ Polls devices according to a YAML configuration of tasks.
 
 ```sh
 tctl poll --config examples/poll.yaml
-tctl poll --config examples/poll.yaml --view compact
+tctl poll --config examples/poll.yaml --view classic
 ```
 
-`--view` selects the dashboard: `classic` (default) or `compact`.
+`--view` selects either the `compact` dashboard (default) or `classic`.
 
 Each task is a repeating query (e.g. an SNMP GET) with an interval, attempt policy, and
 target. A `history_sink` path lets the CLI record monitor events as JSONL. If its writer

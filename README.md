@@ -65,8 +65,8 @@ cargo run -p tctl -- from-scn .1.3.67.79.49.48.49
 cargo run -p tctl -- poll --config crates/tools-cli/examples/poll.yaml
 ```
 
-The SCN commands accept `--output human|json|pretty-json`; `poll` accepts
-`--view classic|compact`.
+The SCN commands accept `--output human|json|pretty-json`. The `poll` command
+uses the `compact` view by default and accepts `--view classic`.
 
 ## Library: `tools-core`
 

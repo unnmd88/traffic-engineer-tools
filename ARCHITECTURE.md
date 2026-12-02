@@ -40,8 +40,9 @@ The CLI hosts the service through `tctl poll`, loads its configuration, and
 displays live results. [Monitor API](crates/tools-core/src/monitor/mod.rs) ·
 [CLI entry point](crates/tools-cli/src/commands/poll/mod.rs)
 
-The compact CLI view displays the raw SNMP value followed by one line per Potok
-or Swarco signal group. Each group line ends with its original byte in hex.
+The CLI defaults to the compact view. It displays the raw SNMP value followed
+by one line per Potok or Swarco signal group. Each group line ends with its
+original byte in hex.
 Potok rows show the full main and arrow signal names, such as `RED-YELLOW/GREEN`.
 
 `Monitor::new` prepares an empty Monitor with default settings.
