@@ -1,6 +1,10 @@
 use std::time::Duration;
 
-/// Чистая логика backoff: задержка рестарта по номеру попытки.
+pub(super) const EXECUTION_FAILURE_LIMIT: u32 = 3;
+pub(super) const EXECUTION_RESTART_DELAY: Duration = Duration::from_secs(1);
+pub(super) const EXECUTION_RECOVERY_RUNS: u64 = 3;
+
+/// Exponential backoff for retries after failed scenario preparation.
 pub struct RestartPolicy {
     backoff_base: Duration,
     backoff_max: Duration,

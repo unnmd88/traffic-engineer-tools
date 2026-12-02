@@ -27,6 +27,8 @@ pub enum TaskStatus {
     Completed,
     /// Waiting to prepare a new scenario after a failure.
     Restarting,
+    /// The scenario exhausted its automatic execution recovery budget.
+    Failed,
 }
 
 #[derive(

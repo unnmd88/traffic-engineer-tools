@@ -53,5 +53,6 @@ pub(super) enum Command {
     Respawn {
         task_id: TaskId,
         generation: Generation,
+        attempt: u32,
     },
 }

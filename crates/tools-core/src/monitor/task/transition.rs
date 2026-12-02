@@ -88,7 +88,7 @@ pub enum TaskTransitionCause {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct RestartPlan {
-    /// The restart-attempt number, separate from attempts within an operation.
+    /// The restart-attempt number within the applicable preparation or execution policy.
     pub attempt: u32,
     /// UTC time at which the next start is scheduled to become eligible.
     pub scheduled_at: DateTime<Utc>,

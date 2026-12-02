@@ -7,7 +7,13 @@ use tokio::{
 use tracing::Instrument;
 
 use super::{
-    super::{command::Command, event_output::log_event},
+    super::{
+        command::Command,
+        event_output::log_event,
+        restart_policy::{
+            EXECUTION_FAILURE_LIMIT, EXECUTION_RECOVERY_RUNS, EXECUTION_RESTART_DELAY,
+        },
+    },
     entry::{Entry, Execution, LiveRun},
     queue_pressure::QueuePressure,
     task_registry::TaskRegistry,
@@ -277,12 +283,12 @@ impl Orchestrator {
             Command::Respawn {
                 task_id,
                 generation,
+                attempt,
             } => {
                 if self.tasks.entries.get(&task_id).is_some_and(|entry| {
                     entry.generation == Some(generation)
                         && matches!(entry.execution, Execution::Backoff(_))
                 }) {
-                    let attempt = self.tasks.entries[&task_id].attempts;
                     self.launch(task_id, TaskTransitionCause::RestartDue { attempt });
                 }
             }
@@ -351,7 +357,8 @@ impl Orchestrator {
         entry.task.begin_run(limit);
         entry.desired = RunMode::Running;
         entry.last_failure = None;
-        entry.attempts = 0;
+        entry.preparation_failures = 0;
+        entry.execution_failures = 0;
         self.launch(id, cause);
         Ok(())
     }
@@ -366,9 +373,10 @@ impl Orchestrator {
             generation,
             revision: entry.task.revision(),
         };
+        entry.completed_runs_at_launch = entry.task.completed_runs();
         let budget = RunBudget::new(
             entry.task.run_limit().expect("started task"),
-            entry.task.completed_runs(),
+            entry.completed_runs_at_launch,
         );
         let (mode, rx) = watch::channel(entry.desired);
         let spec = entry.task.config().scenario().clone();
@@ -412,7 +420,7 @@ impl Orchestrator {
                 None,
             );
         } else if entry.status() == TaskStatus::Paused {
-            entry.attempts = 0;
+            entry.preparation_failures = 0;
             self.launch(id, TaskTransitionCause::Command(TaskCommandKind::Resume));
         }
         Ok(())
@@ -422,7 +430,7 @@ impl Orchestrator {
         let entry = self.entry(id)?;
         if !entry.can_start() {
             entry.cancel_timer();
-            entry.attempts = 0;
+            entry.preparation_failures = 0;
             self.transition(id, TaskStatus::Stopped, cause, None);
         }
         Ok(())
@@ -438,7 +446,7 @@ impl Orchestrator {
         }
         match update.data {
             UpdateData::Built => {
-                entry.attempts = 0;
+                entry.preparation_failures = 0;
                 entry.last_failure = None;
                 self.transition(id, TaskStatus::Active, TaskTransitionCause::ScenarioReady, None);
             }
@@ -473,6 +481,10 @@ impl Orchestrator {
             entry.task.apply_execution(execution);
             entry.task.record_completed_run();
             entry.last_failure = None;
+            let runs_in_generation = entry.task.completed_runs() - entry.completed_runs_at_launch;
+            if runs_in_generation >= EXECUTION_RECOVERY_RUNS {
+                entry.execution_failures = 0;
+            }
         } else {
             entry.task.store_execution(execution);
         }
@@ -537,15 +549,26 @@ impl Orchestrator {
             return;
         }
         let cause = TaskTransitionCause::Failure(Box::new(failure));
+        let (attempt, delay) = if entry.status() == TaskStatus::Preparing {
+            entry.preparation_failures = entry.preparation_failures.saturating_add(1);
+            let attempt = entry.preparation_failures;
+            (attempt, self.restart.delay(attempt))
+        } else {
+            entry.execution_failures += 1;
+            let attempt = entry.execution_failures;
+            if attempt >= EXECUTION_FAILURE_LIMIT {
+                self.transition(id, TaskStatus::Failed, cause, None);
+                return;
+            }
+            (attempt, EXECUTION_RESTART_DELAY)
+        };
         if entry.desired == RunMode::Paused {
             self.transition(id, TaskStatus::Paused, cause, None);
             return;
         }
-        entry.attempts = entry.attempts.saturating_add(1);
-        let delay = self.restart.delay(entry.attempts);
         let deadline = Instant::now() + delay;
         let plan = RestartPlan {
-            attempt: entry.attempts,
+            attempt,
             scheduled_at: Utc::now() + delay,
         };
         let generation = entry.generation.expect("failed run");
@@ -557,6 +580,7 @@ impl Orchestrator {
                     let _ = tx.send(Command::Respawn {
                         task_id: id,
                         generation,
+                        attempt,
                     });
                 }
                 .in_current_span(),
@@ -694,6 +718,40 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn panic_before_built_uses_preparation_backoff() {
+        let ControlledRun {
+            mut actor,
+            context,
+            finish,
+            ..
+        } = controlled(RunLimit::Unlimited);
+        let entry = actor.tasks.entries.get_mut(&context.task_id).unwrap();
+        entry.preparation_failures = 1;
+        entry.execution_failures = 2;
+
+        assert!(
+            finish
+                .send(ScenarioExit::Panicked {
+                    stage: crate::monitor::PanicStage::Runtime,
+                    reason: "preparation panic".to_owned(),
+                })
+                .is_ok()
+        );
+        next(&mut actor).await;
+
+        let entry = &actor.tasks.entries[&context.task_id];
+        assert_eq!(entry.preparation_failures, 2);
+        assert_eq!(entry.execution_failures, 2);
+        let transition = entry.snapshot().last_transition.unwrap();
+        assert_eq!(transition.current, TaskStatus::Restarting);
+        assert_eq!(transition.restart.unwrap().attempt, 2);
+        let timer = tokio::time::timeout(Duration::from_millis(1500), actor.rx.recv()).await;
+        assert!(timer.is_err());
+        next(&mut actor).await;
+        assert!(actor.tasks.entries[&context.task_id].is_live(context.generation.next()));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn pause_before_failure_survives_backoff_until_explicit_resume() {
         let ControlledRun {
             mut actor,
@@ -768,6 +826,11 @@ mod tests {
             finish,
             ..
         } = controlled(RunLimit::Runs(NonZeroU64::new(2).unwrap()));
+        actor.update_from_scenario(ScenarioUpdate {
+            task_id: context.task_id,
+            generation: context.generation,
+            data: UpdateData::Built,
+        });
         actor.record(context.task_id, execution(context), true);
         let before = actor.snapshot().tasks.remove(0);
         let mut events = handle.subscribe();
@@ -803,6 +866,7 @@ mod tests {
                 if change.current == TaskStatus::Restarting
         ));
         let view = actor.snapshot().tasks.remove(0);
+        assert_eq!(actor.tasks.entries[&context.task_id].execution_failures, 1);
         assert_eq!(view.completed_runs, 1);
         assert_eq!(view.metrics, before.metrics);
         let result = view.result.as_ref().unwrap();

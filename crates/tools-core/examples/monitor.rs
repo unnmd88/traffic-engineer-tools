@@ -41,7 +41,7 @@ async fn main() -> anyhow::Result<()> {
     let running = monitor.spawn();
     let handle = running.handle();
 
-    // 4. Read events until the task completes.
+    // 4. Read events until the task completes or fails.
     while let Ok(event) = sub.events.recv().await {
         match &event.data {
             EventData::OperationStarted(operation) => {
@@ -64,7 +64,8 @@ async fn main() -> anyhow::Result<()> {
             data => println!("seq {}: {data:?}", event.metadata.seq),
         }
         if event.metadata.task_id == task_id
-            && matches!(event.data, EventData::TaskStateChanged(ref transition) if transition.current == TaskStatus::Completed)
+            && matches!(event.data, EventData::TaskStateChanged(ref transition)
+                if matches!(transition.current, TaskStatus::Completed | TaskStatus::Failed))
         {
             break;
         }

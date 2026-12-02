@@ -64,6 +64,16 @@ orchestrator applies messages in FIFO order and publishes events to a bounded
 broadcast stream without waiting for subscribers. Lagging subscribers can take
 a new snapshot and subscribe at its sequence boundary.
 
+The orchestrator uses exponential backoff for failures before a scenario
+reports `Built`. A successful preparation resets that backoff. After `Built`,
+a fatal execution error or a caught panic counts toward a separate threshold.
+The first two failures allow a restart after one second. The third leaves the
+task in `Failed` with its cause in the transition and snapshot. An automatic
+restart preserves the remaining run limit. Three accounted operations in a
+single generation restore the execution recovery budget. A new task start
+resets both failure counters. A pause preserves the execution failure count
+and defers any eligible restart until the task is resumed.
+
 A host can read the instantaneous admission count with
 `MonitorHandle::queue_depth()` without enqueueing a request. The count includes
 messages being enqueued and can exceed the admission limit through worker

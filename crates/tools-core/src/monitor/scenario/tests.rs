@@ -747,6 +747,26 @@ async fn completed_nonfinal_operation_is_sent_before_stop_without_draining_repor
     }
 }
 
+fn scenario_with_panicking_parser(peer: &UdpSocket) -> ScenarioSpec {
+    let spec = request(peer, None, "1.3.6.1.2.1.1.1.0");
+    let mut oids = spec.oids().to_vec();
+    oids[0].parser = Some(|value| {
+        assert!(!matches!(value, SnmpValue::Integer(2)), "invalid sample");
+        Ok(BusinessValue::Integer32(1))
+    });
+    let spec = SnmpGetSpec::new(peer.local_addr().unwrap(), spec.community().clone(), None, oids);
+    get_scenario(spec, 0)
+}
+
+async fn reply_with_sample(peer: &UdpSocket, value: i32) {
+    let (request, source) = timeout(Duration::from_secs(30), receive(peer))
+        .await
+        .unwrap();
+    let mut response = request.pdu.standard().unwrap().to_response();
+    response.varbinds[0].value = Value::Integer(value);
+    reply(peer, request, source, response).await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn monitor_recovers_from_a_parser_panic_with_the_remaining_budget() {
     use crate::monitor::{
@@ -754,14 +774,8 @@ async fn monitor_recovers_from_a_parser_panic_with_the_remaining_budget() {
     };
 
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let spec = request(&peer, None, "1.3.6.1.2.1.1.1.0");
-    let mut oids = spec.oids().to_vec();
-    oids[0].parser = Some(|value| {
-        assert!(!matches!(value, SnmpValue::Integer(2)), "invalid sample");
-        Ok(BusinessValue::Integer32(1))
-    });
-    let spec = SnmpGetSpec::new(peer.local_addr().unwrap(), spec.community().clone(), None, oids);
-    let config = TaskConfig::try_new("recovery".into(), get_scenario(spec, 0), 1).unwrap();
+    let config =
+        TaskConfig::try_new("recovery".into(), scenario_with_panicking_parser(&peer), 1).unwrap();
     let mut monitor = Monitor::new();
     monitor.add_initial_task(config, RunLimit::Runs(2.try_into().unwrap()));
     let mut events = monitor.subscribe();
@@ -769,12 +783,7 @@ async fn monitor_recovers_from_a_parser_panic_with_the_remaining_budget() {
     let handle = running.handle();
 
     for value in [1, 2, 3] {
-        let (request, source) = timeout(Duration::from_secs(30), receive(&peer))
-            .await
-            .unwrap();
-        let mut response = request.pdu.standard().unwrap().to_response();
-        response.varbinds[0].value = Value::Integer(value);
-        reply(&peer, request, source, response).await;
+        reply_with_sample(&peer, value).await;
     }
     let mut states = Vec::new();
     let mut results = Vec::new();
@@ -822,6 +831,85 @@ async fn monitor_recovers_from_a_parser_panic_with_the_remaining_budget() {
     assert!(view.last_failure.is_none());
     assert_eq!(view.result.unwrap().context, results[1]);
     assert_eq!(view.history[0].context, results[0]);
+    running.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn monitor_restores_recovery_budget_after_progress_and_fails_on_third_panic() {
+    use crate::monitor::{
+        EventData, Monitor, RunLimit, ScenarioFailure, TaskConfig, TaskStatus, TaskTransitionCause,
+    };
+
+    let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let config =
+        TaskConfig::try_new("recovery".into(), scenario_with_panicking_parser(&peer), 1).unwrap();
+    let mut monitor = Monitor::new();
+    let id = monitor.add_initial_task(config.clone(), RunLimit::Runs(6.try_into().unwrap()));
+    let mut events = monitor.subscribe();
+    let running = monitor.spawn();
+    let handle = running.handle();
+
+    for value in [2, 2, 1, 1, 1, 2, 1, 2, 1, 2] {
+        reply_with_sample(&peer, value).await;
+    }
+
+    let mut scheduled = Vec::new();
+    let mut launched = Vec::new();
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let event = events.recv().await.unwrap();
+            let EventData::TaskStateChanged(change) = event.data else {
+                continue;
+            };
+            if let Some(plan) = change.restart {
+                scheduled.push(plan.attempt);
+            }
+            if let TaskTransitionCause::RestartDue { attempt } = change.cause {
+                launched.push(attempt);
+            }
+            if change.current == TaskStatus::Failed {
+                assert!(change.restart.is_none());
+                assert!(matches!(change.cause, TaskTransitionCause::Failure(failure)
+                    if matches!(*failure, ScenarioFailure::Panicked {
+                        stage: PanicStage::Execution, ref reason
+                    } if reason == "invalid sample")));
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(scheduled, [1, 2, 1, 2]);
+    assert_eq!(launched, scheduled);
+
+    let view = handle.get_snapshot().await.unwrap().tasks.remove(0);
+    assert_eq!(view.status, TaskStatus::Failed);
+    assert_eq!(view.completed_runs, 5);
+    assert!(matches!(view.last_failure, Some(ScenarioFailure::Panicked { .. })));
+
+    handle.update_task(id, config).await.unwrap();
+    handle
+        .start_task(id, RunLimit::Runs(1.try_into().unwrap()))
+        .await
+        .unwrap();
+    for value in [2, 1] {
+        reply_with_sample(&peer, value).await;
+    }
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let event = events.recv().await.unwrap();
+            if matches!(event.data, EventData::TaskStateChanged(change)
+                if change.current == TaskStatus::Completed)
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let view = handle.get_snapshot().await.unwrap().tasks.remove(0);
+    assert_eq!(view.completed_runs, 1);
+    assert!(view.last_failure.is_none());
     running.shutdown().await.unwrap();
 }
 

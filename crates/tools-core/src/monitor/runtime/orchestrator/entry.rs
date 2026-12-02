@@ -24,7 +24,9 @@ pub(super) struct Entry {
     pub desired: RunMode,
     pub execution: Execution,
     pub generation: Option<Generation>,
-    pub attempts: u32,
+    pub preparation_failures: u32,
+    pub execution_failures: u32,
+    pub completed_runs_at_launch: u64,
     pub progress: Option<TaskProgress>,
     pub last_failure: Option<ScenarioFailure>,
     last_transition: Option<TaskTransition>,
@@ -37,7 +39,9 @@ impl Entry {
             desired: RunMode::Running,
             execution: Execution::Dormant,
             generation: None,
-            attempts: 0,
+            preparation_failures: 0,
+            execution_failures: 0,
+            completed_runs_at_launch: 0,
             progress: None,
             last_failure: None,
             last_transition: None,
@@ -51,7 +55,10 @@ impl Entry {
     }
 
     pub fn can_start(&self) -> bool {
-        matches!(self.status(), TaskStatus::Idle | TaskStatus::Stopped | TaskStatus::Completed)
+        matches!(
+            self.status(),
+            TaskStatus::Idle | TaskStatus::Stopped | TaskStatus::Completed | TaskStatus::Failed
+        )
     }
 
     pub fn is_live(&self, generation: Generation) -> bool {

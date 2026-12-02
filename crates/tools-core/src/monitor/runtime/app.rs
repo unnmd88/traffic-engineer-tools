@@ -330,7 +330,7 @@ impl MonitorHandle {
             .await?
     }
 
-    /// Replaces the configuration of an idle, stopped, or completed task.
+    /// Replaces the configuration of an idle, stopped, completed, or failed task.
     ///
     /// The new revision is used at the next start. Previous results keep their
     /// original revision and history is retained up to the new configured depth.
