@@ -13,8 +13,8 @@ use crate::{
     monitor::{TaskProgress, channel::ChannelSender, task::TaskId},
     polling::{AttemptConfig, AttemptOutcome, PollDetails, PollOutcome},
     snmp::{
-        RawSnmpOidItem, RawSnmpSetItem, SnmpGetSpec, SnmpSetSpec, business_value::BusinessValue,
-        value::SnmpValue,
+        RawSnmpOidItem, RawSnmpSetItem, SnmpGetSpec, SnmpSetSpec, SwarcoSignalState,
+        business_value::BusinessValue, value::SnmpValue,
     },
 };
 
@@ -449,6 +449,71 @@ async fn resolves_scn_before_reporting_built() {
     };
     assert_eq!(payload[0].oid_name.as_deref(), Some("utcReplyGn"));
     assert!(matches!(payload[0].value, Some(BusinessValue::StageUg405 { .. })));
+    stop(session).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn swarco_group_state_get_decodes_each_response_byte() {
+    let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let mut session = spawn(get_scenario(request(&peer, Some("swarco"), "group_state"), 0));
+    assert!(matches!(session.next_update().await, Some(UpdateData::Built)));
+
+    let (message, source) = receive(&peer).await;
+    let mut response = message.pdu.standard().unwrap().to_response();
+    assert_eq!(response.varbinds[0].oid.to_string(), "1.3.6.1.4.1.1618.3.5.2.1.6.0");
+    let codes = [1, 13, 255, 34, 0, 6, 9, 5];
+    response.varbinds[0].value = Value::OctetString(codes.to_vec().into());
+    reply(&peer, message, source, response).await;
+
+    let UpdateData::RunFinished(execution) = session.next_update().await.unwrap() else {
+        panic!("expected execution report");
+    };
+    let ScenarioOutcome::SnmpGet(PollDetails {
+        outcome: PollOutcome::Succeeded(samples),
+        ..
+    }) = execution.report().detail().unwrap()
+    else {
+        panic!("expected successful GET");
+    };
+    let [sample] = samples.as_slice() else {
+        panic!("expected one SNMP sample");
+    };
+    assert_eq!(sample.oid_name.as_deref(), Some("swarcoUTCSignalGroupState"));
+    assert!(matches!(&sample.raw_value, SnmpValue::OctetString(bytes) if bytes == &codes));
+
+    let Some(BusinessValue::GroupStateSwarco { groups }) = &sample.value else {
+        panic!("expected decoded Swarco group states");
+    };
+    let decoded: Vec<_> = groups
+        .iter()
+        .map(|group| (group.position(), group.source_code(), group.state()))
+        .collect();
+    assert_eq!(
+        decoded,
+        [
+            (1, 1, SwarcoSignalState::MinimumGreen),
+            (2, 13, SwarcoSignalState::Reserved),
+            (3, 255, SwarcoSignalState::Unknown),
+            (4, 34, SwarcoSignalState::Walk),
+            (5, 0, SwarcoSignalState::RedYellow),
+            (6, 6, SwarcoSignalState::Yellow),
+            (7, 9, SwarcoSignalState::RedWithRequest),
+            (8, 5, SwarcoSignalState::FlashingGreen),
+        ]
+    );
+    assert_eq!(
+        groups.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        [
+            "01: GREEN minimumGreen (0x01)",
+            "02: reserved (0x0D)",
+            "03: unknown (0xFF)",
+            "04: walk (0x22)",
+            "05: RED+YELLOW redYellow (0x00)",
+            "06: YELLOW yellow (0x06)",
+            "07: RED redWithRequest (0x09)",
+            "08: GREEN flashingGreen (0x05)",
+        ]
+    );
     stop(session).await;
 }
 

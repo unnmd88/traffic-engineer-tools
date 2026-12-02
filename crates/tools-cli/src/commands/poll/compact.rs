@@ -180,7 +180,15 @@ fn format_samples(out: &mut String, samples: &[SnmpGetSample], width: usize) {
     }
     let name_width = samples
         .iter()
-        .filter(|sample| !matches!(sample.value, Some(BusinessValue::GroupStatePotokUg405 { .. })))
+        .filter(|sample| {
+            !matches!(
+                sample.value,
+                Some(
+                    BusinessValue::GroupStatePotokUg405 { .. }
+                        | BusinessValue::GroupStateSwarco { .. }
+                )
+            )
+        })
         .map(|sample| sample_name(sample).width())
         .max()
         .unwrap_or(0)
@@ -190,6 +198,17 @@ fn format_samples(out: &mut String, samples: &[SnmpGetSample], width: usize) {
         match &sample.value {
             Some(BusinessValue::GroupStatePotokUg405 { groups }) => {
                 format_groups(out, sample, groups, width);
+            }
+            Some(BusinessValue::GroupStateSwarco { groups }) => {
+                push_line(
+                    out,
+                    &format!("  {}: {} groups", sample_name(sample), groups.len()),
+                    width,
+                );
+                for group in groups {
+                    push_line(out, &format!("    {group}"), width);
+                }
+                out.push('\n');
             }
             value => {
                 let name = sample_name(sample);

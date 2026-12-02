@@ -3,6 +3,7 @@ use crate::snmp::{
     oid_metadata::{AccessType, OidKind, OidMetadata},
     parsers::{
         group_state_potok::group_state_from1_to66_potok_ug405,
+        group_state_swarco::parse_swarco_group_state,
         octet_string_as_utf8_lossy, parse_ug405_stage, site_id_ug405_potok,
         stage_stcip::{parse_stcip_stage_potok, parse_stcip_stage_swarco},
     },
@@ -76,6 +77,18 @@ pub const SWARCO_UTC_TRAFFTECH_PHASE_COMMAND_METADATA: OidMetadata = OidMetadata
     kind: OidKind::Scalar,
     display: None,
     builder: Some(to_stage_val_swarco_8stages),
+};
+
+pub const SWARCO_UTC_SIGNAL_GROUP_STATE_METADATA: OidMetadata = OidMetadata {
+    oid: "1.3.6.1.4.1.1618.3.5.2.1.6",
+    name: "swarcoUTCSignalGroupState",
+    aliases: GROUP_STATE,
+    description: "Current signal group states, with one byte per group.",
+    access: AccessType::ReadOnly,
+    syntax: SnmpValueType::OctetString,
+    kind: OidKind::Scalar,
+    display: Some(parse_swarco_group_state),
+    builder: None,
 };
 
 /// swarcoUTCTrafftechPhaseStatus for Potok — текущая фаза (read).

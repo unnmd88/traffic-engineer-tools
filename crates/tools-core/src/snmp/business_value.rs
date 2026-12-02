@@ -5,21 +5,38 @@ use std::fmt::{self, Display, Formatter, write};
 use tokio::time::error::Elapsed;
 
 use crate::{
-    snmp::group_state_potok_ug405::{GroupStateDefinition, GroupStatePotokUg405},
+    snmp::{
+        group_state_potok_ug405::{GroupStateDefinition, GroupStatePotokUg405},
+        group_state_swarco::GroupStateSwarco,
+    },
     stage::Stage,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum BusinessValue {
     Stage(Stage),
-    StageUg405 { number: Stage, hex: String },
+    StageUg405 {
+        number: Stage,
+        hex: String,
+    },
     Integer32(i32),
     Unsigned32(u32),
     Unsigned64(u64),
-    Flags { bits: Vec<bool> },
+    Flags {
+        bits: Vec<bool>,
+    },
     Text(String),
-    SiteId { bytes: Vec<u8> },
-    GroupStatePotokUg405 { groups: Vec<GroupStatePotokUg405> },
+    SiteId {
+        bytes: Vec<u8>,
+    },
+    GroupStatePotokUg405 {
+        groups: Vec<GroupStatePotokUg405>,
+    },
+    /// The state of each signal group returned by Swarco.
+    GroupStateSwarco {
+        /// Entries in the order reported by the controller.
+        groups: Vec<GroupStateSwarco>,
+    },
 }
 
 impl Display for BusinessValue {
@@ -53,6 +70,15 @@ impl Display for BusinessValue {
                                 g.source_code()
                             )?;
                         }
+                    }
+                }
+                Ok(())
+            }
+            Self::GroupStateSwarco { groups } => {
+                if let Some((first, rest)) = groups.split_first() {
+                    write!(f, "{first}")?;
+                    for group in rest {
+                        write!(f, "\n{group}")?;
                     }
                 }
                 Ok(())

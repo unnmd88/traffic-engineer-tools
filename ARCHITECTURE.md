@@ -21,6 +21,15 @@ SNMP value parsers use `Stage`, and parsing a `Stage` uses `snmp::ParseError`.
 [Stage parsing](crates/tools-core/src/stage.rs) ·
 [SNMP value parsing](crates/tools-core/src/snmp/parsers/stage_stcip.rs)
 
+The Swarco and Potok UG405 profiles expose `group_state` for SNMP GET. The
+profile's parser decodes one byte per signal group using the vendor's state
+table. Swarco entries expose a one-based position in the response and the
+original byte, from which the typed state is derived.
+Their text representation includes a color prefix when the MIB state names a
+color, for example `GREEN restGreen`.
+[OID definitions](crates/tools-core/src/snmp/registry/oids/metadata.rs) ·
+[Swarco group states](crates/tools-core/src/snmp/group_state_swarco.rs)
+
 ## Monitor
 
 The Monitor is an embedded asynchronous service in `tools_core::monitor`. It
