@@ -15,6 +15,8 @@ build step:
 cargo run -p tctl -- <command>
 ```
 
+Run `tctl --version` to check the version of the binary.
+
 ## Commands
 
 ### `poll` — run the monitor

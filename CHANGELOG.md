@@ -8,28 +8,46 @@ internal refactors are not listed individually.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-02
+
 ### Added
+
 - Root `README.md` and per-crate READMEs (`tools-core`, `tctl`, `net-monitor`).
 - `CHANGELOG.md`.
+- `ScenarioSpec::snmp_get` and `ScenarioSpec::snmp_set` construct scenarios from
+  typed SNMP requests, schedules, and attempt settings.
 - `MonitorHandle::add_and_start_task` registers a task and starts its preparation
   in one command, then returns the task ID.
+- The Swarco SNMP profile supports the `group_state` alias. Exhaustive matches
+  on `BusinessValue` must handle the new `GroupStateSwarco` variant.
+- `tctl --version` reports the package version.
+- Annotated SNMP polling and Potok UG405 stand configuration examples.
 
 ### Changed
+
 - `ARCHITECTURE.md` rewritten in English and synced with the current code (scenario
   `impls/` module, mise tasks).
 - Public documentation consolidated at the repo root; private notes moved to a gitignored
   `notes/` folder.
 - CI build steps now use `--locked` for reproducible builds.
-- `Monitor::new()` prepares an empty monitor with defaults. Register startup tasks with
-  `add_initial_task`, which returns each task ID, and override the queue capacity with
-  `with_ordered_queue_capacity`. The previous constructor and its configuration types
-  have been removed.
+- `Monitor` replaces `Application` as the monitor entry point. `Monitor::new()`
+  prepares an empty monitor with defaults. Register startup tasks with
+  `add_initial_task` or `add_initial_tasks`, and override the queue capacity with
+  `with_ordered_queue_capacity`.
 - `MonitorHandle::register_task` replaces `add_task` for registering an idle task.
 - Monitor events and retained results share operation reports. In Rust, use
   `report()` to access the report on `OperationFinished` and `ScenarioExecution`.
-  The serialized `report` field retains its existing shape.
+- `tctl poll` defaults to the compact view and uses UDP port `161` when an SNMP
+  GET or SET query omits `port`.
+- The compact view shows Potok and Swarco signal groups one per line with the
+  raw SNMP response and the source byte of each group.
 
 ### Fixed
+
+- The monitor returns `QueueFull` when it rejects commands at the configured
+  queue limit. Active scenarios continue running.
+- Repeated scenario failures that qualify for restart now stop the task after
+  the restart limit is reached.
 - `mise run run` now runs the `tctl` binary (`cargo run -p tctl`) instead of failing to
   pick a package.
 - Removed the broken `example-traceroute` mise task (missing example) and the unused

@@ -37,7 +37,8 @@ helps traffic engineers test and operate traffic controllers and other roadside
 network devices by running configurable scenarios and exposing their state and
 results. The implemented scenarios send repeated SNMP GET or SET requests.
 The CLI hosts the service through `tctl poll`, loads its configuration, and
-displays live results. [Monitor API](crates/tools-core/src/monitor/mod.rs) ·
+displays live results. The `tctl --version` option reports the CLI package
+version. [Monitor API](crates/tools-core/src/monitor/mod.rs) ·
 [CLI entry point](crates/tools-cli/src/commands/poll/mod.rs)
 
 The YAML loader defaults `query.port` to `161` for SNMP GET and SET.
