@@ -26,7 +26,7 @@ tasks:
       # community в этой задаче используется для чтения.
       host: 192.0.2.10
       port: 161
-      community: READ_COMMUNITY
+      community: COMMUNITY
       # oid задаёт объект через числовой OID, имя или алиас. name — подпись в консоли.
       oids:
         # Site ID (SCN) контроллера.
@@ -61,7 +61,7 @@ tasks:
       # Если SCN читается с другой community, добавьте отдельное поле community_r.
       host: 192.0.2.10
       port: 161
-      community: WRITE_COMMUNITY
+      community: COMMUNITY
       # Все три значения передаются в одном SNMP SET.
       # Пишите value строкой в кавычках. Профиль кодирует значение по типу объекта.
       oids:
