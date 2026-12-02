@@ -29,7 +29,8 @@ tctl poll --config examples/poll.yaml --view classic
 `--view` selects either the `compact` dashboard (default) or `classic`.
 
 Each task is a repeating query (e.g. an SNMP GET) with an interval, attempt policy, and
-target. A `history_sink` path lets the CLI record monitor events as JSONL. If its writer
+target. The `query.port` field defaults to UDP port `161` for SNMP GET and SET.
+A `history_sink` path lets the CLI record monitor events as JSONL. If its writer
 lags behind the event stream, polling continues and the CLI reports an incomplete journal
 when it exits. The optional root setting `ordered_queue_capacity` sets the queue
 depth at which the monitor rejects external requests with `QueueFull`. It

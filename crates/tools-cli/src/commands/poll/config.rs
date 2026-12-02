@@ -93,6 +93,7 @@ struct SnmpGetQueryDto {
     #[serde(default)]
     profile: Option<String>,
     host: String,
+    #[serde(default = "default_snmp_port")]
     port: u16,
     community: String,
     oids: Vec<RawSnmpOidItem>,
@@ -104,11 +105,16 @@ struct SnmpSetQueryDto {
     #[serde(default)]
     profile: Option<String>,
     host: String,
+    #[serde(default = "default_snmp_port")]
     port: u16,
     community: String,
     #[serde(default)]
     community_r: Option<String>,
     oids: Vec<RawSnmpSetItem>,
+}
+
+const fn default_snmp_port() -> u16 {
+    161
 }
 
 /// Загружает и валидирует задачи из YAML.
@@ -260,6 +266,7 @@ tasks:
         let ScenarioSpec::SnmpGet(spec) = specs[0].config.scenario() else {
             panic!("expected SNMP GET scenario");
         };
+        assert_eq!(spec.request().port(), 1161);
         assert_eq!(
             spec.schedule(),
             PollSchedule::FixedDelay {
@@ -285,6 +292,15 @@ tasks:
             &request.sets()[0].value,
             tools_core::snmp::SnmpValue::OctetString(bytes) if bytes == &[4]
         ));
+
+        let without_ports = yaml
+            .replace("      port: 1161\n", "")
+            .replace("      port: 1162\n", "");
+        let config = load_from_yaml(&without_ports).unwrap();
+        assert_eq!(config.tasks.len(), 2);
+        for task in config.tasks {
+            assert_eq!(task.config.scenario().target(), "127.0.0.1:161");
+        }
     }
 
     fn task_yaml(schedule: &str, interval: &str) -> String {

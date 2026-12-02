@@ -20,7 +20,7 @@ tasks:
       query_type: snmpget               # Чтение по SNMP
       profile: potok_ug405              # Профиль определяет OID для алиасов stage и group_state.
       host: 127.0.0.1                   # Замените на IP-адрес контроллера.
-      port: 1162                        # Порт локального симулятора UG405. Укажите порт вашего ДК.
+      port: 1162                        # Порт симулятора UG405. Если убрать поле, используется 161.
       community: public                # SNMP community для чтения
       oids:
         - oid: stage                    # Текущая фаза
