@@ -16,9 +16,6 @@ pub enum MonitorConfigError {
         /// The maximum supported capacity in messages.
         max: usize,
     },
-    /// The warning depth must be positive.
-    #[error("queue warning depth must be at least one message")]
-    InvalidQueueWarningDepth,
 }
 
 #[derive(Error, Debug, Clone)]
@@ -27,12 +24,6 @@ pub enum MonitorError {
     Command(#[from] MonitorCommandError),
     #[error("monitor runtime failed: {0}")]
     Runtime(#[source] Arc<tokio::task::JoinError>),
-    /// The monitor stopped after a request reached the queue admission limit.
-    #[error("ordered monitor queue is full (capacity: {capacity} messages)")]
-    QueueFull {
-        /// The queue admission limit in messages.
-        capacity: usize,
-    },
 }
 
 #[derive(Error, Debug, Clone)]
@@ -50,7 +41,7 @@ pub enum MonitorCommandError {
         /// The task's status when the update was checked.
         status: TaskStatus,
     },
-    /// The monitor rejected the command before enqueueing it because of the queue admission limit.
+    /// The monitor rejected the command before enqueueing it. It can be retried later.
     #[error("monitor rejected the command due to queue saturation (capacity: {capacity} messages)")]
     QueueFull {
         /// The queue admission limit in messages.

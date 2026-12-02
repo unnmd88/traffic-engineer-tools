@@ -21,21 +21,8 @@ use crate::monitor::{
     task::{RunLimit, TaskConfig, TaskId},
 };
 
+pub(super) const DEFAULT_ORDERED_QUEUE_CAPACITY: usize = 512;
 const EVENT_CAPACITY: usize = 1024;
-
-pub(super) struct QueueSettings {
-    pub(super) admission_limit: usize,
-    pub(super) warning_depth: usize,
-}
-
-impl Default for QueueSettings {
-    fn default() -> Self {
-        Self {
-            admission_limit: 512,
-            warning_depth: 256,
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, Display, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct MonitorId(Uuid);
@@ -71,13 +58,14 @@ pub struct Monitor {
     tasks: TaskRegistry,
     initial: Vec<(TaskId, RunLimit)>,
     events: broadcast::Sender<MonitorEvent>,
-    queue: QueueSettings,
+    ordered_queue_capacity: usize,
 }
 
 /// A cloneable client for a running monitor.
 ///
-/// Queued requests can fail with [`MonitorCommandError::QueueFull`] when a
-/// request reaches the queue admission limit and the monitor starts shutting down.
+/// Queued requests can fail with [`MonitorCommandError::QueueFull`] when the
+/// queue is at or above its admission limit. The rejected request was not
+/// enqueued and can be retried. The monitor continues processing work.
 /// [`MonitorCommandError::ChannelClosed`] indicates a closed channel or a dropped reply.
 #[derive(Clone)]
 pub struct MonitorHandle {
@@ -89,7 +77,7 @@ pub struct MonitorHandle {
 #[must_use]
 pub struct RunningMonitor {
     handle: MonitorHandle,
-    join: JoinHandle<Result<(), MonitorError>>,
+    join: JoinHandle<()>,
 }
 
 /// A monitor snapshot paired with the subsequent event stream.
@@ -114,7 +102,7 @@ impl Monitor {
             tasks: TaskRegistry::default(),
             initial: Vec::new(),
             events,
-            queue: QueueSettings::default(),
+            ordered_queue_capacity: DEFAULT_ORDERED_QUEUE_CAPACITY,
         }
     }
 
@@ -135,23 +123,7 @@ impl Monitor {
         if !(1..=max).contains(&capacity) {
             return Err(MonitorConfigError::InvalidOrderedQueueCapacity { capacity, max });
         }
-        self.queue.admission_limit = capacity;
-        Ok(self)
-    }
-
-    /// Sets the depth above which the orchestrator logs a backlog warning.
-    ///
-    /// The default is 256 messages. This setting controls logging independently
-    /// of the request admission limit.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`MonitorConfigError::InvalidQueueWarningDepth`] if the depth is zero.
-    pub fn with_queue_warning_depth(mut self, depth: usize) -> Result<Self, MonitorConfigError> {
-        if depth == 0 {
-            return Err(MonitorConfigError::InvalidQueueWarningDepth);
-        }
-        self.queue.warning_depth = depth;
+        self.ordered_queue_capacity = capacity;
         Ok(self)
     }
 
@@ -201,8 +173,13 @@ impl Monitor {
     ///
     /// Panics when called outside a Tokio runtime.
     pub fn spawn(self) -> RunningMonitor {
-        let (orchestrator, handle) =
-            Orchestrator::new(self.id, self.tasks, self.initial, self.events, self.queue);
+        let (orchestrator, handle) = Orchestrator::new(
+            self.id,
+            self.tasks,
+            self.initial,
+            self.events,
+            self.ordered_queue_capacity,
+        );
         RunningMonitor {
             handle,
             join: tokio::spawn(orchestrator.run()),
@@ -223,12 +200,12 @@ impl RunningMonitor {
 
     /// Requests shutdown and returns the monitor's outcome after its workers have exited.
     ///
-    /// A monitor that stopped on queue saturation returns [`MonitorError::QueueFull`].
+    /// The shutdown request can be enqueued even when the queue is at its admission limit.
     pub async fn shutdown(mut self) -> Result<(), MonitorError> {
         let result = self.handle.shutdown().await;
         (&mut self.join)
             .await
-            .map_err(|error| MonitorError::Runtime(Arc::new(error)))??;
+            .map_err(|error| MonitorError::Runtime(Arc::new(error)))?;
         result.map_err(MonitorError::from)
     }
 }
@@ -254,6 +231,17 @@ impl MonitorHandle {
 
     pub const fn id(&self) -> &MonitorId {
         &self.id
+    }
+
+    /// Returns the current depth of the shared command and report queue.
+    ///
+    /// This count includes messages being enqueued and excludes the message
+    /// the orchestrator is processing. It can change between calls and can exceed
+    /// the admission limit through worker reports.
+    ///
+    /// This observation needs no queue slot and returns zero after the monitor exits.
+    pub fn queue_depth(&self) -> usize {
+        self.cmd_tx.depth()
     }
 
     /// Registers an idle task and returns its ID. Use [`Self::start_task`] to start it.
@@ -388,7 +376,13 @@ impl MonitorHandle {
     }
 
     pub(super) async fn shutdown(&self) -> Result<(), MonitorCommandError> {
-        self.request(|reply| Command::Shutdown { reply }).await
+        let (reply, response) = oneshot::channel();
+        self.cmd_tx
+            .send(Command::Shutdown { reply })
+            .map_err(|_| MonitorCommandError::ChannelClosed)?;
+        response
+            .await
+            .map_err(|_| MonitorCommandError::ChannelClosed)
     }
 
     async fn request<T>(
@@ -397,7 +391,7 @@ impl MonitorHandle {
     ) -> Result<T, MonitorCommandError> {
         let (reply, response) = oneshot::channel();
         self.cmd_tx
-            .send_while_running(build(reply))
+            .try_send_request(build(reply))
             .map_err(|error| match error {
                 TrySendError::Full(()) => MonitorCommandError::QueueFull {
                     capacity: self.cmd_tx.admission_limit(),

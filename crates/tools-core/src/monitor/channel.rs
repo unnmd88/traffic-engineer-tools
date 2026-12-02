@@ -3,12 +3,9 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use tokio::sync::{
-    mpsc::{
-        self,
-        error::{SendError, TrySendError},
-    },
-    watch,
+use tokio::sync::mpsc::{
+    self,
+    error::{SendError, TrySendError},
 };
 
 use super::MonitorId;
@@ -23,7 +20,6 @@ struct QueueAdmission {
     depth: AtomicUsize,
     capacity: usize,
     monitor_id: MonitorId,
-    saturated: watch::Sender<bool>,
 }
 
 impl<T> Clone for ChannelSender<T> {
@@ -39,7 +35,6 @@ impl<T> ChannelSender<T> {
     pub(super) fn monitored(
         sender: mpsc::UnboundedSender<T>,
         monitor_id: MonitorId,
-        saturated: watch::Sender<bool>,
         capacity: usize,
     ) -> Self {
         Self {
@@ -48,45 +43,35 @@ impl<T> ChannelSender<T> {
                 depth: AtomicUsize::new(0),
                 capacity,
                 monitor_id,
-                saturated,
             }),
         }
     }
 
-    /// Enqueues a worker message regardless of the command admission limit.
+    /// Enqueues an internal message regardless of the request admission limit.
     pub(super) fn send(&self, message: impl Into<T>) -> Result<(), SendError<()>> {
         let message = message.into();
         self.queue.depth.fetch_add(1, Ordering::Relaxed);
         self.send_counted(message)
     }
 
-    pub(super) fn send_while_running(&self, message: impl Into<T>) -> Result<(), TrySendError<()>> {
+    pub(super) fn try_send_request(&self, message: impl Into<T>) -> Result<(), TrySendError<()>> {
         if self.is_closed() {
             return Err(TrySendError::Closed(()));
         }
-        if *self.queue.saturated.borrow() {
-            return Err(TrySendError::Full(()));
-        }
         let message = message.into();
-        if self
-            .queue
-            .depth
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |depth| {
-                (depth < self.queue.capacity).then_some(depth + 1)
-            })
-            .is_err()
+        if let Err(depth) =
+            self.queue
+                .depth
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |depth| {
+                    (depth < self.queue.capacity).then_some(depth + 1)
+                })
         {
-            if self
-                .queue
-                .saturated
-                .send_if_modified(|full| !std::mem::replace(full, true))
-            {
-                tracing::error!(
-                    monitor_id = %self.queue.monitor_id,
-                    capacity = self.admission_limit(),
-                    "monitor queue admission limit reached; shutting down"
-                );
-            }
+            tracing::warn!(
+                monitor_id = %self.queue.monitor_id,
+                queue_depth = depth,
+                capacity = self.admission_limit(),
+                "monitor rejected request at queue admission limit"
+            );
             return Err(TrySendError::Full(()));
         }
         self.send_counted(message)
@@ -95,6 +80,11 @@ impl<T> ChannelSender<T> {
 
     pub(super) fn admission_limit(&self) -> usize {
         self.queue.capacity
+    }
+
+    pub(super) fn depth(&self) -> usize {
+        let depth = self.queue.depth.load(Ordering::Relaxed);
+        if self.is_closed() { 0 } else { depth }
     }
 
     pub(super) fn message_received(&self) {
@@ -118,6 +108,6 @@ impl<T> ChannelSender<T> {
 
     #[cfg(test)]
     pub(super) fn for_test(sender: mpsc::UnboundedSender<T>) -> Self {
-        Self::monitored(sender, MonitorId::generate(), watch::channel(false).0, usize::MAX)
+        Self::monitored(sender, MonitorId::generate(), usize::MAX)
     }
 }

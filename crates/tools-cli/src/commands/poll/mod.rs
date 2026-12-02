@@ -9,8 +9,6 @@ mod tests;
 
 use std::path::PathBuf;
 
-use tools_core::monitor::MonitorError;
-
 use crate::cli::PollView;
 
 pub async fn run(config: PathBuf, view: PollView) -> anyhow::Result<()> {
@@ -41,12 +39,7 @@ pub async fn run(config: PathBuf, view: PollView) -> anyhow::Result<()> {
     } else {
         Ok(())
     };
-    match shutdown_result {
-        Err(error @ MonitorError::QueueFull { .. }) => Err(error.into()),
-        shutdown_result => {
-            result?;
-            history_result?;
-            shutdown_result.map_err(Into::into)
-        }
-    }
+    result?;
+    history_result?;
+    shutdown_result.map_err(Into::into)
 }

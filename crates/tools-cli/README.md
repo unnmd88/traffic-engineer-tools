@@ -33,8 +33,8 @@ target. A `history_sink` path lets the CLI record monitor events as JSONL. If it
 lags behind the event stream, polling continues and the CLI reports an incomplete journal
 when it exits. The optional root setting `ordered_queue_capacity` sets the queue
 depth at which the monitor rejects external requests with `QueueFull`. It
-defaults to 512 messages. The optional `queue_warning_depth` setting defaults to
-256 messages. The monitor logs backlog warnings above that depth. See
+defaults to 512 messages. Polling continues, and the dashboard retries snapshot
+requests as space becomes available. The monitor logs backlog warnings. See
 [`examples/poll.yaml`](examples/poll.yaml) for a minimal configuration.
 
 ### `to-scn` / `from-scn` — SCN conversion

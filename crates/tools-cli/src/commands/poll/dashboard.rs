@@ -66,8 +66,16 @@ pub async fn run(
         if !updated {
             return Ok(());
         }
-        refresh.tick().await;
-        snapshot = handle.get_snapshot().await?;
+        loop {
+            refresh.tick().await;
+            match handle.get_snapshot().await {
+                Err(MonitorCommandError::QueueFull { .. }) => {}
+                result => {
+                    snapshot = result?;
+                    break;
+                }
+            }
+        }
     }
 }
 

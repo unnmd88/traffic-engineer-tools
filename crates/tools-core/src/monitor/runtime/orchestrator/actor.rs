@@ -7,16 +7,16 @@ use tokio::{
 use tracing::Instrument;
 
 use super::{
-    super::{app::QueueSettings, command::Command, event_output::log_event},
+    super::{command::Command, event_output::log_event},
     entry::{Entry, Execution, LiveRun},
     queue_pressure::QueuePressure,
     task_registry::TaskRegistry,
 };
 use crate::monitor::{
-    EventData, EventMeta, Generation, MonitorCommandError, MonitorError, MonitorEvent,
-    MonitorHandle, MonitorId, MonitorSnapshot, MonitorSubscription, OperationFinished, RestartPlan,
-    RestartPolicy, RunLimit, ScenarioExecution, ScenarioFailure, TaskCommandKind, TaskConfig,
-    TaskDescription, TaskId, TaskStatus, TaskTransitionCause,
+    EventData, EventMeta, Generation, MonitorCommandError, MonitorEvent, MonitorHandle, MonitorId,
+    MonitorSnapshot, MonitorSubscription, OperationFinished, RestartPlan, RestartPolicy, RunLimit,
+    ScenarioExecution, ScenarioFailure, TaskCommandKind, TaskConfig, TaskDescription, TaskId,
+    TaskStatus, TaskTransitionCause,
     channel::ChannelSender,
     scenario::{
         RunBudget, RunMode, ScenarioChannels, ScenarioContext, ScenarioExit, ScenarioUpdate,
@@ -64,7 +64,6 @@ pub(in crate::monitor::runtime) struct Orchestrator {
     tx: ChannelSender<QueuedMessage>,
     rx: mpsc::UnboundedReceiver<QueuedMessage>,
     queue_pressure: QueuePressure,
-    saturated: watch::Receiver<bool>,
     events: broadcast::Sender<MonitorEvent>,
     workers: JoinSet<()>,
     restart: RestartPolicy,
@@ -78,11 +77,10 @@ impl Orchestrator {
         tasks: TaskRegistry,
         initial: Vec<(TaskId, RunLimit)>,
         events: broadcast::Sender<MonitorEvent>,
-        queue: QueueSettings,
+        ordered_queue_capacity: usize,
     ) -> (Self, MonitorHandle) {
         let (tx, rx) = mpsc::unbounded_channel();
-        let (saturation, saturated) = watch::channel(false);
-        let tx = ChannelSender::monitored(tx, id, saturation, queue.admission_limit);
+        let tx = ChannelSender::monitored(tx, id, ordered_queue_capacity);
         let handle = MonitorHandle::new(id, tx.clone(), events.downgrade());
         let actor = Self {
             id,
@@ -91,8 +89,7 @@ impl Orchestrator {
             initial,
             tx,
             rx,
-            queue_pressure: QueuePressure::new(queue.warning_depth),
-            saturated,
+            queue_pressure: QueuePressure::default(),
             events,
             workers: JoinSet::new(),
             restart: RestartPolicy::default(),
@@ -107,16 +104,12 @@ impl Orchestrator {
     }
 
     #[tracing::instrument(name = "monitor", skip_all, fields(monitor_id = %self.id))]
-    pub(in crate::monitor::runtime) async fn run(mut self) -> Result<(), MonitorError> {
+    pub(in crate::monitor::runtime) async fn run(mut self) {
         let initial = std::mem::take(&mut self.initial);
         for &(id, _) in &initial {
             self.registered(id);
         }
         for (id, limit) in initial {
-            self.stop_if_saturated();
-            if self.stopping {
-                break;
-            }
             self.start(id, limit, TaskTransitionCause::InitialStart)
                 .expect("registered initial task");
         }
@@ -131,7 +124,6 @@ impl Orchestrator {
                 break;
             }
             tokio::select! {
-                _ = self.saturated.changed() => self.begin_shutdown(),
                 Some(message) = self.rx.recv() => self.handle_message(message),
                 Some(joined) = self.workers.join_next() => {
                     if let Err(error) = joined && error.is_panic() {
@@ -140,26 +132,15 @@ impl Orchestrator {
                 }
             }
         }
-        let capacity = self.tx.admission_limit();
         drop(self.rx);
         self.workers.shutdown().await;
         if let Some(reply) = self.shutdown {
             let _ = reply.send(());
         }
-        if *self.saturated.borrow() {
-            tracing::info!(
-                monitor_id = %self.id,
-                capacity,
-                "monitor shut down after queue saturation"
-            );
-            return Err(MonitorError::QueueFull { capacity });
-        }
-        Ok(())
     }
 
     fn handle_message(&mut self, queued: QueuedMessage) {
         self.tx.message_received();
-        self.stop_if_saturated();
         self.queue_pressure
             .report(self.id, self.rx.len() + 1, queued.enqueued_at);
         match queued.message {
@@ -312,12 +293,6 @@ impl Orchestrator {
         }
     }
 
-    fn stop_if_saturated(&mut self) {
-        if !self.stopping && *self.saturated.borrow_and_update() {
-            self.begin_shutdown();
-        }
-    }
-
     fn begin_shutdown(&mut self) {
         if self.stopping {
             return;
@@ -401,7 +376,6 @@ impl Orchestrator {
             reports: self.tx.clone(),
             mode: rx,
         };
-        let mut saturated = self.saturated.clone();
         entry.generation = Some(generation);
         entry.execution = Execution::Live(Box::new(LiveRun::spawn(
             &mut self.workers,
@@ -410,10 +384,7 @@ impl Orchestrator {
             mode,
             move |cancel| {
                 execute(spec, context, budget, channels, async move {
-                    tokio::select! {
-                        _ = cancel => {}
-                        _ = saturated.wait_for(|&full| full) => {}
-                    }
+                    let _ = cancel.await;
                 })
             },
         )));
@@ -547,7 +518,6 @@ impl Orchestrator {
             ScenarioExit::Cancelled => {}
         }
         for command in run.pending {
-            self.stop_if_saturated();
             if self.stopping
                 && !matches!(command, Command::StopTask { .. } | Command::RemoveTask { .. })
             {
@@ -620,7 +590,7 @@ mod tests {
         monitor::{
             Monitor, OperationCompletion, OperationContext, OperationId, OperationReport,
             PollSchedule, ScenarioBuildError, ScenarioExecutionError, ScenarioOutcome,
-            ScenarioSpec, SnmpGetSpec,
+            ScenarioSpec, SnmpGetSpec, runtime::app::DEFAULT_ORDERED_QUEUE_CAPACITY,
         },
         polling::{AttemptConfig, AttemptOutcome, PollOutcome},
         snmp::SnmpError,
@@ -656,7 +626,7 @@ mod tests {
             TaskRegistry::default(),
             Vec::new(),
             broadcast::channel(16).0,
-            QueueSettings::default(),
+            DEFAULT_ORDERED_QUEUE_CAPACITY,
         )
     }
 
@@ -948,24 +918,33 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(actor.rx.len(), capacity + 1);
-        assert!(!*actor.saturated.borrow());
+        assert_eq!(handle.queue_depth(), capacity + 1);
         assert!(matches!(
             poll!(Box::pin(handle.get_snapshot())),
             std::task::Poll::Ready(Err(MonitorCommandError::QueueFull { capacity: reported }))
                 if reported == capacity
         ));
 
-        assert!(matches!(
-            tokio::time::timeout(Duration::from_secs(5), actor.run())
-                .await
-                .unwrap(),
-            Err(MonitorError::QueueFull { capacity: reported }) if reported == capacity
-        ));
-        assert!(matches!(add.await, Err(MonitorCommandError::ChannelClosed)));
-        assert!(matches!(events.try_recv().unwrap().data, EventData::OperationFinished(result)
-            if result.context.generation == context.generation));
-        assert!(matches!(events.try_recv().unwrap().data, EventData::TaskStateChanged(change)
-            if matches!(change.cause, TaskTransitionCause::LimitReached { limit: 1 })));
+        let runtime = tokio::spawn(actor.run());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let id = add.await.unwrap();
+            let added = events.recv().await.unwrap();
+            assert_eq!(added.metadata.task_id, id);
+            assert!(matches!(added.data, EventData::TaskRegistered(_)));
+            assert!(
+                matches!(events.recv().await.unwrap().data, EventData::OperationFinished(result)
+                if result.context.generation == context.generation)
+            );
+            assert!(
+                matches!(events.recv().await.unwrap().data, EventData::TaskStateChanged(change)
+                if matches!(change.cause, TaskTransitionCause::LimitReached { limit: 1 }))
+            );
+            assert_eq!(handle.get_snapshot().await.unwrap().tasks.len(), 2);
+            handle.shutdown().await.unwrap();
+            runtime.await.unwrap();
+        })
+        .await
+        .unwrap();
         assert!(matches!(events.try_recv(), Err(broadcast::error::TryRecvError::Closed)));
     }
 
@@ -978,22 +957,46 @@ mod tests {
         for (monitor, limit) in monitors {
             let running = monitor.spawn();
             let handle = running.handle();
-            for _ in 0..limit {
+            assert_eq!(handle.queue_depth(), 0);
+            for _ in 1..limit {
                 assert!(poll!(Box::pin(handle.get_snapshot())).is_pending());
             }
+            let mut last_accepted = Box::pin(handle.get_snapshot());
+            assert!(poll!(&mut last_accepted).is_pending());
+            assert_eq!(handle.queue_depth(), limit);
             assert!(matches!(
                 poll!(Box::pin(handle.get_snapshot())),
                 std::task::Poll::Ready(Err(MonitorCommandError::QueueFull { capacity }))
                     if capacity == limit
             ));
-            assert!(matches!(
-                tokio::time::timeout(Duration::from_secs(5), running.shutdown())
-                    .await
-                    .unwrap(),
-                Err(MonitorError::QueueFull { capacity }) if capacity == limit
-            ));
+            assert_eq!(handle.queue_depth(), limit);
+            tokio::time::timeout(Duration::from_secs(5), async {
+                last_accepted.await.unwrap();
+                assert_eq!(handle.queue_depth(), 0);
+                handle.get_snapshot().await.unwrap();
+                running.shutdown().await.unwrap();
+            })
+            .await
+            .unwrap();
             assert!(matches!(handle.get_snapshot().await, Err(MonitorCommandError::ChannelClosed)));
         }
+    }
+
+    #[tokio::test]
+    async fn explicit_shutdown_is_accepted_at_the_request_limit() {
+        let running = Monitor::new()
+            .with_ordered_queue_capacity(1)
+            .unwrap()
+            .spawn();
+        let handle = running.handle();
+        let mut snapshot = Box::pin(handle.get_snapshot());
+        assert!(poll!(&mut snapshot).is_pending());
+
+        tokio::time::timeout(Duration::from_secs(5), running.shutdown())
+            .await
+            .unwrap()
+            .unwrap();
+        snapshot.await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]
@@ -1051,7 +1054,7 @@ mod tests {
         shutdown.await.unwrap();
         stop.await.unwrap();
         assert!(matches!(start.await, Err(MonitorCommandError::ChannelClosed)));
-        runtime.await.unwrap().unwrap();
+        runtime.await.unwrap();
         assert!(dropped.await.is_err());
         assert!(
             matches!(events.recv().await.unwrap().data, EventData::TaskStateChanged(change) if change.current == TaskStatus::Stopped)
@@ -1091,6 +1094,7 @@ mod tests {
         assert!(poll!(&mut second).is_pending());
         assert!(poll!(&mut shutdown).is_pending());
         assert!(poll!(&mut snapshot).is_pending());
+        assert_eq!(handle.queue_depth(), 4);
 
         let runtime = tokio::spawn(actor.run());
         assert!(matches!(
@@ -1100,7 +1104,8 @@ mod tests {
             Err(MonitorCommandError::ChannelClosed)
         ));
         shutdown.await.unwrap();
-        runtime.await.unwrap().unwrap();
+        runtime.await.unwrap();
+        assert_eq!(handle.queue_depth(), 0);
         for id in [first.await.unwrap(), second.await.unwrap()] {
             assert_eq!(events.try_recv().unwrap().metadata.task_id, id);
         }

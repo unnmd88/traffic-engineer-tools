@@ -91,21 +91,6 @@ fn ordered_queue_capacity_is_validated_during_preparation() {
     assert!(Monitor::new().with_ordered_queue_capacity(max).is_ok());
 }
 
-#[test]
-fn queue_warning_depth_is_positive_and_independent_of_the_admission_limit() {
-    assert!(matches!(
-        Monitor::new().with_queue_warning_depth(0),
-        Err(MonitorConfigError::InvalidQueueWarningDepth)
-    ));
-    assert!(
-        Monitor::new()
-            .with_ordered_queue_capacity(16)
-            .unwrap()
-            .with_queue_warning_depth(32)
-            .is_ok()
-    );
-}
-
 #[tokio::test]
 async fn handle_updates_configuration_and_publishes_public_events() {
     let running: RunningMonitor = Monitor::new().spawn();

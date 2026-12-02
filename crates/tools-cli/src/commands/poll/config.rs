@@ -18,7 +18,6 @@ use tools_core::{
 struct AppConfigDto {
     history_sink: Option<PathBuf>,
     ordered_queue_capacity: Option<usize>,
-    queue_warning_depth: Option<usize>,
     tasks: Vec<TaskConfigDto>,
 }
 
@@ -26,7 +25,6 @@ struct AppConfigDto {
 pub struct PollConfig {
     history_sink: Option<PathBuf>,
     ordered_queue_capacity: Option<usize>,
-    queue_warning_depth: Option<usize>,
     pub(super) tasks: Vec<InitialTask>,
 }
 
@@ -37,11 +35,6 @@ impl PollConfig {
             monitor = monitor
                 .with_ordered_queue_capacity(capacity)
                 .context("invalid ordered_queue_capacity")?;
-        }
-        if let Some(depth) = self.queue_warning_depth {
-            monitor = monitor
-                .with_queue_warning_depth(depth)
-                .context("invalid queue_warning_depth")?;
         }
         monitor.add_initial_tasks(self.tasks.into_iter().map(|task| (task.config, task.limit)));
         Ok((monitor, self.history_sink))
@@ -130,7 +123,6 @@ pub fn load_from_yaml(content: &str) -> anyhow::Result<PollConfig> {
     Ok(PollConfig {
         history_sink: app_dto.history_sink,
         ordered_queue_capacity: app_dto.ordered_queue_capacity,
-        queue_warning_depth: app_dto.queue_warning_depth,
         tasks: specs,
     })
 }
@@ -218,27 +210,6 @@ mod tests {
                     .is_some()
             );
         }
-    }
-
-    #[test]
-    fn queue_warning_depth_is_optional_and_validated_by_the_monitor() {
-        let default = load_from_yaml("tasks: []\n").unwrap();
-        assert_eq!(default.queue_warning_depth, None);
-        assert!(default.prepare_monitor().is_ok());
-
-        let custom = load_from_yaml("queue_warning_depth: 8\ntasks: []\n").unwrap();
-        assert_eq!(custom.queue_warning_depth, Some(8));
-        assert!(custom.prepare_monitor().is_ok());
-
-        let invalid = load_from_yaml("queue_warning_depth: 0\ntasks: []\n").unwrap();
-        let Err(error) = invalid.prepare_monitor() else {
-            panic!("expected monitor preparation to reject zero");
-        };
-        assert!(error.to_string().contains("queue_warning_depth"));
-        assert!(matches!(
-            error.downcast_ref::<tools_core::monitor::MonitorConfigError>(),
-            Some(tools_core::monitor::MonitorConfigError::InvalidQueueWarningDepth)
-        ));
     }
 
     #[test]

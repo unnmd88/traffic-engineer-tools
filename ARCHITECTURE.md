@@ -36,9 +36,7 @@ displays live results. [Monitor API](crates/tools-core/src/monitor/mod.rs) ·
 returns its ID. `add_initial_tasks` registers a batch and returns its IDs in
 input order. `with_ordered_queue_capacity` sets the admission limit for
 requests in the shared queue and defaults to 512 messages.
-`with_queue_warning_depth` sets the depth above which the orchestrator logs a
-backlog warning and defaults to 256 messages. Consumers can subscribe and take
-a snapshot before spawning.
+Consumers can subscribe and take a snapshot before spawning.
 
 `Monitor::spawn` creates the command and report queue and moves the existing
 task registry and event channel into the orchestrator. It starts the
@@ -66,20 +64,22 @@ orchestrator applies messages in FIFO order and publishes events to a bounded
 broadcast stream without waiting for subscribers. Lagging subscribers can take
 a new snapshot and subscribe at its sequence boundary.
 
-Backlog warnings report the monitor ID, queue depth, peak depth, and how long
-the current message waited. They appear at the first crossing of the warning
-depth in a backlog period. While the depth remains above the threshold, the
-orchestrator can log another warning after five seconds. The warning depth
-controls diagnostics independently of request admission.
+A host can read the instantaneous admission count with
+`MonitorHandle::queue_depth()` without enqueueing a request. The count includes
+messages being enqueued and can exceed the admission limit through worker
+reports. Backlog warnings report the monitor ID, queue depth, peak depth, and
+how long the current message waited. The orchestrator uses an internal warning
+threshold of 256 messages and can repeat a warning after five seconds while the
+depth remains above it.
 
-When a request reaches the admission limit, the monitor logs the rejection and
-starts shutting down. While the queue remains open,
-the monitor rejects new requests, including snapshot reads, with
-`MonitorCommandError::QueueFull`. A closed channel or a dropped reply returns
-`MonitorCommandError::ChannelClosed`. After the workers exit, the monitor logs
-completion and `RunningMonitor::shutdown` returns `MonitorError::QueueFull`.
-Both queue errors report the configured capacity. The saturation and completion
-logs include the monitor ID and queue capacity.
+At or above the admission limit, external requests, including snapshot reads,
+return `MonitorCommandError::QueueFull` before enqueueing. Each rejection logs
+a warning with the monitor ID, queue depth, and configured limit. The
+orchestrator continues processing accepted requests and worker reports, and
+external requests can be retried once the depth falls below the limit.
+`RunningMonitor::shutdown` enqueues its shutdown command independently of the
+admission limit. A closed channel or a dropped reply returns
+`MonitorCommandError::ChannelClosed`.
 
 | Component | Responsibility |
 |---|---|
