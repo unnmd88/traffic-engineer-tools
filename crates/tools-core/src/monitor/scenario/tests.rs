@@ -504,14 +504,14 @@ async fn swarco_group_state_get_decodes_each_response_byte() {
     assert_eq!(
         groups.iter().map(ToString::to_string).collect::<Vec<_>>(),
         [
-            "01: GREEN minimumGreen (0x01)",
-            "02: reserved (0x0D)",
-            "03: unknown (0xFF)",
-            "04: walk (0x22)",
-            "05: RED+YELLOW redYellow (0x00)",
-            "06: YELLOW yellow (0x06)",
-            "07: RED redWithRequest (0x09)",
-            "08: GREEN flashingGreen (0x05)",
+            "01: GREEN minimumGreen (01)",
+            "02: reserved (0D)",
+            "03: unknown (FF)",
+            "04: walk (22)",
+            "05: RED+YELLOW redYellow (00)",
+            "06: YELLOW yellow (06)",
+            "07: RED redWithRequest (09)",
+            "08: GREEN flashingGreen (05)",
         ]
     );
     stop(session).await;

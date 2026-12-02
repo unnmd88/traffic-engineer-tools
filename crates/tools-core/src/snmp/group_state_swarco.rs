@@ -40,7 +40,7 @@ impl fmt::Display for GroupStateSwarco {
         if let Some(color) = state.color_prefix() {
             write!(f, "{color} ")?;
         }
-        write!(f, "{state} (0x{:02X})", self.source_code())
+        write!(f, "{state} ({:02X})", self.source_code())
     }
 }
 

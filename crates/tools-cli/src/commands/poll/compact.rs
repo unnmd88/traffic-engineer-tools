@@ -10,8 +10,6 @@ use tools_core::{
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-const GROUP_CELL_WIDTH: usize = 18;
-
 pub fn format_snapshot(
     tasks: &[TaskSnapshot],
     started_at: DateTime<Local>,
@@ -200,11 +198,7 @@ fn format_samples(out: &mut String, samples: &[SnmpGetSample], width: usize) {
                 format_groups(out, sample, groups, width);
             }
             Some(BusinessValue::GroupStateSwarco { groups }) => {
-                push_line(
-                    out,
-                    &format!("  {}: {} groups", sample_name(sample), groups.len()),
-                    width,
-                );
+                format_group_header(out, sample, groups.len(), width);
                 for group in groups {
                     push_line(out, &format!("    {group}"), width);
                 }
@@ -237,14 +231,8 @@ fn sample_name(sample: &SnmpGetSample) -> String {
         .unwrap_or_else(|| sample.oid.to_string())
 }
 
-fn format_groups(
-    out: &mut String,
-    sample: &SnmpGetSample,
-    groups: &[GroupStatePotokUg405],
-    width: usize,
-) {
-    out.push('\n');
-    push_line(out, &format!("  {}: {} groups", sample_name(sample), groups.len()), width);
+fn format_group_header(out: &mut String, sample: &SnmpGetSample, count: usize, width: usize) {
+    push_line(out, &format!("  {}: {count} groups", sample_name(sample)), width);
     push_line(
         out,
         &format!(
@@ -254,41 +242,40 @@ fn format_groups(
         ),
         width,
     );
+}
+
+fn format_groups(
+    out: &mut String,
+    sample: &SnmpGetSample,
+    groups: &[GroupStatePotokUg405],
+    width: usize,
+) {
+    out.push('\n');
+    format_group_header(out, sample, groups.len(), width);
     push_line(out, "    Group: main/arrow (raw byte)", width);
-    let columns = (width.saturating_sub(4) / GROUP_CELL_WIDTH).max(1);
     let mut sorted: Vec<_> = groups.iter().collect();
     sorted.sort_by_key(|group| group.num_group());
-    for row in sorted.chunks(columns) {
-        let mut line = String::from("    ");
-        for (index, group) in row.iter().enumerate() {
-            let (main, arrow) = group.state().map_or(("?", "?"), |state| {
-                let (main, arrow) = state.split_state();
-                (short_signal(main), short_signal(arrow))
-            });
-            let cell =
-                format!("{:02}: {main}/{arrow} ({:02X})", group.num_group(), group.source_code());
-            line.push_str(&cell);
-            if index + 1 < row.len() {
-                line.push_str(&" ".repeat(GROUP_CELL_WIDTH.saturating_sub(cell.len())));
-            }
-        }
-        push_line(out, &line, width);
+    for group in sorted {
+        let (main, arrow) = group.state().map_or(("UNKNOWN", "UNKNOWN"), |state| {
+            let (main, arrow) = state.split_state();
+            (signal_name(main), signal_name(arrow))
+        });
+        push_line(
+            out,
+            &format!("    {:02}: {main}/{arrow} ({:02X})", group.num_group(), group.source_code()),
+            width,
+        );
     }
-    push_line(out, "    R red | Y amber | G green | RY red+amber | F flashing", width);
-    push_line(out, "    - off | ? unknown", width);
     out.push('\n');
 }
 
-fn short_signal(signal: &str) -> &'static str {
+fn signal_name(signal: &str) -> &str {
     match signal {
-        GroupStateDefinition::OFF => "-",
-        GroupStateDefinition::RED => "R",
-        GroupStateDefinition::RED_AMBER => "RY",
-        GroupStateDefinition::GREEN => "G",
-        GroupStateDefinition::GREEN_FLASH => "GF",
-        GroupStateDefinition::AMBER => "Y",
-        GroupStateDefinition::AMBER_FLASH => "YF",
-        _ => "?",
+        GroupStateDefinition::RED_AMBER => "RED-YELLOW",
+        GroupStateDefinition::GREEN_FLASH => "GREEN-FLASH",
+        GroupStateDefinition::AMBER => "YELLOW",
+        GroupStateDefinition::AMBER_FLASH => "YELLOW-FLASH",
+        _ => signal,
     }
 }
 
@@ -334,5 +321,44 @@ fn push_line(out: &mut String, text: &str, width: usize) {
         out.push_str(&indent);
         out.push_str(line);
         out.push('\n');
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tools_core::snmp::{SnmpOid, SnmpValue};
+
+    #[test]
+    fn displays_each_potok_group_on_its_own_line_in_group_order() {
+        let sample = SnmpGetSample {
+            oid_name: Some("potokGroupStateFrom1To66".to_string()),
+            oid: SnmpOid::parse("1.3.6.1.4.1.13267.3.2.5.1.1.3.2.1").unwrap(),
+            value: Some(BusinessValue::GroupStatePotokUg405 {
+                groups: vec![
+                    GroupStatePotokUg405::from_byte(3, 255),
+                    GroupStatePotokUg405::from_byte(1, 7),
+                    GroupStatePotokUg405::from_byte(2, 0),
+                    GroupStatePotokUg405::from_byte(4, 10),
+                    GroupStatePotokUg405::from_byte(5, 11),
+                    GroupStatePotokUg405::from_byte(6, 6),
+                ],
+            }),
+            raw_value: SnmpValue::OctetString(vec![7, 0, 255, 10, 11, 6]),
+        };
+        let mut output = String::new();
+        format_samples(&mut output, &[sample], 120);
+
+        let expected = concat!(
+            "    Raw: [07 00 FF 0A 0B 06] (OctetString)\n",
+            "    Group: main/arrow (raw byte)\n",
+            "    01: RED-YELLOW/GREEN (07)\n",
+            "    02: OFF/OFF (00)\n",
+            "    03: UNKNOWN/UNKNOWN (FF)\n",
+            "    04: GREEN-FLASH/GREEN (0A)\n",
+            "    05: YELLOW/GREEN (0B)\n",
+            "    06: YELLOW-FLASH/OFF (06)\n",
+        );
+        assert!(output.contains(expected), "{output}");
     }
 }
