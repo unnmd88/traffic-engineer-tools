@@ -12,7 +12,7 @@ responsibility. [Module declarations](crates/tools-core/src/lib.rs)
 | [`snmp`](crates/tools-core/src/snmp/mod.rs) | Provides an SNMP client, request and value types, and device-specific profiles and OID resolution. |
 | [`scn`](crates/tools-core/src/scn.rs) | Converts site identifiers between text and index representations. |
 | [`stage`](crates/tools-core/src/stage.rs) | Defines and parses traffic signal stage numbers. |
-| [`potok_log`](crates/tools-core/src/potok_log/mod.rs) | Contains scaffolding for parsing Potok SNMP-agent logs. |
+| [`potok_log`](crates/tools-core/src/potok_log/mod.rs) | Annotates Potok SNMP agent logs with UG405 stage information. |
 | [`error`](crates/tools-core/src/error.rs) | Wraps module-specific errors in the library's common error type. |
 
 The Monitor's scenarios use `polling` and `snmp`. Both expose their own APIs and
@@ -29,6 +29,32 @@ Their text representation includes a color prefix when the MIB state names a
 color, for example `GREEN restGreen`.
 [OID definitions](crates/tools-core/src/snmp/registry/oids/metadata.rs) ·
 [Swarco group states](crates/tools-core/src/snmp/group_state_swarco.rs)
+
+## Potok SNMP agent logs
+
+`potok_log::process_snmp_agent_log` streams a reader into a writer and returns
+a typed summary. For `SET utcControlFn` records it decodes the SCN with
+`Scn::from_utc_index` and
+passes the raw octets after the OID to the shared UG405 bitmask parser in
+both formats. A ` | ` separator follows the original record. The annotation
+contains the generated `hexstr:` for v1, the decimal `stage:`, and the quoted
+`scn:`. For v2 it compares the mask with `hexstr:` byte for byte. A mismatch
+appends `error:` to the line and processing continues. The summary includes
+line and stage record counts, SCN counts, the earliest and latest recognized
+timestamps, and issues with their input line numbers. Processing preserves
+original bytes, line endings, and existing annotations. Malformed records
+are recorded in the summary and copied as received. The annotation-only
+`annotate_snmp_agent_log` API retains fail-fast handling of malformed records.
+
+`tctl snmp-agent-log` defaults to reading `snmp_agent.log` and saving a dated
+report with the summary at the top. It stages the annotated body, then
+publishes the finished report without overwriting an existing file. The
+versioned header identifies reports that should be rejected on input.
+`-` selects stdin and `-o -` streams the annotated body to stdout. The CLI
+prints the summary and destination to stderr.
+[Log processor](crates/tools-core/src/potok_log/snmp_agent.rs) ·
+[Library example](crates/tools-core/examples/potok_log.rs) ·
+[CLI command](crates/tools-cli/src/commands/potok_log.rs)
 
 ## Monitor
 

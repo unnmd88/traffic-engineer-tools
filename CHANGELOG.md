@@ -8,6 +8,22 @@ internal refactors are not listed individually.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-03
+
+### Added
+
+- `tctl snmp-agent-log` summarizes Potok SNMP agent logs, including SCN counts,
+  timestamp ranges, and processing issues with input line numbers. It accepts
+  mixed v1 and v2 records and preserves existing annotations.
+- `tools-core` exposes `process_snmp_agent_log` for one-pass annotation and
+  structured summaries.
+
+### Changed
+
+- `snmp-agent-log` replaces `annotate-potok-log`. It reads `snmp_agent.log` by
+  default and saves a dated report with the summary in its header. Use
+  `tctl snmp-agent-log input.log -o -` to stream annotated lines to stdout.
+
 ## [0.3.0] - 2026-12-02
 
 ### Added

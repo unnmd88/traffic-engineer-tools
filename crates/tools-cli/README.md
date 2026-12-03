@@ -52,6 +52,22 @@ tctl from-scn .1.3.67.79.49.48.49
 
 Both accept `--output human|json|pretty-json` (default `human`).
 
+### `snmp-agent-log` — annotate a Potok SNMP agent log
+
+```sh
+tctl snmp-agent-log
+tctl snmp-agent-log input.log -o report.log
+tctl snmp-agent-log - -o - < input.log > annotated.log
+```
+
+By default the command reads `snmp_agent.log` in the current directory and
+creates `processed_snmp_log_<date>_<time>.log` with a summary at the top. Use
+`-o <path>` to name the report. An existing output path is preserved. Use
+`-o -` to stream annotated lines to stdout. The command prints the summary
+and output destination to stderr. Logs can contain a mix of v1 and v2
+records. A versioned report header identifies a file that has already been
+processed.
+
 ## License
 
 MIT — see the [workspace license](../../LICENSE).

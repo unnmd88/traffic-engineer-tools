@@ -1,7 +1,7 @@
 use std::{fmt::Display, path::PathBuf};
 
 use anyhow::Result;
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
 #[derive(Parser)]
@@ -50,6 +50,27 @@ pub enum Commands {
         #[arg(short, long, value_enum, default_value_t = OutputFormat::Human)]
         output: OutputFormat,
     },
+
+    /// Annotate a Potok SNMP agent log and summarize its records.
+    #[command(after_help = "Examples
+  tctl snmp-agent-log
+  tctl snmp-agent-log input.log -o report.log
+  tctl snmp-agent-log - -o - < input.log > annotated.log
+
+By default, the report is written to ./processed_snmp_log_<date>_<time>.log.
+File reports include the summary in the header. The summary and output
+destination are also printed to stderr.")]
+    SnmpAgentLog(Box<SnmpAgentLogArgs>),
+}
+
+#[derive(Args)]
+pub struct SnmpAgentLogArgs {
+    /// Input log path. Use '-' to read from stdin.
+    #[arg(default_value = "snmp_agent.log")]
+    pub input: PathBuf,
+    /// Report path. Use '-' to stream annotated lines to stdout.
+    #[arg(short, long, value_name = "PATH")]
+    pub output: Option<PathBuf>,
 }
 
 /// Универсальная функция для вывода результата в нужном формате
