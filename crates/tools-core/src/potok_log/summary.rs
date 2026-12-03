@@ -5,9 +5,6 @@ use derive_more::Display;
 
 use crate::Scn;
 
-const TIMESTAMP_LEN: usize = b"2026-05-14 04:45:32,976".len();
-const TIMESTAMP_FORMAT: &str = "%Y-%m-%d %H:%M:%S,%3f";
-
 /// Statistics and diagnostics from one Potok SNMP agent log.
 #[derive(Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -25,22 +22,7 @@ pub struct SnmpAgentLogSummary {
 }
 
 impl SnmpAgentLogSummary {
-    pub(super) fn observe_timestamp(&mut self, line: &[u8]) {
-        let Some(prefix) = line.get(..TIMESTAMP_LEN) else {
-            return;
-        };
-        if line
-            .get(TIMESTAMP_LEN)
-            .is_some_and(|byte| !byte.is_ascii_whitespace())
-        {
-            return;
-        }
-        let Ok(prefix) = std::str::from_utf8(prefix) else {
-            return;
-        };
-        let Ok(timestamp) = NaiveDateTime::parse_from_str(prefix, TIMESTAMP_FORMAT) else {
-            return;
-        };
+    pub(super) fn observe_timestamp(&mut self, timestamp: NaiveDateTime) {
         let period = self.period.get_or_insert(SnmpAgentLogPeriod {
             earliest: timestamp,
             latest: timestamp,

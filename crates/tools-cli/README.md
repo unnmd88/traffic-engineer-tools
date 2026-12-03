@@ -66,7 +66,8 @@ creates `processed_snmp_log_<date>_<time>.log` with a summary at the top. Use
 `-o -` to stream annotated lines to stdout. The command prints the summary
 and output destination to stderr. Logs can contain a mix of v1 and v2
 records. A versioned report header identifies a file that has already been
-processed.
+processed. Stage annotations show `since_prev_set:` and `since_prev_change:`
+in seconds for the same SCN when the respective intervals are available.
 
 ## License
 
