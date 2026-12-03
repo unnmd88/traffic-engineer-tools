@@ -38,8 +38,14 @@ a typed summary. For `SET utcControlFn` records it decodes the SCN with
 passes the raw octets after the OID to the shared UG405 bitmask parser in
 both formats. A ` | ` separator follows the original record. The annotation
 contains the generated `hexstr:` for v1, the decimal `stage:`, and the quoted
-`scn:`. For v2 it compares the mask with `hexstr:` byte for byte. A mismatch
-appends `error:` to the line and processing continues. The summary includes
+`scn:`. For each SCN the processor tracks `since_prev_set:` and
+`since_prev_change:` in seconds with millisecond precision. A repeated SET
+updates the command timestamp. The first decoded stage establishes the
+baseline, and every subsequent change in decoded stage updates the change
+timestamp after computing that record's intervals. Each interval uses input
+order and is omitted when a timestamp is unavailable or the difference is
+negative. For v2 the processor compares the mask with `hexstr:` byte for byte.
+A mismatch appends `error:` to the line and processing continues. The summary includes
 line and stage record counts, SCN counts, the earliest and latest recognized
 timestamps, and issues with their input line numbers. Processing preserves
 original bytes, line endings, and existing annotations. Malformed records
