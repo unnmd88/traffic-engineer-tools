@@ -43,6 +43,7 @@ the original bytes and line endings. Other invalid stage records stop
 processing with the input line number. The CLI writes the annotated log to
 standard output with `tctl annotate-potok-log <input>`.
 [Log processor](crates/tools-core/src/potok_log/snmp_agent.rs) ·
+[Library example](crates/tools-core/examples/potok_log.rs) ·
 [CLI command](crates/tools-cli/src/commands/potok_log.rs)
 
 ## Monitor
