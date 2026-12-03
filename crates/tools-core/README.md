@@ -6,7 +6,7 @@ Library for road-traffic management (ОДД) tasks.
 
 - [`scn`] — SCN conversion (ASCII ↔ dotted ↔ scn-index ↔ utc-index);
 - [`monitor`] — polling and controlling traffic controllers via scenarios.
-- [`potok_log`] — Potok SNMP agent log annotation with stage numbers and SCNs.
+- [`potok_log`] — Potok SNMP agent log annotation and summaries.
 
 ## Usage
 
@@ -24,6 +24,9 @@ assert_eq!(parsed, s);
 ```
 
 ### Potok SNMP agent logs
+
+Use `potok_log::process_snmp_agent_log` to annotate a log and collect SCN counts,
+the timestamp range, and processing issues in one pass.
 
 The example reads an original Potok v1 or v2 log and writes the annotated log
 to standard output. [Example source](examples/potok_log.rs)

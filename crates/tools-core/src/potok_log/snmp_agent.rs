@@ -15,6 +15,8 @@ use crate::{
     utils::encode_to_hex,
 };
 
+use super::summary::{SnmpAgentLogIssueKind, SnmpAgentLogSummary};
+
 const UTC_CONTROL_FN: &[u8] = UTC_CONTROL_FN_METADATA.oid.as_bytes();
 const SET_MARKER: &[u8] = b" - SET ";
 const HEX_MARKER: &[u8] = b" hexstr:";
@@ -76,8 +78,34 @@ impl From<io::Error> for SnmpAgentLogError {
 /// reported inline. Earlier lines may already have been written. The caller
 /// is responsible for flushing the output.
 pub fn annotate_snmp_agent_log(
+    input: impl BufRead,
+    output: impl Write,
+) -> Result<(), SnmpAgentLogError> {
+    annotate_log(input, output, None)
+}
+
+/// Annotates a Potok SNMP agent log and summarizes it in a single pass.
+///
+/// The summary includes previously annotated records and accepts mixed v1 and
+/// v2 input. Malformed stage records are copied as received and recorded in
+/// the summary. Existing annotations and original line endings are preserved.
+///
+/// # Errors
+/// Stops if reading or writing fails. Earlier lines may already have been
+/// written. The caller is responsible for flushing the output.
+pub fn process_snmp_agent_log(
+    input: impl BufRead,
+    output: impl Write,
+) -> Result<SnmpAgentLogSummary, SnmpAgentLogError> {
+    let mut summary = SnmpAgentLogSummary::default();
+    annotate_log(input, output, Some(&mut summary))?;
+    Ok(summary)
+}
+
+fn annotate_log(
     mut input: impl BufRead,
     mut output: impl Write,
+    mut summary: Option<&mut SnmpAgentLogSummary>,
 ) -> Result<(), SnmpAgentLogError> {
     let mut buffer = Vec::new();
     let mut line = 0;
@@ -87,7 +115,11 @@ pub fn annotate_snmp_agent_log(
             .strip_suffix(b"\r\n")
             .or_else(|| buffer.strip_suffix(b"\n"))
             .unwrap_or(&buffer);
-        let annotation = stage_annotation(body, line)?;
+        if let Some(summary) = summary.as_deref_mut() {
+            summary.lines = line;
+            summary.observe_timestamp(body);
+        }
+        let annotation = stage_annotation(body, line, summary.as_deref_mut())?;
         output.write_all(body)?;
         if !annotation.is_empty() {
             output.write_all(ANNOTATION_SEPARATOR)?;
@@ -99,35 +131,79 @@ pub fn annotate_snmp_agent_log(
     Ok(())
 }
 
-fn stage_annotation(body: &[u8], line: usize) -> Result<String, SnmpAgentLogError> {
-    let Some(set_start) = memmem::find(body, SET_MARKER) else {
-        return Ok(String::new());
-    };
+fn stage_record(body: &[u8]) -> Option<(&[u8], &[u8])> {
+    let set_start = memmem::find(body, SET_MARKER)?;
     let varbind = &body[set_start + SET_MARKER.len()..];
     let oid_end = memchr::memchr(b' ', varbind).unwrap_or(varbind.len());
     let (oid, value) = varbind.split_at(oid_end);
-    let Some(index) = oid.strip_prefix(UTC_CONTROL_FN) else {
-        return Ok(String::new());
-    };
+    let index = oid.strip_prefix(UTC_CONTROL_FN)?;
     if !index.is_empty() && !index.starts_with(b".") {
-        return Ok(String::new());
+        return None;
     }
-    if memmem::find_iter(value, ANNOTATION_SEPARATOR).any(|start| {
+    Some((index, value))
+}
+
+fn annotation_start(value: &[u8]) -> Option<usize> {
+    memmem::find_iter(value, ANNOTATION_SEPARATOR).find(|&start| {
         let fields = &value[start + ANNOTATION_SEPARATOR.len()..];
         if fields.starts_with(HEX_MARKER) {
             return memmem::find(fields, b" stage: ").is_some();
         }
         fields.starts_with(b" stage: ")
             || fields.starts_with(b" scn: ")
-            || fields.starts_with(b" error: ")
-    }) {
+            || fields.starts_with(b" error: hexstr mismatch (")
+    })
+}
+
+fn stage_annotation(
+    body: &[u8],
+    line: usize,
+    mut summary: Option<&mut SnmpAgentLogSummary>,
+) -> Result<String, SnmpAgentLogError> {
+    let Some((index, value)) = stage_record(body) else {
+        return Ok(String::new());
+    };
+    if let Some(summary) = summary.as_deref_mut() {
+        summary.stage_records += 1;
+    }
+    let existing = annotation_start(value);
+    if existing.is_some() && summary.is_none() {
         return Ok(String::new());
     }
+    let original_value = &value[..existing.unwrap_or(value.len())];
+    match decode_stage_annotation(body, line, index, original_value, summary.as_deref_mut()) {
+        Ok(_) if existing.is_some() => Ok(String::new()),
+        Ok(annotation) => Ok(annotation),
+        Err(error) => {
+            let Some(summary) = summary else {
+                return Err(error);
+            };
+            let kind = match error {
+                SnmpAgentLogError::InvalidScn { .. } => SnmpAgentLogIssueKind::InvalidScn,
+                SnmpAgentLogError::InvalidHex { .. } => SnmpAgentLogIssueKind::InvalidHex,
+                SnmpAgentLogError::InvalidMask { .. } => SnmpAgentLogIssueKind::InvalidMask,
+                SnmpAgentLogError::Io(_) => return Err(error),
+            };
+            summary.record_issue(line, kind);
+            Ok(String::new())
+        }
+    }
+}
 
+fn decode_stage_annotation(
+    body: &[u8],
+    line: usize,
+    index: &[u8],
+    value: &[u8],
+    mut summary: Option<&mut SnmpAgentLogSummary>,
+) -> Result<String, SnmpAgentLogError> {
     let scn = std::str::from_utf8(index)
         .map_err(|_| ScnError::InvalidFormat)
         .and_then(Scn::from_utc_index)
         .map_err(|source| SnmpAgentLogError::InvalidScn { line, source })?;
+    if let Some(summary) = summary.as_deref_mut() {
+        *summary.scn_counts.entry(scn.clone()).or_default() += 1;
+    }
     let (value, hex_field) = match memmem::find(value, HEX_MARKER) {
         Some(start) => (&value[..start], Some(&value[start + HEX_MARKER.len()..])),
         None => (value, None),
@@ -141,6 +217,11 @@ fn stage_annotation(body: &[u8], line: usize) -> Result<String, SnmpAgentLogErro
     } else {
         String::new()
     };
+    if !validation.is_empty()
+        && let Some(summary) = summary
+    {
+        summary.record_issue(line, SnmpAgentLogIssueKind::HexMismatch);
+    }
     let annotation = match parse_utc_bitmask(mask) {
         Ok(stage) => format!(" stage: {stage} scn: {:?}", scn.as_str()),
         Err(_) if !validation.is_empty() => format!(" scn: {:?}", scn.as_str()),
@@ -303,5 +384,60 @@ mod tests {
         let error = annotate_snmp_agent_log(input.as_bytes(), &mut output).unwrap_err();
         assert!(matches!(error, SnmpAgentLogError::InvalidHex { line: 2, .. }));
         assert_eq!(output, b"other line\n");
+    }
+
+    #[test]
+    fn summarizes_mixed_logs_and_reuses_existing_annotations() {
+        let annotated = format!("2026-11-25 11:36:20,000 - SET {V1_OID} ");
+        let invalid_hex = format!("2026-11-25 11:36:21,000 - SET {V2_OID} \x01 hexstr: 01_g0\r\n");
+        let earliest = "2026-11-25 11:36:19,000 - other record\n";
+        let mismatch = format!("2026-11-25 11:36:23,025 - SET {V2_OID} \x01 hexstr: 03\n");
+        let invalid_scn =
+            format!("2026-11-25 11:36:22,000 - SET {}.bad \x01\n", UTC_CONTROL_FN_METADATA.oid);
+        let invalid_mask = format!("2026-11-25 11:36:22,000 - SET {V1_OID} \x03");
+        let annotated = [
+            annotated.as_bytes(),
+            b"\x80 | hexstr: 80 stage: 8 scn: \"CO0054\"\n",
+        ]
+        .concat();
+        let input = [
+            &annotated,
+            invalid_hex.as_bytes(),
+            earliest.as_bytes(),
+            mismatch.as_bytes(),
+            invalid_scn.as_bytes(),
+            invalid_mask.as_bytes(),
+        ]
+        .concat();
+        let mut output = Vec::new();
+        let summary = process_snmp_agent_log(input.as_slice(), &mut output).unwrap();
+        assert_eq!(summary.lines, 6);
+        assert_eq!(summary.stage_records, 5);
+        assert_eq!(summary.period.unwrap().duration().num_milliseconds(), 4025);
+        assert_eq!(summary.scn_counts[&Scn::from_str("CO0054").unwrap()], 2);
+        assert_eq!(summary.scn_counts[&Scn::from_str("CO2330").unwrap()], 2);
+        assert_eq!(
+            summary
+                .issues
+                .iter()
+                .map(|issue| (issue.line, issue.kind))
+                .collect::<Vec<_>>(),
+            [
+                (2, SnmpAgentLogIssueKind::InvalidHex),
+                (4, SnmpAgentLogIssueKind::HexMismatch),
+                (5, SnmpAgentLogIssueKind::InvalidScn),
+                (6, SnmpAgentLogIssueKind::InvalidMask),
+            ]
+        );
+        assert!(output.starts_with(&[annotated.as_slice(), invalid_hex.as_bytes()].concat()));
+        assert!(output.ends_with(&[invalid_scn.as_bytes(), invalid_mask.as_bytes()].concat()));
+        assert!(
+            memmem::find(&output, b" | stage: 1 scn: \"CO2330\" error: hexstr mismatch").is_some()
+        );
+
+        let mut rerun = Vec::new();
+        let rerun_summary = process_snmp_agent_log(output.as_slice(), &mut rerun).unwrap();
+        assert_eq!(rerun, output);
+        assert_eq!(rerun_summary, summary);
     }
 }
