@@ -1,8 +1,31 @@
-pub mod application;
-//pub mod snapshot;
-pub mod task;
-//pub mod taskgroup;
-//pub use snapshot::{SnapShotId, Snapshot};
-mod task_repository;
+mod channel;
+mod coordination;
+mod event;
+mod operation;
+mod runtime;
+mod scenario;
+mod snapshot;
+mod task;
 
-pub use task_repository::TaskRepository;
+pub use crate::snmp::{RawSnmpOidItem, RawSnmpSetItem, SnmpGetSpec, SnmpQueryError, SnmpSetSpec};
+pub use coordination::{CoordinationError, Cycle, Epoch, Phase, PhaseState};
+pub use event::{EventData, EventMeta, MonitorEvent, OperationFinished, OperationStarted};
+pub use operation::{
+    InterruptedAttempt, InterruptedOperationReport, OperationCancellationReason,
+    OperationCompletion, OperationContext, OperationId, OperationReport, OperationStatus,
+};
+pub use runtime::{
+    Monitor, MonitorCommandError, MonitorConfigError, MonitorError, MonitorHandle, MonitorId,
+    MonitorSubscription, RestartPolicy, RunningMonitor,
+};
+pub use scenario::{
+    Generation, OutcomeStatus, PanicStage, PollSchedule, ScenarioBuildError, ScenarioDescription,
+    ScenarioExecution, ScenarioExecutionError, ScenarioOutcome, ScenarioSpec, ScenarioSpecError,
+    SnmpGetItemDescription, SnmpGetScenarioSpec, SnmpSetItemDescription, SnmpSetScenarioSpec,
+};
+pub use snapshot::MonitorSnapshot;
+pub use task::{
+    ExecutionMetrics, RestartPlan, RunLimit, ScenarioFailure, SpecRevision, TaskCommandKind,
+    TaskConfig, TaskConfigurationSnapshot, TaskDescription, TaskError, TaskId, TaskProgress,
+    TaskSnapshot, TaskStatus, TaskTransition, TaskTransitionCause,
+};

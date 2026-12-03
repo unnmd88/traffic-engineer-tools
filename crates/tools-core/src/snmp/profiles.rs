@@ -1,25 +1,25 @@
 use std::{io::Seek, str::FromStr};
 
 use itertools::Itertools;
+use serde::{Deserialize, Serialize};
 use strum::{Display, EnumIter, IntoEnumIterator};
 
-use crate::{
-    AsciiError, Error, SnmpError,
-    domain::ascii::Ascii,
-    snmp::{
-        SnmpReadClient,
-        oid::SnmpOid,
-        oid_metadata::{OidMetadata, Requirenment},
-        parsers::{OidValueParserFn, parse_ug405_stage, site_id_ug405_potok},
-        registry::oids::{
-            SWARCO_UTC_TRAFFTECH_PHASE_STATUS_METADATA, UTC_REPLY_GN_UG405_METADATA,
-            UTC_REPLY_SITE_ID_POTOK_METADATA,
-        },
-        site_id::fetch_site_id_potok_ug405,
+use crate::snmp::{
+    ParseError,
+    oid::SnmpOid,
+    oid_metadata::{OidKind, OidMetadata},
+    registry::oids::{
+        POTOK_UG405_FIRMWARE_VERSION, POTOK_UG405_GROUPS_STATE_FROM1_TO66,
+        POTOKS_UTC_TRAFFTECH_PHASE_STATUS_METADATA, SWARCO_UTC_SIGNAL_GROUP_STATE_METADATA,
+        SWARCO_UTC_TRAFFTECH_PHASE_COMMAND_METADATA, SWARCO_UTC_TRAFFTECH_PHASE_STATUS_METADATA,
+        UTC_CONTROL_FN_METADATA, UTC_CONTROL_TO_METADATA, UTC_REPLY_GN_UG405_METADATA,
+        UTC_REPLY_SITE_ID_POTOK_METADATA, UTC_TYPE2_OPERATION_MODE_METADATA,
     },
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Display)]
+pub const POTOK_UG405_PROFILE: SnmpProfile = SnmpProfile::PotokUg405;
+
+#[derive(Debug, Clone, Copy, PartialEq, Display, Serialize, Deserialize)]
 pub enum SnmpProfile {
     Swarco,
     PotokS,
@@ -30,79 +30,22 @@ pub enum SnmpProfile {
 }
 
 impl SnmpProfile {
-    pub async fn get_scn(&self, client: &SnmpReadClient) -> Result<Option<Ascii>, SnmpError> {
+    pub(crate) fn registry(&self) -> &'static [OidMetadata] {
         match self {
-            Self::PotokUg405 => {
-                let bytes = fetch_site_id_potok_ug405(client).await?;
-                let ascii =
-                    Ascii::from_bytes(&bytes).map_err(|e| SnmpError::ConvertScn(e.to_string()))?;
-                Ok(Some(ascii))
-            }
-            _ => Ok(None),
-        }
-    }
-
-    pub async fn resolve_oids(
-        &self,
-        client: &SnmpReadClient,
-        to_resolve: &[SnmpOid],
-    ) -> Result<Vec<SnmpOid>, SnmpError> {
-        let needs_scn = self
-            .registry()
-            .iter()
-            .any(|m| m.requires.is_some_and(|r| r.contains(&Requirenment::Scn)));
-
-        if !needs_scn {
-            return Ok(to_resolve.to_vec());
-        }
-
-        let scn = match self.get_scn(client).await? {
-            Some(ascii) => ascii.to_scn(),
-            None => {
-                tracing::error!(target: "resolve_oids", profile=?self.to_string(), "Bug: snmp profile must have scn.");
-                return Err(SnmpError::ScnError {
-                    profile: self.to_string(),
-                    message: "Scn not found".to_string(),
-                });
-            }
-        };
-
-        // 4. Приклеиваем SCN к нужным OID
-        let mut result = Vec::with_capacity(to_resolve.len());
-        for oid in to_resolve {
-            let oid_str = oid.to_string();
-            let metadata = self.registry().iter().find(|m| m.oid == oid_str);
-
-            match metadata {
-                Some(meta) => {
-                    if meta
-                        .requires
-                        .is_some_and(|r| r.contains(&Requirenment::Scn))
-                    {
-                        let new_oid_str = format!("{}{}", oid_str, scn);
-                        let resolved = SnmpOid::parse(&new_oid_str)
-                            .map_err(|e| SnmpError::ResolveOid(e.to_string()))?;
-                        result.push(resolved);
-                    } else {
-                        result.push(oid.clone());
-                    }
-                }
-                None => {
-                    result.push(oid.clone());
-                }
-            }
-        }
-
-        Ok(result)
-    }
-
-    pub fn registry(&self) -> &'static [OidMetadata] {
-        match self {
-            Self::Swarco => &[SWARCO_UTC_TRAFFTECH_PHASE_STATUS_METADATA],
-            Self::PotokS => &[SWARCO_UTC_TRAFFTECH_PHASE_STATUS_METADATA],
+            Self::Swarco => &[
+                SWARCO_UTC_TRAFFTECH_PHASE_STATUS_METADATA,
+                SWARCO_UTC_TRAFFTECH_PHASE_COMMAND_METADATA,
+                SWARCO_UTC_SIGNAL_GROUP_STATE_METADATA,
+            ],
+            Self::PotokS => &[POTOKS_UTC_TRAFFTECH_PHASE_STATUS_METADATA],
             Self::PotokUg405 => &[
                 UTC_REPLY_SITE_ID_POTOK_METADATA,
                 UTC_REPLY_GN_UG405_METADATA,
+                UTC_TYPE2_OPERATION_MODE_METADATA,
+                UTC_CONTROL_TO_METADATA,
+                UTC_CONTROL_FN_METADATA,
+                POTOK_UG405_FIRMWARE_VERSION,
+                POTOK_UG405_GROUPS_STATE_FROM1_TO66,
             ],
             Self::PotokUtmc => &[],
             Self::SignalSxtp => &[],
@@ -110,19 +53,25 @@ impl SnmpProfile {
         }
     }
 
-    /// Получить OidMetadata по алиасу для этого профиля
-    pub fn get_metadata_by_name_or_alias(&self, alias: &str) -> Option<&'static OidMetadata> {
-        let alias_lower = alias.to_lowercase();
+    pub(crate) fn get_metadata_by_name_or_alias(
+        &self,
+        name_or_alias: &str,
+    ) -> Option<&'static OidMetadata> {
+        let name_or_alias = name_or_alias.trim();
 
         for m in self.registry().iter() {
-            if m.name.eq_ignore_ascii_case(&alias_lower) {
+            if m.name.eq_ignore_ascii_case(&name_or_alias) {
                 return Some(m);
             }
 
-            if m.aliases
-                .iter()
-                .any(|a| a.eq_ignore_ascii_case(&alias_lower))
-            {
+            if m.aliases.iter().any(|a| {
+                a.eq_ignore_ascii_case(
+                    &name_or_alias
+                        .to_lowercase()
+                        .replace(" ", "_")
+                        .replace("-", "_"),
+                )
+            }) {
                 return Some(m);
             }
         }
@@ -130,12 +79,36 @@ impl SnmpProfile {
         None
     }
 
-    /// Получить OidMetadata по SnmpOid для этого профиля
-    pub fn get_metadata_by_oid(&self, oid: &SnmpOid) -> Option<&'static OidMetadata> {
+    pub(crate) fn get_metadata_by_oid(&self, oid: &SnmpOid) -> Option<&'static OidMetadata> {
         let binding = oid.to_string();
         let oid_as_str = binding.as_str();
 
-        self.registry().iter().find(|m| m.oid == oid_as_str)
+        let registry = self.registry();
+        registry.iter().find(|m| m.oid == oid_as_str).or_else(|| {
+            let definition = oid_as_str.strip_suffix(".0")?;
+            registry
+                .iter()
+                .find(|m| m.kind == OidKind::Scalar && m.oid == definition)
+        })
+    }
+
+    /// Разрешает сырую строку (числовой OID или алиас) в OID этого профиля.
+    pub fn resolve_oid(&self, raw: &str) -> Result<SnmpOid, ParseError> {
+        let raw = raw.trim();
+
+        if let Ok(oid) = SnmpOid::parse(&raw) {
+            return Ok(oid);
+        }
+
+        let meta = self
+            .get_metadata_by_name_or_alias(&raw)
+            .ok_or(ParseError::UnknownAlias {
+                alias: raw.to_string(),
+            })?;
+
+        SnmpOid::parse(meta.oid).map_err(|_| ParseError::Common {
+            message: format!("invalid OID in profile registry: {}", meta.oid),
+        })
     }
 }
 
@@ -155,6 +128,62 @@ impl FromStr for SnmpProfile {
             _ => Err(format!(
                 "Unknown profile: '{s}'. Available: 'swarco', 'potok_s', 'potok_ug405', 'potok_utmc', 'peek', 'signal_sxtp'",
             )),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SnmpProfile;
+    use crate::snmp::{business_value::BusinessValue, oid::SnmpOid, value::SnmpValue};
+    use std::collections::HashSet;
+
+    #[test]
+    fn site_id_parser_is_available_for_definition_and_scalar_instance() {
+        for oid in [
+            "1.3.6.1.4.1.13267.3.2.5.1.1.2",
+            "1.3.6.1.4.1.13267.3.2.5.1.1.2.0",
+            ".1.3.6.1.4.1.13267.3.2.5.1.1.2.0",
+        ] {
+            let oid = SnmpOid::parse(oid).unwrap();
+            let metadata = SnmpProfile::PotokUg405.get_metadata_by_oid(&oid).unwrap();
+            let parser = metadata.display.unwrap();
+            let value = parser(&SnmpValue::OctetString(b"CO101".to_vec())).unwrap();
+            assert!(matches!(value, BusinessValue::SiteId { bytes } if bytes == b"CO101"));
+        }
+    }
+
+    #[test]
+    fn scalar_metadata_does_not_match_other_instances_or_indexed_oids() {
+        for oid in [
+            "1.3.6.1.4.1.13267.3.2.5.1.1.2.1",
+            "1.3.6.1.4.1.13267.3.2.5.1.1.2.0.0",
+            "1.3.6.1.4.1.13267.3.2.5.1.1.3.0",
+        ] {
+            let oid = SnmpOid::parse(oid).unwrap();
+            assert!(SnmpProfile::PotokUg405.get_metadata_by_oid(&oid).is_none());
+        }
+    }
+
+    #[test]
+    fn aliases_are_unique_within_profile() {
+        let profiles = [
+            SnmpProfile::Swarco,
+            SnmpProfile::PotokS,
+            SnmpProfile::PotokUg405,
+            SnmpProfile::PotokUtmc,
+            SnmpProfile::PeekUg405,
+            SnmpProfile::SignalSxtp,
+        ];
+
+        for profile in profiles {
+            let mut seen: HashSet<String> = HashSet::new();
+            for meta in profile.registry() {
+                for alias in meta.aliases {
+                    let key = alias.trim().to_lowercase();
+                    assert!(seen.insert(key), "duplicate alias '{alias}' in profile {profile:?}");
+                }
+            }
         }
     }
 }

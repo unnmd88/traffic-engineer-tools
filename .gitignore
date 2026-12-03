@@ -3,18 +3,17 @@
 **/*.rs.bk
 *.wasm
 
-# Cargo
-.cargo/
-**/.cargo/
+# Cargo (personal credentials only; never commit)
+.cargo/credentials
 
 # Build
 target/
 **/target/
 
-# Директории с документацией
+# Documentation directories
 /doc/
 
-# Файлы редакторов и IDE
+# Editors and IDEs
 /.idea/
 /.vscode/
 /*.iml
@@ -31,10 +30,6 @@ target/
 *.log
 /logs/
 
-# Локальные конфиги Cargo
-.cargo/config.toml
-.cargo/credentials
-
 # OS generated files
 .DS_Store
 .DS_Store?
@@ -43,3 +38,12 @@ target/
 .Trashes
 ehthumbs.db
 Thumbs.db
+
+# Agent/workspace instructions (local only)
+AGENTS.md
+
+# Compiled binaries
+/tctl
+
+# Local notes and reference material (not committed)
+/notes/

@@ -1,0 +1,50 @@
+# Запуск из каталога crates/tools-cli
+# tctl poll --config examples/poll.yaml
+
+# Необязательно. Путь к журналу JSONL. Относительный путь считается от каталога YAML.
+# history_sink: history.jsonl
+
+# Каждая запись в tasks запускается как отдельная задача.
+tasks:
+  - name: Поток — чтение фазы и групп   # Имя задачи в консоли
+    interval: 1s                        # Интервал сценария (например, 200ms или 5s)
+    # fixed_delay — пауза после завершения запроса, fixed_rate — фиксированный период.
+    schedule: fixed_delay
+    limit: 0                           # Число запусков задачи. 0 — без ограничения.
+    # deep_history: 10                 # Сколько результатов хранить в памяти для отображения в последних результатов. По умолчанию 0.
+    attempt_config:
+      timeout: 1s                       # Тайм-аут одной попытки
+      retries: 1                       # Максимум дополнительных попыток. 0 — без повторов.
+      retry_delay: 200ms                # Пауза перед повторной попыткой
+    query:
+      query_type: snmpget               # Чтение по SNMP
+      profile: potok_ug405              # Профиль определяет OID для алиасов stage и group_state.
+      host: 127.0.0.1                   # Замените на IP-адрес контроллера.
+      port: 1162                        # Порт симулятора UG405. Если убрать поле, используется 161.
+      community: public                # SNMP community для чтения
+      oids:
+        - oid: stage                    # Текущая фаза
+          name: Фаза                    # Необязательная подпись в консоли
+        - oid: group_state              # Состояния сигнальных групп
+      # Для чтения без профиля уберите profile и укажите полный числовой OID.
+      # Например, 1.3.6.1.2.1.1.1.0 для sysDescr.
+
+  # Пример разовой записи фазы. Раскомментируйте задачу целиком, чтобы её запустить.
+  # - name: Поток — установить фазу 2
+  #   interval: 1s
+  #   limit: 1                         # Один запуск
+  #   attempt_config:
+  #     timeout: 1s
+  #     retries: 0                      # Одна попытка отправить SET
+  #     retry_delay: 0s
+  #   query:
+  #     query_type: snmpset             # Запись по SNMP
+  #     profile: potok_ug405
+  #     host: 127.0.0.1
+  #     port: 1162
+  #     community: WRITE_COMMUNITY      # Подставьте SNMP community для записи.
+  #     community_r: READ_COMMUNITY     # Для чтения SCN. Если убрать, используется community.
+  #     oids:
+  #       - oid: set_stage
+  #         value: "2"                  # Номер фазы как строка. Профиль закодирует значение.
+  #         # value_type: octet_string # Тип для SET по числовому OID без правила кодирования.

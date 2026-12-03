@@ -1,18 +1,15 @@
 mod config;
+mod error;
 mod metrics;
 mod poll;
-mod poll_result;
 mod pollable;
-mod poller;
-mod response;
-mod updateble;
-pub mod worker;
+mod report;
 
-pub use config::{AttemptConfig, PollConfig};
+pub use config::AttemptConfig;
+pub use error::{AttemptError, ConfigError};
 pub use metrics::Metrics;
 pub use poll::poll;
-pub use poll_result::PollResult;
 pub use pollable::Pollable;
-pub use poller::Poller;
-pub use response::Response;
-pub use updateble::Updateble;
+pub use report::{AttemptOutcome, AttemptReport, PollDetails, PollOutcome, PollReport};
+
+pub(crate) use poll::{PollProgress, poll_observed};
