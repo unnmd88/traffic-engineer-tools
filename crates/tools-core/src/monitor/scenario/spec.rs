@@ -22,9 +22,7 @@ impl ScenarioSpec {
         schedule: PollSchedule,
         attempt: AttemptConfig,
     ) -> Result<Self, ScenarioSpecError> {
-        Ok(Self::SnmpGet(SnmpGetScenarioSpec::try_new(
-            request, schedule, attempt,
-        )?))
+        Ok(Self::SnmpGet(SnmpGetScenarioSpec::try_new(request, schedule, attempt)?))
     }
 
     /// Builds a repeating SNMP SET scenario from its request, schedule, and attempts.
@@ -33,9 +31,7 @@ impl ScenarioSpec {
         schedule: PollSchedule,
         attempt: AttemptConfig,
     ) -> Result<Self, ScenarioSpecError> {
-        Ok(Self::SnmpSet(SnmpSetScenarioSpec::try_new(
-            request, schedule, attempt,
-        )?))
+        Ok(Self::SnmpSet(SnmpSetScenarioSpec::try_new(request, schedule, attempt)?))
     }
 
     pub fn target(&self) -> String {
