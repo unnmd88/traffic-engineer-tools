@@ -50,6 +50,9 @@ pub enum Commands {
         #[arg(short, long, value_enum, default_value_t = OutputFormat::Human)]
         output: OutputFormat,
     },
+
+    /// Add stage, SCN and hex values to a Potok SNMP agent log on stdout.
+    AnnotatePotokLog { input: PathBuf },
 }
 
 /// Универсальная функция для вывода результата в нужном формате

@@ -379,7 +379,7 @@ impl Scn {
             .parse()
             .map_err(|_| ScnError::InvalidLength(parts[0].to_string()))?;
 
-        let mut bytes = Vec::with_capacity(expected_len);
+        let mut bytes = Vec::with_capacity(parts.len() - 1);
         for part in &parts[1..] {
             if part.is_empty() {
                 return Err(ScnError::InvalidFormat);

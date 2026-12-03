@@ -9,6 +9,9 @@ pub enum Error {
     Parse(#[from] crate::snmp::ParseError),
     #[error(transparent)]
     Scn(#[from] crate::scn::ScnError),
+    /// A Potok SNMP agent log could not be annotated.
+    #[error(transparent)]
+    PotokLog(#[from] crate::potok_log::SnmpAgentLogError),
     #[error(transparent)]
     SnmpQuery(#[from] crate::snmp::SnmpQueryError),
     #[error(transparent)]

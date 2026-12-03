@@ -27,6 +27,7 @@ async fn main() -> anyhow::Result<()> {
             let res = commands::scn::run_from_scn(input)?;
             print_output(output, &res)?;
         }
+        cli::Commands::AnnotatePotokLog { input } => commands::potok_log::run(&input)?,
     }
 
     Ok(())
