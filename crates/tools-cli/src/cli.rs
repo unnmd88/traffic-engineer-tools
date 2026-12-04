@@ -51,6 +51,9 @@ pub enum Commands {
         output: OutputFormat,
     },
 
+    /// Probe how a controller exposes its SCN over SNMP.
+    ScanScn(Box<crate::commands::scan_scn::ScanScnArgs>),
+
     /// Annotate a Potok SNMP agent log and summarize its records.
     #[command(after_help = "Examples
   tctl snmp-agent-log

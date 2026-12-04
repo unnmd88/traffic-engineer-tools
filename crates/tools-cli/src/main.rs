@@ -11,7 +11,10 @@ use crate::{cli::print_output, logging::init_file_logging};
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    let _guard = if matches!(cli.command, cli::Commands::SnmpAgentLog(_)) {
+    let _guard = if matches!(
+        cli.command,
+        cli::Commands::SnmpAgentLog(_) | cli::Commands::ScanScn(_)
+    ) {
         None
     } else {
         let log_dir = std::env::current_dir()
@@ -31,6 +34,7 @@ async fn main() -> anyhow::Result<()> {
             let res = commands::scn::run_from_scn(input)?;
             print_output(output, &res)?;
         }
+        cli::Commands::ScanScn(args) => commands::scan_scn::run(*args).await?,
         cli::Commands::SnmpAgentLog(args) => {
             commands::potok_log::run(&args.input, args.output.as_deref())?;
         }
