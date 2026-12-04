@@ -10,7 +10,7 @@ use tokio::{
 
 use super::*;
 use crate::{
-    monitor::{TaskProgress, channel::ChannelSender, task::TaskId},
+    monitor::{channel::ChannelSender, task::TaskId},
     polling::{AttemptConfig, AttemptOutcome, PollDetails, PollOutcome},
     snmp::{
         RawSnmpOidItem, RawSnmpSetItem, SnmpGetSpec, SnmpSetSpec, SwarcoSignalState,
@@ -22,7 +22,6 @@ struct Session {
     join: JoinHandle<ScenarioExit>,
     mode_tx: watch::Sender<RunMode>,
     reports: mpsc::UnboundedReceiver<ScenarioUpdate>,
-    progress: Vec<TaskProgress>,
     operations: Vec<(crate::monitor::OperationContext, chrono::DateTime<chrono::Utc>)>,
 }
 
@@ -33,7 +32,6 @@ impl Session {
             assert_eq!(update.task_id, TaskId(7));
             assert_eq!(update.generation, Generation::first().next());
             match update.data {
-                UpdateData::Progress(progress) => self.progress.push(progress),
                 UpdateData::OperationStarted(operation) => {
                     let context = operation.context;
                     assert_eq!(context.generation, update.generation);
@@ -66,15 +64,6 @@ impl Session {
             self.check_execution(execution);
         }
         exit
-    }
-
-    fn drain_preparation(&mut self) {
-        while let Ok(update) = self.reports.try_recv() {
-            match update.data {
-                UpdateData::Progress(progress) => self.progress.push(progress),
-                _ => panic!("scenario became ready before SCN was provided"),
-            }
-        }
     }
 }
 
@@ -183,7 +172,6 @@ fn spawn_with_budget(scenario: ScenarioSpec, budget: RunBudget) -> Session {
         join,
         mode_tx,
         reports,
-        progress: Vec::new(),
         operations: Vec::new(),
     }
 }
@@ -407,28 +395,12 @@ async fn resolves_scn_before_reporting_built() {
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let mut session = spawn(get_scenario(request(&peer, Some("potok_ug405"), "stage"), 0));
     let (message, source) = receive(&peer).await;
-    session.drain_preparation();
-    assert_eq!(
-        session.progress.last().unwrap().message,
-        "Reading SCN: selected OIDs require a site identifier"
-    );
+    assert!(matches!(session.reports.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
     let mut response = message.pdu.standard().unwrap().to_response();
     assert_eq!(response.varbinds[0].oid.to_string(), "1.3.6.1.4.1.13267.3.2.5.1.1.2.0");
     response.varbinds[0].value = Value::OctetString(b"CO1".as_slice().into());
     reply(&peer, message, source, response).await;
     assert!(matches!(session.next_update().await, Some(UpdateData::Built)));
-    assert_eq!(
-        session
-            .progress
-            .iter()
-            .map(|progress| progress.message.as_str())
-            .collect::<Vec<_>>(),
-        [
-            "Creating SNMP read client",
-            "Reading SCN: selected OIDs require a site identifier",
-            "Resolving OIDs"
-        ]
-    );
     let (message, source) = receive(&peer).await;
     let mut response = message.pdu.standard().unwrap().to_response();
     assert_eq!(
@@ -460,7 +432,7 @@ async fn peek_discovers_scn_from_getnext_oid_before_polling_stage() {
         RunBudget::Remaining(1),
     );
     let (message, source) = receive(&peer).await;
-    session.drain_preparation();
+    assert!(matches!(session.reports.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
     let pdu = message.pdu.standard().unwrap();
     assert_eq!(pdu.pdu_type, PduType::GetNextRequest);
     assert_eq!(pdu.varbinds[0].oid.to_string(), "1.3.6.1.4.1.13267.3.2.5.1.1.3");
@@ -602,10 +574,6 @@ async fn failed_scn_resolution_ends_scenario_without_built() {
                     crate::snmp::SnmpError::UnexpectedValueType { .. }
                 ))
         ));
-        assert_eq!(
-            session.progress.last().unwrap().message,
-            "Reading SCN: selected OIDs require a site identifier"
-        );
     }
 }
 
@@ -691,36 +659,24 @@ async fn parser_panic_is_reported_as_execution_panic() {
 
 #[tokio::test(start_paused = true)]
 async fn set_resolves_scn_with_read_community_and_sends_with_write_community() {
-    for community_r in [Some("public"), None] {
+    for community_r in [Some("public"), Some("private"), None] {
         let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let scenario = set_scenario(set_request(&peer, Some("potok_ug405"), community_r), 0);
         let mut session = spawn(scenario);
-        let (message, source) = receive(&peer).await;
-        session.drain_preparation();
-        assert_eq!(
-            session.progress.last().unwrap().message,
-            "Reading SCN: selected OIDs require a site identifier"
-        );
-        let read_transports = session
-            .progress
-            .iter()
-            .filter(|progress| progress.message == "Creating SNMP read client")
-            .count();
-        assert_eq!(read_transports, usize::from(community_r.is_some()));
+        let (message, read_source) = receive(&peer).await;
+        assert!(matches!(session.reports.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
         assert_eq!(message.community.as_ref(), community_r.unwrap_or("private").as_bytes());
         let mut response = message.pdu.standard().unwrap().to_response();
         assert_eq!(response.pdu_type, PduType::Response);
         assert_eq!(message.pdu.standard().unwrap().pdu_type, PduType::GetRequest);
         assert_eq!(response.varbinds[0].oid.to_string(), "1.3.6.1.4.1.13267.3.2.5.1.1.2.0");
         response.varbinds[0].value = Value::OctetString(b"CO1".as_slice().into());
-        reply(&peer, message, source, response).await;
+        reply(&peer, message, read_source, response).await;
         assert!(matches!(session.next_update().await, Some(UpdateData::Built)));
 
         let built_at = Instant::now();
-        assert_eq!(session.progress.first().unwrap().message, "Creating SNMP write client");
-        assert_eq!(session.progress.last().unwrap().message, "Resolving OIDs");
-        assert_eq!(session.progress.len(), 3 + usize::from(community_r.is_some()));
         let (message, source) = receive(&peer).await;
+        assert_eq!(source != read_source, community_r == Some("public"));
         assert_eq!(built_at.elapsed(), Duration::from_secs(10));
         assert_eq!(message.community.as_ref(), b"private");
         let pdu = message.pdu.standard().unwrap();
@@ -741,6 +697,35 @@ async fn set_resolves_scn_with_read_community_and_sends_with_write_community() {
         ));
         stop(session).await;
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn set_preparation_with_scalar_oid_skips_scn_discovery() {
+    let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let request = SnmpSetSpec::from_raw(
+        "127.0.0.1".into(),
+        peer.local_addr().unwrap().port(),
+        Some("public".into()),
+        "private".into(),
+        Some("swarco".into()),
+        vec![RawSnmpSetItem {
+            name: None,
+            oid: "set_stage".into(),
+            value: "3".into(),
+            value_type: None,
+        }],
+    )
+    .unwrap();
+    let mut session = spawn_with_budget(set_scenario(request, 0), RunBudget::Remaining(1));
+    assert!(matches!(session.next_update().await, Some(UpdateData::Built)));
+    let (message, source) = receive(&peer).await;
+    let pdu = message.pdu.standard().unwrap();
+    assert_eq!(message.community.as_ref(), b"private");
+    assert_eq!(pdu.pdu_type, PduType::SetRequest);
+    assert_eq!(pdu.varbinds[0].oid.to_string(), "1.3.6.1.4.1.1618.3.7.2.11.1.0");
+    let response = pdu.to_response();
+    reply(&peer, message, source, response).await;
+    assert!(matches!(session.exit().await, ScenarioExit::Completed(Some(_))));
 }
 
 #[tokio::test(start_paused = true)]

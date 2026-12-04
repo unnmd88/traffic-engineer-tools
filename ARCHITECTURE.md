@@ -30,11 +30,30 @@ color, for example `GREEN restGreen`.
 [OID definitions](crates/tools-core/src/snmp/registry/oids/metadata.rs) ·
 [Swarco group states](crates/tools-core/src/snmp/group_state_swarco.rs)
 
-`SnmpProfile::discover_scn` reads the site identifier for SCN-indexed OIDs.
-Potok UG405 reads the value of `utcReplySiteID.0`. Peek UG405 sends `GETNEXT`
-for the base `utcReplyGn` OID and decodes the index of the returned instance.
-The Monitor discovers the SCN during preparation when a selected OID needs
-it. [SCN discovery](crates/tools-core/src/snmp/site_id.rs)
+SNMP GET and SET preparation builds an OID resolution plan before reading the
+site identifier. Each item in the plan carries either a complete instance OID
+or a base OID that needs an SCN, alongside its GET parser or SET value.
+Scalar definitions receive their index during planning. An explicit scalar or
+UTC instance keeps its index and can use the profile's metadata.
+[OID resolution](crates/tools-core/src/snmp/resolve.rs)
+
+Applications can call `snmp::prepare_get` or `snmp::prepare_set` with a
+typed request spec. The returned `PreparedGet` or `PreparedSet` owns the
+client and instance OIDs. Each call to `execute()` performs an operation
+using those OIDs. The Monitor uses the same preparation and execution.
+SNMP preparation logs its internal steps at info level. The Monitor applies
+one scenario deadline to the entire preparation and reports its lifecycle
+through task state changes.
+A separate read client is opened for SET when SCN discovery requires a
+different community.
+[Preparation](crates/tools-core/src/snmp/prepare.rs) ·
+[Execution](crates/tools-core/src/snmp/prepared.rs)
+
+When the plan needs an SCN, preparation calls `SnmpProfile::discover_scn`
+once and applies the result to all OIDs that need it. Potok UG405 reads
+`utcReplySiteID.0`. Peek UG405 sends `GETNEXT` for the base `utcReplyGn` OID and
+decodes the index of the returned instance.
+[SCN discovery](crates/tools-core/src/snmp/site_id.rs)
 
 `tctl scan-scn` compares the SCN in `GET utcReplySiteID.0` with the SCN in OIDs
 returned by `GETNEXT` from `utcReplySiteID.0` and `utcReplyGn`. It then reads

@@ -1,4 +1,4 @@
-use std::{net::IpAddr, panic::AssertUnwindSafe};
+use std::panic::AssertUnwindSafe;
 
 use futures_util::FutureExt;
 use tokio::{
@@ -8,11 +8,10 @@ use tokio::{
 
 use crate::{
     monitor::{
-        OperationContext, OperationId, RunLimit, SpecRevision, TaskProgress,
-        channel::ChannelSender, task::TaskId,
+        OperationContext, OperationId, RunLimit, SpecRevision, channel::ChannelSender, task::TaskId,
     },
     polling::{AttemptConfig, AttemptError, PollProgress, PollReport, Pollable, poll_observed},
-    snmp::{SnmpClient, SnmpClientConfig, SnmpError, community::Community},
+    snmp::SnmpError,
 };
 
 use super::{
@@ -95,7 +94,7 @@ pub(in crate::monitor) struct ScenarioChannels<M> {
     pub mode: watch::Receiver<RunMode>,
 }
 
-pub(in crate::monitor) async fn execute<M: From<ScenarioUpdate>>(
+pub(in crate::monitor) async fn execute<M: From<ScenarioUpdate> + Send>(
     spec: ScenarioSpec,
     context: ScenarioContext,
     budget: RunBudget,
@@ -172,7 +171,6 @@ pub(in crate::monitor) struct ScenarioUpdate {
 }
 
 pub(in crate::monitor) enum UpdateData {
-    Progress(TaskProgress),
     Built,
     OperationStarted(Box<crate::monitor::OperationStarted>),
     RunFinished(ScenarioExecution),
@@ -235,25 +233,6 @@ impl<M: From<ScenarioUpdate>> Operations<M> {
         .await;
         Some((context, report))
     }
-}
-
-pub(super) async fn connect(
-    host: IpAddr,
-    port: u16,
-    community: Community,
-    attempt: AttemptConfig,
-) -> Result<SnmpClient, ScenarioBuildError> {
-    let config = SnmpClientConfig {
-        target: host,
-        port,
-        community,
-        timeout: transport_timeout(&attempt),
-        retries: 0,
-        retry_delay: Duration::ZERO,
-    };
-    SnmpClient::new(config)
-        .await
-        .map_err(ScenarioBuildError::from)
 }
 
 pub(super) fn transport_timeout(attempt: &AttemptConfig) -> Duration {

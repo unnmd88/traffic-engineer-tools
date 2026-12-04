@@ -57,7 +57,6 @@ fn prepared_monitor_exposes_configuration_and_snapshot_types() {
         assert_eq!(view.status, TaskStatus::Idle);
         assert_eq!(view.run_limit, None);
         assert_eq!(view.completed_runs, 0);
-        assert!(view.progress.is_none());
         assert_eq!(view.created_at, configuration.accepted_at);
         assert_eq!(view.created_at, view.updated_at);
         assert_eq!(metrics.executions, 0);
@@ -322,7 +321,7 @@ async fn add_and_start_task_returns_the_id_and_publishes_startup_before_scn_retu
 }
 
 #[tokio::test]
-async fn preparation_is_observable_before_scn_returns_and_available_to_other_subscribers() {
+async fn preparation_publishes_task_states_while_scn_discovery_stays_private() {
     use async_snmp::{Value, message::CommunityMessage};
     use tools_core::{
         monitor::{ScenarioBuildError, ScenarioFailure, TaskTransitionCause},
@@ -346,39 +345,33 @@ async fn preparation_is_observable_before_scn_returns_and_available_to_other_sub
         .unwrap();
     assert_eq!(registered.metadata.task_id, id);
     assert!(matches!(registered.data, EventData::TaskRegistered(_)));
-    let mut observed = vec![serde_json::to_value(registered).unwrap()];
-    loop {
-        let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        let fetching = matches!(&event.data, EventData::Preparation(progress)
-            if progress.message == "Reading SCN: selected OIDs require a site identifier");
-        observed.push(serde_json::to_value(event).unwrap());
-        if fetching {
-            break;
-        }
-    }
-    let view = handle.get_snapshot().await.unwrap().tasks.remove(0);
-    assert_eq!(view.status, TaskStatus::Preparing);
-    assert_eq!(view.run_limit, Some(RunLimit::Runs(NonZeroU64::MIN)));
-    assert_eq!(view.completed_runs, 0);
-    let progress = view.progress.as_ref().unwrap();
-    assert_eq!(progress.message, "Reading SCN: selected OIDs require a site identifier");
-    assert_eq!(
-        serde_json::json!({
-            "at": observed.last().unwrap()["data"]["at"],
-            "message": observed.last().unwrap()["data"]["message"],
-        }),
-        serde_json::to_value(progress).unwrap()
-    );
-    assert_eq!(view.metrics.executions, 0);
+    let preparing = tokio::time::timeout(Duration::from_secs(5), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(preparing.metadata.task_id, id);
+    assert!(matches!(&preparing.data, EventData::TaskStateChanged(transition)
+        if transition.current == TaskStatus::Preparing));
+    let mut observed = vec![
+        serde_json::to_value(registered).unwrap(),
+        serde_json::to_value(preparing).unwrap(),
+    ];
 
     let mut packet = [0; 2048];
     let (size, source) = tokio::time::timeout(Duration::from_secs(5), peer.recv_from(&mut packet))
         .await
         .unwrap()
         .unwrap();
+    let view = handle.get_snapshot().await.unwrap().tasks.remove(0);
+    assert_eq!(view.status, TaskStatus::Preparing);
+    assert_eq!(view.run_limit, Some(RunLimit::Runs(NonZeroU64::MIN)));
+    assert_eq!(view.completed_runs, 0);
+    assert_eq!(view.metrics.executions, 0);
+    assert!(matches!(
+        events.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+
     let message = CommunityMessage::decode(packet[..size].to_vec().into()).unwrap();
     let mut response = message.pdu.standard().unwrap().to_response();
     response.varbinds[0].value = Value::Integer(42);
@@ -401,7 +394,6 @@ async fn preparation_is_observable_before_scn_returns_and_available_to_other_sub
     }
     let view = handle.get_snapshot().await.unwrap().tasks.remove(0);
     assert_eq!(view.status, TaskStatus::Restarting);
-    assert!(view.progress.is_none());
     assert_eq!(view.metrics.executions, 0);
     assert!(matches!(
         &view.last_transition.as_ref().unwrap().cause,

@@ -26,6 +26,6 @@ pub use scenario::{
 pub use snapshot::MonitorSnapshot;
 pub use task::{
     ExecutionMetrics, RestartPlan, RunLimit, ScenarioFailure, SpecRevision, TaskCommandKind,
-    TaskConfig, TaskConfigurationSnapshot, TaskDescription, TaskError, TaskId, TaskProgress,
-    TaskSnapshot, TaskStatus, TaskTransition, TaskTransitionCause,
+    TaskConfig, TaskConfigurationSnapshot, TaskDescription, TaskError, TaskId, TaskSnapshot,
+    TaskStatus, TaskTransition, TaskTransitionCause,
 };

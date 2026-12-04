@@ -13,7 +13,7 @@ use super::{
 };
 use crate::monitor::{
     EventData, Generation, RestartPlan, ScenarioFailure, TaskCommandKind, TaskConfig, TaskId,
-    TaskProgress, TaskSnapshot, TaskStatus, TaskTransition, TaskTransitionCause,
+    TaskSnapshot, TaskStatus, TaskTransition, TaskTransitionCause,
     channel::ChannelSender,
     scenario::{RunMode, ScenarioContext, ScenarioExit},
     task::Task,
@@ -27,7 +27,6 @@ pub(super) struct Entry {
     pub preparation_failures: u32,
     pub execution_failures: u32,
     pub completed_runs_at_launch: u64,
-    pub progress: Option<TaskProgress>,
     pub last_failure: Option<ScenarioFailure>,
     last_transition: Option<TaskTransition>,
 }
@@ -42,7 +41,6 @@ impl Entry {
             preparation_failures: 0,
             execution_failures: 0,
             completed_runs_at_launch: 0,
-            progress: None,
             last_failure: None,
             last_transition: None,
         }
@@ -73,12 +71,8 @@ impl Entry {
     }
 
     pub fn snapshot(&self) -> TaskSnapshot {
-        self.task.snapshot(
-            self.status(),
-            self.progress.as_ref(),
-            self.last_transition.as_ref(),
-            self.last_failure.as_ref(),
-        )
+        self.task
+            .snapshot(self.status(), self.last_transition.as_ref(), self.last_failure.as_ref())
     }
 
     pub fn transition(
@@ -104,7 +98,6 @@ impl Entry {
             run_limit,
             at: Utc::now(),
         };
-        self.progress = None;
         self.last_transition = Some(transition.clone());
         Some(EventData::TaskStateChanged(Box::new(transition)))
     }

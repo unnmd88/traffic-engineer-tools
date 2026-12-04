@@ -5,6 +5,7 @@ Library for road-traffic management (ОДД) tasks.
 ## Ready-made features
 
 - [`scn`] — SCN conversion (ASCII ↔ dotted ↔ scn-index ↔ utc-index);
+- [`snmp`] — direct SNMP GET and SET requests.
 - [`monitor`] — polling and controlling traffic controllers via scenarios.
 - [`potok_log`] — Potok SNMP agent log annotation and summaries.
 
@@ -22,6 +23,11 @@ assert_eq!(s.to_utc_index(), ".1.3.65.66.67");
 let parsed = Scn::from_utc_index(".1.3.65.66.67").unwrap();
 assert_eq!(parsed, s);
 ```
+
+### Direct SNMP requests
+
+The [SNMP module guide](mod@crate::snmp) shows how to describe, prepare, and execute a GET
+or SET. The same prepared request can be executed repeatedly.
 
 ### Potok SNMP agent logs
 

@@ -13,20 +13,21 @@ use tokio::{sync::watch, time::Instant};
 
 use crate::{
     polling::{AttemptError, Pollable},
-    snmp::{SnmpClient, SnmpGetItem, SnmpGetSample, business_value::BusinessValue, oid::SnmpOid},
+    snmp::{PreparedGet, SnmpError, SnmpGetSample, SnmpRequestOptions, prepare_get},
 };
 
 use crate::monitor::scenario::{
     PanicStage, ScenarioExecution, ScenarioExit, ScenarioOutcome, SnmpGetScenarioSpec, prepare,
     runtime::{
         Operations, RunBudget, RunMode, ScenarioContext, ScenarioUpdate, UpdateData,
-        classify_error, fatal_request_error, panic_message, wait_for_next_operation,
+        classify_error, fatal_request_error, panic_message, transport_timeout,
+        wait_for_next_operation,
     },
     schedule::PollTimer,
 };
 use crate::monitor::{OperationReport, channel::ChannelSender};
 
-pub(in crate::monitor::scenario) async fn run<M: From<ScenarioUpdate>>(
+pub(in crate::monitor::scenario) async fn run<M: From<ScenarioUpdate> + Send>(
     spec: SnmpGetScenarioSpec,
     context: ScenarioContext,
     mut budget: RunBudget,
@@ -43,8 +44,11 @@ pub(in crate::monitor::scenario) async fn run<M: From<ScenarioUpdate>>(
         schedule,
         attempt,
     } = spec;
-    let request = match prepare::get(request, attempt, task_id, generation, reports.clone()).await {
-        Ok((client, items)) => SnmpGetRequest { client, items },
+    let options = SnmpRequestOptions {
+        timeout: transport_timeout(&attempt),
+    };
+    let request = match prepare::run(context, &attempt, prepare_get(request, options)).await {
+        Ok(request) => SnmpGetRequest(request),
         Err(error) => return ScenarioExit::build_failed(error),
     };
 
@@ -90,37 +94,14 @@ pub(in crate::monitor::scenario) async fn run<M: From<ScenarioUpdate>>(
     ScenarioExit::Cancelled
 }
 
-struct SnmpGetRequest {
-    client: SnmpClient,
-    items: Vec<SnmpGetItem>,
-}
+struct SnmpGetRequest(PreparedGet);
 
 #[async_trait]
 impl Pollable for SnmpGetRequest {
-    type Error = crate::snmp::SnmpError;
+    type Error = SnmpError;
     type Output = Vec<SnmpGetSample>;
 
     async fn poll(&self) -> Result<Self::Output, AttemptError<Self::Error>> {
-        let oids: Vec<SnmpOid> = self.items.iter().map(|item| item.oid.clone()).collect();
-        let varbinds = self.client.get_many(&oids).await.map_err(classify_error)?;
-
-        Ok(varbinds
-            .into_iter()
-            .zip(&self.items)
-            .map(|(varbind, item)| {
-                let value = item.parser.map(|parser| {
-                    parser(&varbind.value).unwrap_or_else(|error| {
-                        tracing::error!(target: "snmp_reader", value = ?varbind.value, "{error}");
-                        BusinessValue::Text("parse error".to_string())
-                    })
-                });
-                SnmpGetSample {
-                    oid_name: item.name.clone(),
-                    oid: varbind.oid,
-                    raw_value: varbind.value,
-                    value,
-                }
-            })
-            .collect())
+        self.0.execute().await.map_err(classify_error)
     }
 }

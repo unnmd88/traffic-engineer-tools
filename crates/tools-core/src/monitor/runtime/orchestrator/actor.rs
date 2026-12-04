@@ -450,11 +450,6 @@ impl Orchestrator {
                 entry.last_failure = None;
                 self.transition(id, TaskStatus::Active, TaskTransitionCause::ScenarioReady, None);
             }
-            UpdateData::Progress(progress) if entry.status() == TaskStatus::Preparing => {
-                entry.progress = Some(progress.clone());
-                self.publish(id, EventData::Preparation(progress));
-            }
-            UpdateData::Progress(_) => {}
             UpdateData::OperationStarted(operation) => {
                 self.publish(id, EventData::OperationStarted(operation))
             }

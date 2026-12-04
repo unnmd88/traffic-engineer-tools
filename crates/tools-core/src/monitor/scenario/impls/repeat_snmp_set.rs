@@ -13,20 +13,21 @@ use tokio::{sync::watch, time::Instant};
 
 use crate::{
     polling::{AttemptError, Pollable},
-    snmp::{SnmpClient, SnmpSetItem, oid::SnmpOid, value::SnmpValue},
+    snmp::{PreparedSet, SnmpError, SnmpRequestOptions, prepare_set},
 };
 
 use crate::monitor::scenario::{
     PanicStage, ScenarioExecution, ScenarioExit, ScenarioOutcome, SnmpSetScenarioSpec, prepare,
     runtime::{
         Operations, RunBudget, RunMode, ScenarioContext, ScenarioUpdate, UpdateData,
-        classify_error, fatal_request_error, panic_message, wait_for_next_operation,
+        classify_error, fatal_request_error, panic_message, transport_timeout,
+        wait_for_next_operation,
     },
     schedule::PollTimer,
 };
 use crate::monitor::{OperationReport, channel::ChannelSender};
 
-pub(in crate::monitor::scenario) async fn run<M: From<ScenarioUpdate>>(
+pub(in crate::monitor::scenario) async fn run<M: From<ScenarioUpdate> + Send>(
     spec: SnmpSetScenarioSpec,
     context: ScenarioContext,
     mut budget: RunBudget,
@@ -43,8 +44,11 @@ pub(in crate::monitor::scenario) async fn run<M: From<ScenarioUpdate>>(
         schedule,
         attempt,
     } = spec;
-    let request = match prepare::set(request, attempt, task_id, generation, reports.clone()).await {
-        Ok((client, items)) => SnmpSetRequest { client, items },
+    let options = SnmpRequestOptions {
+        timeout: transport_timeout(&attempt),
+    };
+    let request = match prepare::run(context, &attempt, prepare_set(request, options)).await {
+        Ok(request) => SnmpSetRequest(request),
         Err(error) => return ScenarioExit::build_failed(error),
     };
 
@@ -90,23 +94,14 @@ pub(in crate::monitor::scenario) async fn run<M: From<ScenarioUpdate>>(
     ScenarioExit::Cancelled
 }
 
-struct SnmpSetRequest {
-    client: SnmpClient,
-    items: Vec<SnmpSetItem>,
-}
+struct SnmpSetRequest(PreparedSet);
 
 #[async_trait]
 impl Pollable for SnmpSetRequest {
-    type Error = crate::snmp::SnmpError;
+    type Error = SnmpError;
     type Output = ();
 
     async fn poll(&self) -> Result<Self::Output, AttemptError<Self::Error>> {
-        let sets: Vec<(SnmpOid, SnmpValue)> = self
-            .items
-            .iter()
-            .map(|item| (item.oid.clone(), item.value.clone()))
-            .collect();
-        self.client.set_many(&sets).await.map_err(classify_error)?;
-        Ok(())
+        self.0.execute().await.map_err(classify_error)
     }
 }

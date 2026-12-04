@@ -1,13 +1,4 @@
-//! Подготовка запроса и резолюция в финальный план опроса.
-//!
-//! [`Resolver`] applies profile metadata and constructs final OID instances.
-//! SCN discovery is performed separately so callers can observe and report it.
-//!
-//! Контракт:
-//! - без профиля — библиотека ничего не резолвит (raw-режим);
-//! - с профилем — библиотека отвечает за резолюцию: если OID требует SCN,
-//!   а получить его не удалось, резолюция завершается ошибкой (никогда не
-//!   опрашиваем «сырой» OID, когда нужен SCN).
+//! Plans OID resolution without I/O and binds the plan to a discovered SCN.
 
 use crate::{
     scn::Scn,
@@ -15,9 +6,9 @@ use crate::{
         ParseError, SnmpError,
         builders::encode_by_type,
         oid::SnmpOid,
-        oid_metadata::OidKind,
+        oid_metadata::{OidKind, OidMetadata},
         parsers::OidValueDisplayFn,
-        profiles::SnmpProfile,
+        profiles::{OidMatch, SnmpProfile},
         value::{SnmpValue, SnmpValueType},
     },
 };
@@ -50,8 +41,8 @@ pub fn encode_set_value(
     }
 
     if let Some(builder) = profile
-        .and_then(|p| p.get_metadata_by_oid(oid))
-        .and_then(|m| m.builder)
+        .and_then(|p| p.match_oid(oid))
+        .and_then(|matched| matched.metadata().builder)
     {
         return builder(value);
     }
@@ -61,129 +52,200 @@ pub fn encode_set_value(
     })
 }
 
-pub struct Resolver {
-    profile: Option<SnmpProfile>,
+enum OidBinding {
+    Instance(SnmpOid),
+    UtcScn { base: SnmpOid },
 }
 
-impl Resolver {
-    pub fn new(profile: Option<SnmpProfile>) -> Self {
-        Self { profile }
-    }
+struct PlannedItem<T> {
+    oid: OidBinding,
+    fields: T,
+}
 
-    /// Returns whether any selected OID requires a device-specific SCN index.
-    pub fn needs_scn(&self, oids: &[SnmpOid]) -> bool {
-        self.scn_profile(oids).is_some()
-    }
+pub(crate) struct GetFields {
+    name: Option<String>,
+    parser: Option<OidValueDisplayFn>,
+}
 
-    pub(crate) fn scn_profile(&self, oids: &[SnmpOid]) -> Option<SnmpProfile> {
-        self.profile.filter(|profile| {
-            oids.iter().any(|oid| {
-                profile.registry().iter().any(|metadata| {
-                    metadata.oid == oid.to_string() && metadata.kind == OidKind::ScnIndexed
-                })
-            })
+pub(crate) struct SetFields {
+    name: Option<String>,
+    value: SnmpValue,
+}
+
+pub(crate) struct ResolutionPlan<T> {
+    profile: Option<SnmpProfile>,
+    items: Vec<PlannedItem<T>>,
+}
+
+pub(crate) fn plan_get(
+    profile: Option<SnmpProfile>,
+    items: Vec<SnmpGetItem>,
+) -> ResolutionPlan<GetFields> {
+    let items = items
+        .into_iter()
+        .map(|SnmpGetItem { oid, name, parser }| {
+            let (oid, metadata) = plan_oid(profile, oid);
+            let name = name.or_else(|| metadata.map(|metadata| metadata.name.to_string()));
+            let parser = parser.or_else(|| metadata.and_then(|metadata| metadata.display));
+            PlannedItem {
+                oid,
+                fields: GetFields { name, parser },
+            }
+        })
+        .collect();
+    ResolutionPlan { profile, items }
+}
+
+pub(crate) fn plan_set(
+    profile: Option<SnmpProfile>,
+    items: Vec<SnmpSetItem>,
+) -> ResolutionPlan<SetFields> {
+    let items = items
+        .into_iter()
+        .map(|SnmpSetItem { name, oid, value }| {
+            let (oid, _) = plan_oid(profile, oid);
+            PlannedItem {
+                oid,
+                fields: SetFields { name, value },
+            }
+        })
+        .collect();
+    ResolutionPlan { profile, items }
+}
+
+fn plan_oid(
+    profile: Option<SnmpProfile>,
+    oid: SnmpOid,
+) -> (OidBinding, Option<&'static OidMetadata>) {
+    let matched = profile.and_then(|profile| profile.match_oid(&oid));
+    let kind = match &matched {
+        Some(OidMatch::Definition(metadata)) => metadata.kind,
+        _ => OidKind::Exact,
+    };
+    let binding = match kind {
+        OidKind::Exact => OidBinding::Instance(oid),
+        OidKind::Scalar => OidBinding::Instance(oid.child(0)),
+        OidKind::ScnIndexed => OidBinding::UtcScn { base: oid },
+    };
+    (binding, matched.as_ref().map(OidMatch::metadata))
+}
+
+impl<T> ResolutionPlan<T> {
+    pub(crate) fn scn_profile(&self) -> Option<SnmpProfile> {
+        self.profile.filter(|_| {
+            self.items
+                .iter()
+                .any(|item| matches!(item.oid, OidBinding::UtcScn { .. }))
         })
     }
 
-    /// Достраивает OID до полного инстанса по `OidKind` из реестра профиля:
-    /// скаляры получают ".0", SCN-колонки — индекс контроллера.
-    pub fn resolve_oids(
-        &self,
-        to_resolve: &[SnmpOid],
+    fn resolve_with<R>(
+        self,
         scn: Option<&Scn>,
-    ) -> Result<Vec<SnmpOid>, SnmpError> {
-        let Some(profile) = self.profile else {
-            return Ok(to_resolve.to_vec());
-        };
-
-        let mut needs_scn = false;
-        let mut plans: Vec<(SnmpOid, OidKind)> = Vec::with_capacity(to_resolve.len());
-
-        for oid in to_resolve {
-            let oid_str = oid.to_string();
-            let kind = profile
-                .registry()
-                .iter()
-                .find(|m| m.oid == oid_str)
-                .map(|m| m.kind)
-                .unwrap_or(OidKind::Exact);
-            needs_scn |= kind == OidKind::ScnIndexed;
-            plans.push((oid.clone(), kind));
-        }
-
-        let scn_suffix = if needs_scn {
-            let scn = scn.ok_or_else(|| SnmpError::ScnError {
-                profile: profile.to_string(),
-                message: "SCN is required before resolving these OIDs".to_string(),
-            })?;
-            Some(
+        make_item: impl Fn(SnmpOid, T) -> R,
+    ) -> Result<Vec<R>, SnmpError> {
+        let suffix = self
+            .scn_profile()
+            .map(|profile| {
+                let scn = scn.ok_or_else(|| SnmpError::ScnError {
+                    profile: profile.to_string(),
+                    message: "SCN is required before resolving these OIDs".to_string(),
+                })?;
                 SnmpOid::parse(&scn.to_utc_index())
-                    .map_err(|error| SnmpError::ResolveOid(error.to_string()))?,
-            )
-        } else {
-            None
-        };
+                    .map_err(|error| SnmpError::ResolveOid(error.to_string()))
+            })
+            .transpose()?;
 
-        plans
+        self.items
             .into_iter()
-            .map(|(oid, kind)| match kind {
-                OidKind::Exact => Ok(oid),
-                OidKind::Scalar => Ok(oid.child(0)),
-                OidKind::ScnIndexed => match scn_suffix.as_ref() {
-                    Some(suffix) => Ok(oid.with_suffix(suffix)),
-                    None => Err(SnmpError::ScnError {
-                        profile: profile.to_string(),
-                        message: "Scn not found".to_string(),
-                    }),
-                },
+            .map(|PlannedItem { oid, fields }| {
+                let oid = match oid {
+                    OidBinding::Instance(oid) => oid,
+                    OidBinding::UtcScn { base } => {
+                        let suffix = suffix.as_ref().ok_or_else(|| {
+                            SnmpError::Internal("missing SCN suffix for a planned UTC OID".into())
+                        })?;
+                        base.with_suffix(suffix)
+                    }
+                };
+                Ok(make_item(oid, fields))
             })
             .collect()
     }
+}
 
-    /// GET: обогащает элементы метаданными профиля и резолвит OID.
-    pub fn resolve_get(
-        &self,
-        items: Vec<SnmpGetItem>,
-        scn: Option<&Scn>,
-    ) -> Result<Vec<SnmpGetItem>, SnmpError> {
-        let mut resolved = Vec::with_capacity(items.len());
+impl ResolutionPlan<GetFields> {
+    pub(crate) fn resolve(self, scn: Option<&Scn>) -> Result<Vec<SnmpGetItem>, SnmpError> {
+        self.resolve_with(scn, |oid, GetFields { name, parser }| SnmpGetItem { oid, name, parser })
+    }
+}
 
-        for mut item in items {
-            let metadata = self.profile.and_then(|p| p.get_metadata_by_oid(&item.oid));
-            item.name = item
-                .name
-                .or_else(|| metadata.as_ref().map(|m| m.name.to_string()));
-            item.parser = item
-                .parser
-                .or_else(|| metadata.as_ref().and_then(|m| m.display));
-            resolved.push(item);
-        }
+impl ResolutionPlan<SetFields> {
+    pub(crate) fn resolve(self, scn: Option<&Scn>) -> Result<Vec<SnmpSetItem>, SnmpError> {
+        self.resolve_with(scn, |oid, SetFields { name, value }| SnmpSetItem { name, oid, value })
+    }
+}
 
-        let oids: Vec<SnmpOid> = resolved.iter().map(|i| i.oid.clone()).collect();
-        let resolved_oids = self.resolve_oids(&oids, scn)?;
-        for (item, oid) in resolved.iter_mut().zip(resolved_oids) {
-            item.oid = oid;
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::snmp::business_value::BusinessValue;
 
-        Ok(resolved)
+    #[test]
+    fn get_plan_binds_only_definitions_that_need_a_site_identifier() {
+        let profile = SnmpProfile::PotokUg405;
+        let stage = profile.resolve_oid("stage").unwrap();
+        let explicit = SnmpOid::parse("1.3.6.1.4.1.13267.3.2.5.1.1.3.1.1.65").unwrap();
+        let site_id = profile.resolve_oid("scn").unwrap();
+        let unknown = SnmpOid::parse("1.3.6.1.4.1.999.1").unwrap();
+        let items = [
+            stage.clone(),
+            explicit.clone(),
+            site_id.clone(),
+            unknown.clone(),
+        ]
+        .into_iter()
+        .map(|oid| SnmpGetItem {
+            oid,
+            name: None,
+            parser: None,
+        })
+        .collect::<Vec<_>>();
+
+        let plan = plan_get(Some(profile), items.clone());
+        assert_eq!(plan.scn_profile(), Some(profile));
+        assert!(matches!(plan.resolve(None), Err(SnmpError::ScnError { .. })));
+
+        let scn = Scn::from_str("B").unwrap();
+        let resolved = plan_get(Some(profile), items).resolve(Some(&scn)).unwrap();
+        assert_eq!(resolved[0].oid.to_string(), format!("{stage}.1.1.66"));
+        assert_eq!(resolved[1].oid, explicit);
+        assert!(matches!(
+            resolved[1].parser.unwrap()(&SnmpValue::OctetString(vec![1])).unwrap(),
+            BusinessValue::StageUg405 { .. }
+        ));
+        assert_eq!(resolved[2].oid, site_id.child(0));
+        assert_eq!(resolved[3].oid, unknown);
+        assert!(resolved[3].parser.is_none());
     }
 
-    /// SET: только SCN-резолюция OID (значения уже закодированы в `SnmpSetItem`).
-    pub fn resolve_set(
-        &self,
-        items: Vec<SnmpSetItem>,
-        scn: Option<&Scn>,
-    ) -> Result<Vec<SnmpSetItem>, SnmpError> {
-        let oids: Vec<SnmpOid> = items.iter().map(|i| i.oid.clone()).collect();
-        let resolved = self.resolve_oids(&oids, scn)?;
+    #[test]
+    fn explicit_set_instance_still_uses_profile_encoder_without_discovering_scn() {
+        let profile = SnmpProfile::PotokUg405;
+        let oid = SnmpOid::parse("1.3.6.1.4.1.13267.3.2.4.2.1.5.1.1.65").unwrap();
+        let value = encode_set_value(&oid, "3", None, Some(&profile)).unwrap();
+        let plan = plan_set(
+            Some(profile),
+            vec![SnmpSetItem {
+                name: None,
+                oid: oid.clone(),
+                value,
+            }],
+        );
 
-        Ok(items
-            .into_iter()
-            .zip(resolved)
-            .map(|(mut item, oid)| {
-                item.oid = oid;
-                item
-            })
-            .collect())
+        assert!(plan.scn_profile().is_none());
+        let resolved = plan.resolve(None).unwrap();
+        assert_eq!(resolved[0].oid, oid);
+        assert!(matches!(&resolved[0].value, SnmpValue::OctetString(bytes) if bytes == &[4]));
     }
 }

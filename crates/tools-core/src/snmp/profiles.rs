@@ -4,16 +4,20 @@ use itertools::Itertools;
 use serde::{Deserialize, Serialize};
 use strum::{Display, EnumIter, IntoEnumIterator};
 
-use crate::snmp::{
-    ParseError,
-    oid::SnmpOid,
-    oid_metadata::{OidKind, OidMetadata},
-    registry::oids::{
-        POTOK_UG405_FIRMWARE_VERSION, POTOK_UG405_GROUPS_STATE_FROM1_TO66,
-        POTOKS_UTC_TRAFFTECH_PHASE_STATUS_METADATA, SWARCO_UTC_SIGNAL_GROUP_STATE_METADATA,
-        SWARCO_UTC_TRAFFTECH_PHASE_COMMAND_METADATA, SWARCO_UTC_TRAFFTECH_PHASE_STATUS_METADATA,
-        UTC_CONTROL_FN_METADATA, UTC_CONTROL_TO_METADATA, UTC_REPLY_GN_UG405_METADATA,
-        UTC_REPLY_SITE_ID_POTOK_METADATA, UTC_TYPE2_OPERATION_MODE_METADATA,
+use crate::{
+    Scn,
+    snmp::{
+        ParseError,
+        oid::SnmpOid,
+        oid_metadata::{OidKind, OidMetadata},
+        registry::oids::{
+            POTOK_UG405_FIRMWARE_VERSION, POTOK_UG405_GROUPS_STATE_FROM1_TO66,
+            POTOKS_UTC_TRAFFTECH_PHASE_STATUS_METADATA, SWARCO_UTC_SIGNAL_GROUP_STATE_METADATA,
+            SWARCO_UTC_TRAFFTECH_PHASE_COMMAND_METADATA,
+            SWARCO_UTC_TRAFFTECH_PHASE_STATUS_METADATA, UTC_CONTROL_FN_METADATA,
+            UTC_CONTROL_TO_METADATA, UTC_REPLY_GN_UG405_METADATA, UTC_REPLY_SITE_ID_POTOK_METADATA,
+            UTC_TYPE2_OPERATION_MODE_METADATA,
+        },
     },
 };
 
@@ -27,6 +31,19 @@ pub enum SnmpProfile {
     PotokUtmc,
     PeekUg405,
     SignalSxtp,
+}
+
+pub(crate) enum OidMatch {
+    Definition(&'static OidMetadata),
+    Instance(&'static OidMetadata),
+}
+
+impl OidMatch {
+    pub(crate) fn metadata(&self) -> &'static OidMetadata {
+        match self {
+            Self::Definition(metadata) | Self::Instance(metadata) => metadata,
+        }
+    }
 }
 
 impl SnmpProfile {
@@ -79,17 +96,35 @@ impl SnmpProfile {
         None
     }
 
-    pub(crate) fn get_metadata_by_oid(&self, oid: &SnmpOid) -> Option<&'static OidMetadata> {
-        let binding = oid.to_string();
-        let oid_as_str = binding.as_str();
-
+    pub(crate) fn match_oid(&self, oid: &SnmpOid) -> Option<OidMatch> {
+        let oid = oid.to_string();
         let registry = self.registry();
-        registry.iter().find(|m| m.oid == oid_as_str).or_else(|| {
-            let definition = oid_as_str.strip_suffix(".0")?;
-            registry
-                .iter()
-                .find(|m| m.kind == OidKind::Scalar && m.oid == definition)
-        })
+
+        if let Some(metadata) = registry.iter().find(|metadata| metadata.oid == oid) {
+            return Some(match metadata.kind {
+                OidKind::Exact => OidMatch::Instance(metadata),
+                OidKind::Scalar | OidKind::ScnIndexed => OidMatch::Definition(metadata),
+            });
+        }
+
+        registry
+            .iter()
+            .filter(|metadata| {
+                let Some(suffix) = oid
+                    .strip_prefix(metadata.oid)
+                    .and_then(|suffix| suffix.strip_prefix('.'))
+                else {
+                    return false;
+                };
+
+                match metadata.kind {
+                    OidKind::Exact => false,
+                    OidKind::Scalar => suffix == "0",
+                    OidKind::ScnIndexed => Scn::from_utc_index(suffix).is_ok(),
+                }
+            })
+            .max_by_key(|metadata| metadata.oid.len())
+            .map(OidMatch::Instance)
     }
 
     /// Разрешает сырую строку (числовой OID или алиас) в OID этого профиля.
@@ -146,7 +181,7 @@ mod tests {
             ".1.3.6.1.4.1.13267.3.2.5.1.1.2.0",
         ] {
             let oid = SnmpOid::parse(oid).unwrap();
-            let metadata = SnmpProfile::PotokUg405.get_metadata_by_oid(&oid).unwrap();
+            let metadata = SnmpProfile::PotokUg405.match_oid(&oid).unwrap().metadata();
             let parser = metadata.display.unwrap();
             let value = parser(&SnmpValue::OctetString(b"CO101".to_vec())).unwrap();
             assert!(matches!(value, BusinessValue::SiteId { bytes } if bytes == b"CO101"));
@@ -161,7 +196,7 @@ mod tests {
             "1.3.6.1.4.1.13267.3.2.5.1.1.3.0",
         ] {
             let oid = SnmpOid::parse(oid).unwrap();
-            assert!(SnmpProfile::PotokUg405.get_metadata_by_oid(&oid).is_none());
+            assert!(SnmpProfile::PotokUg405.match_oid(&oid).is_none());
         }
     }
 
