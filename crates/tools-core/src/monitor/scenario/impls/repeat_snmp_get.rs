@@ -13,7 +13,7 @@ use tokio::{sync::watch, time::Instant};
 
 use crate::{
     polling::{AttemptError, Pollable},
-    snmp::{SnmpClient, SnmpGetItem, SnmpGetSample, business_value::BusinessValue, oid::SnmpOid},
+    snmp::{PreparedGet, SnmpError, SnmpGetSample},
 };
 
 use crate::monitor::scenario::{
@@ -44,7 +44,7 @@ pub(in crate::monitor::scenario) async fn run<M: From<ScenarioUpdate>>(
         attempt,
     } = spec;
     let request = match prepare::get(request, attempt, task_id, generation, reports.clone()).await {
-        Ok((client, items)) => SnmpGetRequest { client, items },
+        Ok((client, items)) => SnmpGetRequest(PreparedGet::new(client, items)),
         Err(error) => return ScenarioExit::build_failed(error),
     };
 
@@ -90,37 +90,14 @@ pub(in crate::monitor::scenario) async fn run<M: From<ScenarioUpdate>>(
     ScenarioExit::Cancelled
 }
 
-struct SnmpGetRequest {
-    client: SnmpClient,
-    items: Vec<SnmpGetItem>,
-}
+struct SnmpGetRequest(PreparedGet);
 
 #[async_trait]
 impl Pollable for SnmpGetRequest {
-    type Error = crate::snmp::SnmpError;
+    type Error = SnmpError;
     type Output = Vec<SnmpGetSample>;
 
     async fn poll(&self) -> Result<Self::Output, AttemptError<Self::Error>> {
-        let oids: Vec<SnmpOid> = self.items.iter().map(|item| item.oid.clone()).collect();
-        let varbinds = self.client.get_many(&oids).await.map_err(classify_error)?;
-
-        Ok(varbinds
-            .into_iter()
-            .zip(&self.items)
-            .map(|(varbind, item)| {
-                let value = item.parser.map(|parser| {
-                    parser(&varbind.value).unwrap_or_else(|error| {
-                        tracing::error!(target: "snmp_reader", value = ?varbind.value, "{error}");
-                        BusinessValue::Text("parse error".to_string())
-                    })
-                });
-                SnmpGetSample {
-                    oid_name: item.name.clone(),
-                    oid: varbind.oid,
-                    raw_value: varbind.value,
-                    value,
-                }
-            })
-            .collect())
+        self.0.execute().await.map_err(classify_error)
     }
 }

@@ -37,8 +37,16 @@ Scalar definitions receive their index during planning. An explicit scalar or
 UTC instance keeps its index and can use the profile's metadata.
 [OID resolution](crates/tools-core/src/snmp/resolve.rs)
 
-When the plan needs an SCN, the Monitor calls `SnmpProfile::discover_scn` once
-and applies the result to all OIDs that need it. Potok UG405 reads the value of
+Applications can call `snmp::prepare_get` or `snmp::prepare_set` with a
+typed request spec. The returned `PreparedGet` or `PreparedSet` owns the
+client and instance OIDs. Each call to `execute()` performs an operation
+using those OIDs. The Monitor uses these same execution types with its own
+preparation progress and scheduling.
+[Preparation](crates/tools-core/src/snmp/prepare.rs) ·
+[Execution](crates/tools-core/src/snmp/prepared.rs)
+
+When the plan needs an SCN, preparation calls `SnmpProfile::discover_scn`
+once and applies the result to all OIDs that need it. Potok UG405 reads
 `utcReplySiteID.0`. Peek UG405 sends `GETNEXT` for the base `utcReplyGn` OID and
 decodes the index of the returned instance.
 [SCN discovery](crates/tools-core/src/snmp/site_id.rs)
