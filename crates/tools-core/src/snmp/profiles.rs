@@ -49,7 +49,7 @@ impl SnmpProfile {
             ],
             Self::PotokUtmc => &[],
             Self::SignalSxtp => &[],
-            Self::PeekUg405 => &[],
+            Self::PeekUg405 => &[UTC_REPLY_GN_UG405_METADATA],
         }
     }
 

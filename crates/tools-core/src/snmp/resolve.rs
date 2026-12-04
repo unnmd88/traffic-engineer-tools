@@ -72,7 +72,11 @@ impl Resolver {
 
     /// Returns whether any selected OID requires a device-specific SCN index.
     pub fn needs_scn(&self, oids: &[SnmpOid]) -> bool {
-        self.profile.is_some_and(|profile| {
+        self.scn_profile(oids).is_some()
+    }
+
+    pub(crate) fn scn_profile(&self, oids: &[SnmpOid]) -> Option<SnmpProfile> {
+        self.profile.filter(|profile| {
             oids.iter().any(|oid| {
                 profile.registry().iter().any(|metadata| {
                     metadata.oid == oid.to_string() && metadata.kind == OidKind::ScnIndexed
