@@ -12,7 +12,7 @@ pub struct PreparedGet {
 }
 
 impl PreparedGet {
-    pub(crate) fn new(client: SnmpClient, items: Vec<SnmpGetItem>) -> Self {
+    pub(super) fn new(client: SnmpClient, items: Vec<SnmpGetItem>) -> Self {
         Self { client, items }
     }
 
@@ -58,7 +58,7 @@ pub struct PreparedSet {
 }
 
 impl PreparedSet {
-    pub(crate) fn new(client: SnmpClient, items: Vec<SnmpSetItem>) -> Self {
+    pub(super) fn new(client: SnmpClient, items: Vec<SnmpSetItem>) -> Self {
         Self {
             client,
             bindings: items

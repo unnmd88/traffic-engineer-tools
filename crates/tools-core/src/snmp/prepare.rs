@@ -1,4 +1,4 @@
-use std::{net::IpAddr, time::Duration};
+use std::{future::Future, net::IpAddr, time::Duration};
 
 use super::{
     Community, PreparedGet, PreparedSet, SnmpClient, SnmpClientConfig, SnmpError, SnmpGetSpec,
@@ -18,6 +18,50 @@ impl Default for SnmpRequestOptions {
         Self {
             timeout: async_snmp::DEFAULT_TIMEOUT,
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum PreparationStep {
+    ReadClient,
+    WriteClient,
+    DiscoverScn,
+    ResolveOids,
+}
+
+/// Applies the caller's progress and timing policy to preparation steps.
+pub(crate) trait PreparationRunner: Sync {
+    type Error: Send;
+
+    fn run<T: Send>(
+        &self,
+        step: PreparationStep,
+        execute: impl Future<Output = Result<T, SnmpError>> + Send,
+    ) -> impl Future<Output = Result<T, Self::Error>> + Send;
+
+    fn read_scn(
+        &self,
+        profile: SnmpProfile,
+        client: &SnmpClient,
+    ) -> impl Future<Output = Result<Scn, Self::Error>> + Send {
+        async move {
+            self.run(PreparationStep::DiscoverScn, profile.discover_scn(client))
+                .await
+        }
+    }
+}
+
+struct DirectPreparation;
+
+impl PreparationRunner for DirectPreparation {
+    type Error = SnmpError;
+
+    fn run<T: Send>(
+        &self,
+        _step: PreparationStep,
+        execute: impl Future<Output = Result<T, SnmpError>> + Send,
+    ) -> impl Future<Output = Result<T, Self::Error>> + Send {
+        execute
     }
 }
 
@@ -53,12 +97,7 @@ pub async fn prepare_get(
     spec: SnmpGetSpec,
     options: SnmpRequestOptions,
 ) -> Result<PreparedGet, SnmpError> {
-    let (host, port, community, profile, items) = spec.into_parts();
-    let plan = resolve::plan_get(profile, items);
-    let client = connect(host, port, community, options).await?;
-    let scn = discover_scn(plan.scn_profile(), &client, None).await?;
-
-    Ok(PreparedGet::new(client, plan.resolve(scn.as_ref())?))
+    prepare_get_with(spec, options, &DirectPreparation).await
 }
 
 /// Resolves the selected SET items and creates their SNMP client.
@@ -75,12 +114,43 @@ pub async fn prepare_set(
     spec: SnmpSetSpec,
     options: SnmpRequestOptions,
 ) -> Result<PreparedSet, SnmpError> {
+    prepare_set_with(spec, options, &DirectPreparation).await
+}
+
+pub(crate) async fn prepare_get_with<R: PreparationRunner>(
+    spec: SnmpGetSpec,
+    options: SnmpRequestOptions,
+    runner: &R,
+) -> Result<PreparedGet, R::Error> {
+    let (host, port, community, profile, items) = spec.into_parts();
+    let plan = resolve::plan_get(profile, items);
+    let client = runner
+        .run(PreparationStep::ReadClient, connect(host, port, community, options))
+        .await?;
+    let scn = discover_scn(plan.scn_profile(), &client, None, runner).await?;
+    runner
+        .run(PreparationStep::ResolveOids, async {
+            Ok(PreparedGet::new(client, plan.resolve(scn.as_ref())?))
+        })
+        .await
+}
+
+pub(crate) async fn prepare_set_with<R: PreparationRunner>(
+    spec: SnmpSetSpec,
+    options: SnmpRequestOptions,
+    runner: &R,
+) -> Result<PreparedSet, R::Error> {
     let (host, port, community_r, community_w, profile, items) = spec.into_parts();
     let plan = resolve::plan_set(profile, items);
-    let client = connect(host, port, community_w, options).await?;
-    let scn = discover_scn(plan.scn_profile(), &client, community_r).await?;
-
-    Ok(PreparedSet::new(client, plan.resolve(scn.as_ref())?))
+    let client = runner
+        .run(PreparationStep::WriteClient, connect(host, port, community_w, options))
+        .await?;
+    let scn = discover_scn(plan.scn_profile(), &client, community_r, runner).await?;
+    runner
+        .run(PreparationStep::ResolveOids, async {
+            Ok(PreparedSet::new(client, plan.resolve(scn.as_ref())?))
+        })
+        .await
 }
 
 async fn connect(
@@ -100,24 +170,29 @@ async fn connect(
     .await
 }
 
-async fn discover_scn(
+async fn discover_scn<R: PreparationRunner>(
     profile: Option<SnmpProfile>,
     client: &SnmpClient,
     read_community: Option<Community>,
-) -> Result<Option<Scn>, SnmpError> {
+    runner: &R,
+) -> Result<Option<Scn>, R::Error> {
     let Some(profile) = profile else {
         return Ok(None);
     };
 
     let reader = match read_community {
         Some(community) if community != client.config().community => {
-            SnmpClient::new(SnmpClientConfig {
-                community,
-                ..client.config().clone()
-            })
-            .await?
+            runner
+                .run(
+                    PreparationStep::ReadClient,
+                    SnmpClient::new(SnmpClientConfig {
+                        community,
+                        ..client.config().clone()
+                    }),
+                )
+                .await?
         }
         _ => client.clone(),
     };
-    profile.discover_scn(&reader).await.map(Some)
+    runner.read_scn(profile, &reader).await.map(Some)
 }

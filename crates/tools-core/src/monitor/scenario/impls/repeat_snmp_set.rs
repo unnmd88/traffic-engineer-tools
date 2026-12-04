@@ -26,7 +26,7 @@ use crate::monitor::scenario::{
 };
 use crate::monitor::{OperationReport, channel::ChannelSender};
 
-pub(in crate::monitor::scenario) async fn run<M: From<ScenarioUpdate>>(
+pub(in crate::monitor::scenario) async fn run<M: From<ScenarioUpdate> + Send>(
     spec: SnmpSetScenarioSpec,
     context: ScenarioContext,
     mut budget: RunBudget,
@@ -44,7 +44,7 @@ pub(in crate::monitor::scenario) async fn run<M: From<ScenarioUpdate>>(
         attempt,
     } = spec;
     let request = match prepare::set(request, attempt, task_id, generation, reports.clone()).await {
-        Ok((client, items)) => SnmpSetRequest(PreparedSet::new(client, items)),
+        Ok(request) => SnmpSetRequest(request),
         Err(error) => return ScenarioExit::build_failed(error),
     };
 

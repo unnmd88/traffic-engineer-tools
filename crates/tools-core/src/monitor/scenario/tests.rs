@@ -691,7 +691,7 @@ async fn parser_panic_is_reported_as_execution_panic() {
 
 #[tokio::test(start_paused = true)]
 async fn set_resolves_scn_with_read_community_and_sends_with_write_community() {
-    for community_r in [Some("public"), None] {
+    for community_r in [Some("public"), Some("private"), None] {
         let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let scenario = set_scenario(set_request(&peer, Some("potok_ug405"), community_r), 0);
         let mut session = spawn(scenario);
@@ -706,7 +706,8 @@ async fn set_resolves_scn_with_read_community_and_sends_with_write_community() {
             .iter()
             .filter(|progress| progress.message == "Creating SNMP read client")
             .count();
-        assert_eq!(read_transports, usize::from(community_r.is_some()));
+        let separate_read_client = community_r == Some("public");
+        assert_eq!(read_transports, usize::from(separate_read_client));
         assert_eq!(message.community.as_ref(), community_r.unwrap_or("private").as_bytes());
         let mut response = message.pdu.standard().unwrap().to_response();
         assert_eq!(response.pdu_type, PduType::Response);
@@ -719,7 +720,7 @@ async fn set_resolves_scn_with_read_community_and_sends_with_write_community() {
         let built_at = Instant::now();
         assert_eq!(session.progress.first().unwrap().message, "Creating SNMP write client");
         assert_eq!(session.progress.last().unwrap().message, "Resolving OIDs");
-        assert_eq!(session.progress.len(), 3 + usize::from(community_r.is_some()));
+        assert_eq!(session.progress.len(), 3 + usize::from(separate_read_client));
         let (message, source) = receive(&peer).await;
         assert_eq!(built_at.elapsed(), Duration::from_secs(10));
         assert_eq!(message.community.as_ref(), b"private");
@@ -741,6 +742,50 @@ async fn set_resolves_scn_with_read_community_and_sends_with_write_community() {
         ));
         stop(session).await;
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn set_preparation_with_scalar_oid_opens_only_the_write_client() {
+    let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let request = SnmpSetSpec::from_raw(
+        "127.0.0.1".into(),
+        peer.local_addr().unwrap().port(),
+        Some("public".into()),
+        "private".into(),
+        Some("swarco".into()),
+        vec![RawSnmpSetItem {
+            name: None,
+            oid: "set_stage".into(),
+            value: "3".into(),
+            value_type: None,
+        }],
+    )
+    .unwrap();
+    let mut session = spawn_with_budget(set_scenario(request, 0), RunBudget::Remaining(1));
+    assert!(matches!(session.next_update().await, Some(UpdateData::Built)));
+    assert_eq!(
+        session
+            .progress
+            .iter()
+            .map(|progress| progress.message.as_str())
+            .collect::<Vec<_>>(),
+        ["Creating SNMP write client", "Resolving OIDs"]
+    );
+
+    let (message, source) = receive(&peer).await;
+    let pdu = message.pdu.standard().unwrap();
+    assert_eq!(message.community.as_ref(), b"private");
+    assert_eq!(pdu.pdu_type, PduType::SetRequest);
+    assert_eq!(
+        pdu.varbinds[0].oid.to_string(),
+        "1.3.6.1.4.1.1618.3.7.2.11.1.0"
+    );
+    let response = pdu.to_response();
+    reply(&peer, message, source, response).await;
+    assert!(matches!(
+        session.exit().await,
+        ScenarioExit::Completed(Some(_))
+    ));
 }
 
 #[tokio::test(start_paused = true)]

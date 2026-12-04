@@ -40,8 +40,10 @@ UTC instance keeps its index and can use the profile's metadata.
 Applications can call `snmp::prepare_get` or `snmp::prepare_set` with a
 typed request spec. The returned `PreparedGet` or `PreparedSet` owns the
 client and instance OIDs. Each call to `execute()` performs an operation
-using those OIDs. The Monitor uses these same execution types with its own
-preparation progress and scheduling.
+using those OIDs. The Monitor uses the same preparation and execution.
+Its preparation runner publishes each stage, applies the scenario deadline,
+and observes the SCN attempt. A separate read client is opened for SET when
+SCN discovery requires a different community.
 [Preparation](crates/tools-core/src/snmp/prepare.rs) ·
 [Execution](crates/tools-core/src/snmp/prepared.rs)
 

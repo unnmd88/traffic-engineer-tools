@@ -1,4 +1,4 @@
-use std::{future::Future, net::SocketAddr, panic::AssertUnwindSafe};
+use std::{future::Future, panic::AssertUnwindSafe};
 
 use async_trait::async_trait;
 use chrono::Utc;
@@ -14,16 +14,16 @@ use crate::{
         Pollable, poll_observed,
     },
     snmp::{
-        Community, SnmpClient, SnmpError, SnmpGetItem, SnmpGetSpec, SnmpProfile, SnmpSetItem,
-        SnmpSetSpec, resolve,
+        PreparedGet, PreparedSet, SnmpClient, SnmpError, SnmpGetSpec, SnmpProfile,
+        SnmpRequestOptions, SnmpSetSpec,
+        prepare::{PreparationRunner, PreparationStep, prepare_get_with, prepare_set_with},
     },
 };
 
 use super::{
     Generation, ScenarioBuildError,
     runtime::{
-        ScenarioUpdate, UpdateData, build_timeout, classify_error, connect, panic_message,
-        transport_timeout,
+        ScenarioUpdate, UpdateData, build_timeout, classify_error, panic_message, transport_timeout,
     },
 };
 
@@ -32,6 +32,7 @@ struct Preparation<M> {
     generation: Generation,
     reports: ChannelSender<M>,
     deadline: Instant,
+    options: SnmpRequestOptions,
 }
 
 impl<M: From<ScenarioUpdate>> Preparation<M> {
@@ -46,6 +47,9 @@ impl<M: From<ScenarioUpdate>> Preparation<M> {
             generation,
             reports,
             deadline: Instant::now() + build_timeout(&attempt),
+            options: SnmpRequestOptions {
+                timeout: transport_timeout(&attempt),
+            },
         }
     }
 
@@ -90,39 +94,42 @@ impl<M: From<ScenarioUpdate>> Preparation<M> {
         }
         result
     }
+}
 
-    async fn transport(
+impl<M: From<ScenarioUpdate> + Send> PreparationRunner for Preparation<M> {
+    type Error = ScenarioBuildError;
+
+    async fn run<T: Send>(
         &self,
-        target: SocketAddr,
-        community: Community,
-        message: &str,
-        attempt: AttemptConfig,
-    ) -> Result<SnmpClient, ScenarioBuildError> {
-        self.action(message, connect(target.ip(), target.port(), community, attempt))
+        step: PreparationStep,
+        execute: impl Future<Output = Result<T, SnmpError>> + Send,
+    ) -> Result<T, Self::Error> {
+        self.action(step_message(step), async { execute.await.map_err(Self::Error::from) })
             .await
     }
 
-    async fn scn(
+    async fn read_scn(
         &self,
-        profile: Option<SnmpProfile>,
+        profile: SnmpProfile,
         client: &SnmpClient,
-        attempt: AttemptConfig,
-    ) -> Result<Option<Scn>, ScenarioBuildError> {
-        let Some(profile) = profile else {
-            return Ok(None);
-        };
-        let settings = AttemptConfig::try_new(transport_timeout(&attempt), 0, Duration::ZERO)
+    ) -> Result<Scn, Self::Error> {
+        let settings = AttemptConfig::try_new(self.options.timeout, 0, Duration::ZERO)
             .expect("transport timeout is positive");
-        self.action("Reading SCN: selected OIDs require a site identifier", async {
-            let request = ScnRequest {
-                client,
-                profile,
-            };
+        self.action(step_message(PreparationStep::DiscoverScn), async {
+            let request = ScnRequest { client, profile };
             let report = poll_observed(&settings, &request, log_attempt).await;
             scn_result(report)
         })
         .await
-        .map(Some)
+    }
+}
+
+fn step_message(step: PreparationStep) -> &'static str {
+    match step {
+        PreparationStep::ReadClient => "Creating SNMP read client",
+        PreparationStep::WriteClient => "Creating SNMP write client",
+        PreparationStep::DiscoverScn => "Reading SCN: selected OIDs require a site identifier",
+        PreparationStep::ResolveOids => "Resolving OIDs",
     }
 }
 
@@ -186,65 +193,26 @@ fn scn_result(report: PollReport<Scn, SnmpError>) -> Result<Scn, ScenarioBuildEr
     }
 }
 
-pub(super) async fn get<M: From<ScenarioUpdate>>(
+pub(super) async fn get<M: From<ScenarioUpdate> + Send>(
     spec: SnmpGetSpec,
     attempt: AttemptConfig,
     task_id: TaskId,
     generation: Generation,
     reports: ChannelSender<M>,
-) -> Result<(SnmpClient, Vec<SnmpGetItem>), ScenarioBuildError> {
+) -> Result<PreparedGet, ScenarioBuildError> {
     let preparation = Preparation::new(task_id, generation, reports, attempt);
-    async {
-        let (host, port, community, profile, items) = spec.into_parts();
-        let client = preparation
-            .transport(SocketAddr::new(host, port), community, "Creating SNMP read client", attempt)
-            .await?;
-        let plan = resolve::plan_get(profile, items);
-        let scn = preparation.scn(plan.scn_profile(), &client, attempt).await?;
-        let items = preparation
-            .action("Resolving OIDs", async {
-                plan.resolve(scn.as_ref()).map_err(ScenarioBuildError::from)
-            })
-            .await?;
-        Ok((client, items))
-    }
-    .await
+    prepare_get_with(spec, preparation.options, &preparation).await
 }
 
-pub(super) async fn set<M: From<ScenarioUpdate>>(
+pub(super) async fn set<M: From<ScenarioUpdate> + Send>(
     spec: SnmpSetSpec,
     attempt: AttemptConfig,
     task_id: TaskId,
     generation: Generation,
     reports: ChannelSender<M>,
-) -> Result<(SnmpClient, Vec<SnmpSetItem>), ScenarioBuildError> {
+) -> Result<PreparedSet, ScenarioBuildError> {
     let preparation = Preparation::new(task_id, generation, reports, attempt);
-    async {
-        let (host, port, community_r, community, profile, items) = spec.into_parts();
-        let target = SocketAddr::new(host, port);
-        let client = preparation
-            .transport(target, community, "Creating SNMP write client", attempt)
-            .await?;
-        let scn_client = match community_r {
-            Some(community) => {
-                preparation
-                    .transport(target, community, "Creating SNMP read client", attempt)
-                    .await?
-            }
-            None => client.clone(),
-        };
-        let plan = resolve::plan_set(profile, items);
-        let scn = preparation
-            .scn(plan.scn_profile(), &scn_client, attempt)
-            .await?;
-        let items = preparation
-            .action("Resolving OIDs", async {
-                plan.resolve(scn.as_ref()).map_err(ScenarioBuildError::from)
-            })
-            .await?;
-        Ok((client, items))
-    }
-    .await
+    prepare_set_with(spec, preparation.options, &preparation).await
 }
 
 #[cfg(test)]

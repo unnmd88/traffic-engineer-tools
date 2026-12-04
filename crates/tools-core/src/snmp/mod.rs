@@ -8,7 +8,7 @@ mod group_state_swarco;
 pub(crate) mod oid;
 pub(crate) mod oid_metadata;
 pub(crate) mod parsers;
-mod prepare;
+pub(crate) mod prepare;
 mod prepared;
 pub(crate) mod profiles;
 pub(crate) mod registry;
