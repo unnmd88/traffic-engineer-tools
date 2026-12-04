@@ -14,8 +14,8 @@ use crate::{
         Pollable, poll_observed,
     },
     snmp::{
-        Community, SnmpClient, SnmpError, SnmpGetItem, SnmpGetSpec, SnmpOid, SnmpSetItem,
-        SnmpProfile, SnmpSetSpec, resolve::Resolver,
+        Community, SnmpClient, SnmpError, SnmpGetItem, SnmpGetSpec, SnmpProfile, SnmpSetItem,
+        SnmpSetSpec, resolve,
     },
 };
 
@@ -104,12 +104,11 @@ impl<M: From<ScenarioUpdate>> Preparation<M> {
 
     async fn scn(
         &self,
-        resolver: &Resolver,
+        profile: Option<SnmpProfile>,
         client: &SnmpClient,
-        oids: &[SnmpOid],
         attempt: AttemptConfig,
     ) -> Result<Option<Scn>, ScenarioBuildError> {
-        let Some(profile) = resolver.scn_profile(oids) else {
+        let Some(profile) = profile else {
             return Ok(None);
         };
         let settings = AttemptConfig::try_new(transport_timeout(&attempt), 0, Duration::ZERO)
@@ -200,14 +199,11 @@ pub(super) async fn get<M: From<ScenarioUpdate>>(
         let client = preparation
             .transport(SocketAddr::new(host, port), community, "Creating SNMP read client", attempt)
             .await?;
-        let resolver = Resolver::new(profile);
-        let oids: Vec<_> = items.iter().map(|item| item.oid.clone()).collect();
-        let scn = preparation.scn(&resolver, &client, &oids, attempt).await?;
+        let plan = resolve::plan_get(profile, items);
+        let scn = preparation.scn(plan.scn_profile(), &client, attempt).await?;
         let items = preparation
             .action("Resolving OIDs", async {
-                resolver
-                    .resolve_get(items, scn.as_ref())
-                    .map_err(ScenarioBuildError::from)
+                plan.resolve(scn.as_ref()).map_err(ScenarioBuildError::from)
             })
             .await?;
         Ok((client, items))
@@ -237,16 +233,13 @@ pub(super) async fn set<M: From<ScenarioUpdate>>(
             }
             None => client.clone(),
         };
-        let resolver = Resolver::new(profile);
-        let oids: Vec<_> = items.iter().map(|item| item.oid.clone()).collect();
+        let plan = resolve::plan_set(profile, items);
         let scn = preparation
-            .scn(&resolver, &scn_client, &oids, attempt)
+            .scn(plan.scn_profile(), &scn_client, attempt)
             .await?;
         let items = preparation
             .action("Resolving OIDs", async {
-                resolver
-                    .resolve_set(items, scn.as_ref())
-                    .map_err(ScenarioBuildError::from)
+                plan.resolve(scn.as_ref()).map_err(ScenarioBuildError::from)
             })
             .await?;
         Ok((client, items))

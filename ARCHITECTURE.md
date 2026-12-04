@@ -30,11 +30,18 @@ color, for example `GREEN restGreen`.
 [OID definitions](crates/tools-core/src/snmp/registry/oids/metadata.rs) ·
 [Swarco group states](crates/tools-core/src/snmp/group_state_swarco.rs)
 
-`SnmpProfile::discover_scn` reads the site identifier for SCN-indexed OIDs.
-Potok UG405 reads the value of `utcReplySiteID.0`. Peek UG405 sends `GETNEXT`
-for the base `utcReplyGn` OID and decodes the index of the returned instance.
-The Monitor discovers the SCN during preparation when a selected OID needs
-it. [SCN discovery](crates/tools-core/src/snmp/site_id.rs)
+SNMP GET and SET preparation builds an OID resolution plan before reading the
+site identifier. Each item in the plan carries either a complete instance OID
+or a base OID that needs an SCN, alongside its GET parser or SET value.
+Scalar definitions receive their index during planning. An explicit scalar or
+UTC instance keeps its index and can use the profile's metadata.
+[OID resolution](crates/tools-core/src/snmp/resolve.rs)
+
+When the plan needs an SCN, the Monitor calls `SnmpProfile::discover_scn` once
+and applies the result to all OIDs that need it. Potok UG405 reads the value of
+`utcReplySiteID.0`. Peek UG405 sends `GETNEXT` for the base `utcReplyGn` OID and
+decodes the index of the returned instance.
+[SCN discovery](crates/tools-core/src/snmp/site_id.rs)
 
 `tctl scan-scn` compares the SCN in `GET utcReplySiteID.0` with the SCN in OIDs
 returned by `GETNEXT` from `utcReplySiteID.0` and `utcReplyGn`. It then reads
