@@ -59,7 +59,7 @@ Commands:
 cargo run -p tctl -- to-scn CO101
 
 # Convert a UTC index back to SCN
-cargo run -p tctl -- from-scn .1.3.67.79.49.48.49
+cargo run -p tctl -- from-scn .1.5.67.79.49.48.49
 
 # Run the monitor over a poll configuration (see crates/tools-cli/examples/poll.yaml)
 cargo run -p tctl -- poll --config crates/tools-cli/examples/poll.yaml

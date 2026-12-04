@@ -42,15 +42,21 @@ requests as space becomes available. The monitor logs backlog warnings. See
 
 ### `to-scn` / `from-scn` — SCN conversion
 
-`to-scn` converts an ASCII SCN string to its UTC index; `from-scn` parses a UTC index
-back to SCN.
+`to-scn` converts an ASCII Site Control Number (SCN) to its SNMP UTC table
+index. `from-scn` decodes that index back to the SCN.
 
 ```sh
 tctl to-scn CO101
-tctl from-scn .1.3.67.79.49.48.49
+tctl from-scn .1.5.67.79.49.48.49
+tctl to-scn CO101 --output json
 ```
 
-Both accept `--output human|json|pretty-json` (default `human`).
+The index has the form `.1.<length>.<decimal ASCII codes>`. In the example,
+`CO101` has five characters, so the length component is `5`.
+
+Both commands print the SCN and its index. The default `--output human` uses
+the labels `scn` and `utc`. The `json` and `pretty-json` formats use the keys
+`scn` and `index`.
 
 ### `snmp-agent-log` — annotate a Potok SNMP agent log
 
