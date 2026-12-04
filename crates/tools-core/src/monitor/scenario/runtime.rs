@@ -8,8 +8,7 @@ use tokio::{
 
 use crate::{
     monitor::{
-        OperationContext, OperationId, RunLimit, SpecRevision, TaskProgress,
-        channel::ChannelSender, task::TaskId,
+        OperationContext, OperationId, RunLimit, SpecRevision, channel::ChannelSender, task::TaskId,
     },
     polling::{AttemptConfig, AttemptError, PollProgress, PollReport, Pollable, poll_observed},
     snmp::SnmpError,
@@ -172,7 +171,6 @@ pub(in crate::monitor) struct ScenarioUpdate {
 }
 
 pub(in crate::monitor) enum UpdateData {
-    Progress(TaskProgress),
     Built,
     OperationStarted(Box<crate::monitor::OperationStarted>),
     RunFinished(ScenarioExecution),

@@ -41,9 +41,11 @@ Applications can call `snmp::prepare_get` or `snmp::prepare_set` with a
 typed request spec. The returned `PreparedGet` or `PreparedSet` owns the
 client and instance OIDs. Each call to `execute()` performs an operation
 using those OIDs. The Monitor uses the same preparation and execution.
-Its preparation runner publishes each stage, applies the scenario deadline,
-and observes the SCN attempt. A separate read client is opened for SET when
-SCN discovery requires a different community.
+SNMP preparation logs its internal steps at info level. The Monitor applies
+one scenario deadline to the entire preparation and reports its lifecycle
+through task state changes.
+A separate read client is opened for SET when SCN discovery requires a
+different community.
 [Preparation](crates/tools-core/src/snmp/prepare.rs) ·
 [Execution](crates/tools-core/src/snmp/prepared.rs)
 

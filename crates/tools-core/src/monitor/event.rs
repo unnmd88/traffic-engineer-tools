@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use chrono::{DateTime, Utc};
 
 use crate::monitor::{
-    MonitorId, OperationContext, OperationReport, TaskDescription, TaskProgress, TaskTransition,
+    MonitorId, OperationContext, OperationReport, TaskDescription, TaskTransition,
     scenario::{Generation, ScenarioExecution},
     task::{SpecRevision, TaskId},
 };
@@ -66,15 +66,13 @@ impl OperationFinished {
     }
 }
 
-/// Task lifecycle, preparation activity, and operation evidence.
+/// Task lifecycle and operation evidence.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[non_exhaustive]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EventData {
     /// An actual task state change, also retained in the task snapshot.
     TaskStateChanged(Box<TaskTransition>),
-    /// Scenario-authored activity; its text is not a stable machine identifier.
-    Preparation(TaskProgress),
     /// An operation is starting with its captured context and policy.
     OperationStarted(Box<OperationStarted>),
     /// An operation terminated; runtime interruption reporting remains future work.
@@ -220,10 +218,6 @@ mod tests {
         .unwrap();
         let description = TaskDescription::from(&config);
         let mut data = vec![
-            EventData::Preparation(TaskProgress {
-                at,
-                message: "Reading SCN\nwaiting for \"response\"".to_string(),
-            }),
             EventData::TaskRegistered(Box::new(description.clone())),
             EventData::TaskConfigurationChanged(Box::new(description)),
             EventData::TaskStateChanged(Box::new(TaskTransition {

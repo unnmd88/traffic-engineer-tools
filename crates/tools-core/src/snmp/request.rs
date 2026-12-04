@@ -10,23 +10,32 @@ use super::{
     resolve::{SnmpGetItem, SnmpSetItem, encode_set_value},
 };
 
+/// A GET item from text input.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RawSnmpOidItem {
+    /// Optional label for the result.
     pub name: Option<String>,
+    /// Numeric OID or an alias from the selected profile.
     pub oid: String,
 }
 
+/// A SET item and its value from text input.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RawSnmpSetItem {
+    /// Optional label for the item.
     pub name: Option<String>,
+    /// Numeric OID or an alias from the selected profile.
     pub oid: String,
+    /// Value to encode. An explicit `octet_string` type expects hexadecimal bytes.
     pub value: String,
+    /// SNMP value type. Omit it to use the profile's encoder for this OID.
     #[serde(alias = "syntax")]
     pub value_type: Option<String>,
 }
 
+/// Target and items for a GET. Pass it to [`crate::snmp::prepare_get`].
 #[derive(Debug, Clone)]
 pub struct SnmpGetSpec {
     profile: Option<SnmpProfile>,
@@ -36,6 +45,7 @@ pub struct SnmpGetSpec {
     oids: Vec<SnmpGetItem>,
 }
 
+/// Target and values for a SET. Pass it to [`crate::snmp::prepare_set`].
 #[derive(Debug, Clone)]
 pub struct SnmpSetSpec {
     profile: Option<SnmpProfile>,
@@ -62,6 +72,14 @@ impl SnmpGetSpec {
         }
     }
 
+    /// Parses text settings and resolves OID aliases against the selected profile.
+    ///
+    /// For example, the `swarco` profile defines the `stage` alias. Use a numeric
+    /// instance OID when calling this without a profile.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the address, community, profile, or an OID is invalid.
     pub fn from_raw(
         host: String,
         port: u16,
@@ -142,6 +160,15 @@ impl SnmpSetSpec {
         })
     }
 
+    /// Parses text settings and encodes the values before preparing the request.
+    ///
+    /// Use the write community for the SET. Supply a read community if the
+    /// profile needs to discover SCN with different credentials.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the address, communities, profile, or an item is invalid
+    /// or if a value cannot be encoded.
     pub fn from_raw(
         host: String,
         port: u16,

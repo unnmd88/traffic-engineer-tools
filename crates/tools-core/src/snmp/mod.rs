@@ -1,3 +1,72 @@
+//! Read and write SNMP values directly from a Tokio runtime.
+//!
+//! Create a [GET specification](SnmpGetSpec) or a [SET specification](SnmpSetSpec)
+//! to describe the operation. Use [`prepare_get`] or [`prepare_set`] to open the
+//! client and resolve the instance OIDs. Preparation reads the controller's site
+//! identifier (SCN) if an OID needs it. Each call to `execute()` then sends the
+//! requested GET or SET. For periodic requests, prepare once before the loop.
+//!
+//! ## Read the current stage
+//!
+//! This example uses a Swarco test agent on localhost. The profile resolves the
+//! `stage` alias and selects a parser for the response.
+//!
+//! ```no_run
+//! use tools_core::snmp::{RawSnmpOidItem, SnmpGetSpec, prepare_get};
+//!
+//! #[tokio::main]
+//! async fn main() -> Result<(), tools_core::Error> {
+//!     let spec = SnmpGetSpec::from_raw(
+//!         "127.0.0.1".into(),
+//!         1161,
+//!         "public".into(),
+//!         Some("swarco".into()),
+//!         vec![RawSnmpOidItem { name: None, oid: "stage".into() }],
+//!     )?;
+//!     let request = prepare_get(spec, Default::default()).await?;
+//!     for sample in request.execute().await? {
+//!         println!("{} = {:?}", sample.oid, sample.raw_value);
+//!         if let Some(value) = sample.value {
+//!             println!("Decoded value: {value}");
+//!         }
+//!     }
+//!     Ok(())
+//! }
+//! ```
+//!
+//! ## Write a value
+//!
+//! This example sets `sysContact.0` on a localhost test agent. It supplies the
+//! full instance OID and sends the text `Lab` as hexadecimal octets.
+//!
+//! ```no_run
+//! use tools_core::snmp::{RawSnmpSetItem, SnmpSetSpec, prepare_set};
+//!
+//! #[tokio::main]
+//! async fn main() -> Result<(), tools_core::Error> {
+//!     let spec = SnmpSetSpec::from_raw(
+//!         "127.0.0.1".into(),
+//!         1161,
+//!         None,             // Optional read community for SCN discovery
+//!         "private".into(), // Write community
+//!         None,             // Profile
+//!         vec![RawSnmpSetItem {
+//!             name: None,
+//!             oid: "1.3.6.1.2.1.1.4.0".into(),
+//!             value: "4c 61 62".into(),
+//!             value_type: Some("octet_string".into()),
+//!         }],
+//!     )?;
+//!     let request = prepare_set(spec, Default::default()).await?;
+//!     request.execute().await?;
+//!     Ok(())
+//! }
+//! ```
+//!
+//! Use [`SnmpGetSpec::new`] and [`SnmpSetSpec::try_new`] if you already have
+//! typed request items. Use [`SnmpClient`] to send requests with explicit
+//! instance OIDs and SNMP values directly.
+
 pub(crate) mod builders;
 pub(crate) mod business_value;
 mod client;
@@ -8,7 +77,7 @@ mod group_state_swarco;
 pub(crate) mod oid;
 pub(crate) mod oid_metadata;
 pub(crate) mod parsers;
-pub(crate) mod prepare;
+mod prepare;
 mod prepared;
 pub(crate) mod profiles;
 pub(crate) mod registry;

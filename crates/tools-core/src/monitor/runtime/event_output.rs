@@ -53,7 +53,6 @@ pub(super) fn log_event(event: &MonitorEvent) {
             status = ?operation.report().status(),
             "operation finished"
         ),
-        EventData::Preparation(_) => {}
         EventData::TaskRemoved => tracing::info!(
             monitor_id = %metadata.monitor_id,
             task_id = metadata.task_id.0,

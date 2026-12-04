@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use crate::monitor::scenario::ScenarioExecution;
 
 use super::{
-    ExecutionMetrics, RunLimit, ScenarioFailure, SpecRevision, TaskDescription, TaskId,
-    TaskProgress, TaskStatus, TaskTransition,
+    ExecutionMetrics, RunLimit, ScenarioFailure, SpecRevision, TaskDescription, TaskId, TaskStatus,
+    TaskTransition,
 };
 
 /// An accepted configuration revision captured for observation.
@@ -34,12 +34,10 @@ pub struct TaskSnapshot {
     pub created_at: DateTime<Utc>,
     /// The latest accepted configuration, independent of execution readiness.
     pub configuration: TaskConfigurationSnapshot,
-    /// UTC time of the last accounted activity, not every status or progress change.
+    /// UTC time of the last accounted activity; lifecycle transitions carry their own timestamps.
     pub updated_at: DateTime<Utc>,
     /// The current task lifecycle status.
     pub status: TaskStatus,
-    /// The latest activity of the current preparation; absent outside `Preparing`.
-    pub progress: Option<TaskProgress>,
     /// The last actual state change, absent before the first transition.
     /// Its restart plan is present only while the task is waiting for that restart.
     pub last_transition: Option<TaskTransition>,
@@ -62,7 +60,6 @@ impl super::Task {
     pub(in crate::monitor) fn snapshot(
         &self,
         status: TaskStatus,
-        progress: Option<&TaskProgress>,
         last_transition: Option<&TaskTransition>,
         last_failure: Option<&ScenarioFailure>,
     ) -> TaskSnapshot {
@@ -77,7 +74,6 @@ impl super::Task {
             },
             updated_at: *self.updated_at(),
             status,
-            progress: progress.cloned(),
             last_transition: last_transition.cloned(),
             metrics: self.metrics(),
             run_limit: self.run_limit(),

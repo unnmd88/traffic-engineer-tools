@@ -13,14 +13,15 @@ use tokio::{sync::watch, time::Instant};
 
 use crate::{
     polling::{AttemptError, Pollable},
-    snmp::{PreparedSet, SnmpError},
+    snmp::{PreparedSet, SnmpError, SnmpRequestOptions, prepare_set},
 };
 
 use crate::monitor::scenario::{
     PanicStage, ScenarioExecution, ScenarioExit, ScenarioOutcome, SnmpSetScenarioSpec, prepare,
     runtime::{
         Operations, RunBudget, RunMode, ScenarioContext, ScenarioUpdate, UpdateData,
-        classify_error, fatal_request_error, panic_message, wait_for_next_operation,
+        classify_error, fatal_request_error, panic_message, transport_timeout,
+        wait_for_next_operation,
     },
     schedule::PollTimer,
 };
@@ -43,7 +44,10 @@ pub(in crate::monitor::scenario) async fn run<M: From<ScenarioUpdate> + Send>(
         schedule,
         attempt,
     } = spec;
-    let request = match prepare::set(request, attempt, task_id, generation, reports.clone()).await {
+    let options = SnmpRequestOptions {
+        timeout: transport_timeout(&attempt),
+    };
+    let request = match prepare::run(context, &attempt, prepare_set(request, options)).await {
         Ok(request) => SnmpSetRequest(request),
         Err(error) => return ScenarioExit::build_failed(error),
     };

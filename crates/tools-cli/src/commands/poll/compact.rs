@@ -71,9 +71,6 @@ fn format_task(out: &mut String, task: &TaskSnapshot, now: DateTime<Local>, widt
     );
     let profile = profile.map_or_else(|| "none".to_string(), |profile| profile.to_string());
     push_line(out, &format!("State: {} | Profile: {profile}", task.status), width);
-    if let Some(progress) = &task.progress {
-        push_line(out, &format!("Activity: {}", progress.message), width);
-    }
     if let Some(error) = &task.last_failure {
         push_line(out, &format!("Error: {error}"), width);
     }

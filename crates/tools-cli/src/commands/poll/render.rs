@@ -86,9 +86,6 @@ fn format_results(view: &TaskSnapshot) -> String {
         Some(err) => out.push_str(&format!("Status: {} ({err})\n", view.status)),
         None => out.push_str(&format!("Status: {}\n", view.status)),
     }
-    if let Some(progress) = &view.progress {
-        out.push_str(&format!("Activity: {}\n", progress.message));
-    }
     out.push_str(&format!(
         "Executions: {} (success: {} degraded: {} failed: {})  |  Duration: {}\n",
         view.metrics.executions,
