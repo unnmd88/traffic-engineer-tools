@@ -14,8 +14,8 @@ use crate::{
         Pollable, poll_observed,
     },
     snmp::{
-        Community, SnmpClient, SnmpError, SnmpGetItem, SnmpGetSpec, SnmpOid, SnmpSetItem,
-        SnmpSetSpec, SnmpVarbind, resolve::Resolver, site_id::fetch_site_id_potok_ug405,
+        Community, SnmpClient, SnmpError, SnmpGetItem, SnmpGetSpec, SnmpOid, SnmpProfile,
+        SnmpSetItem, SnmpSetSpec, resolve::Resolver,
     },
 };
 
@@ -26,8 +26,6 @@ use super::{
         transport_timeout,
     },
 };
-
-type ScnRequestReport = PollReport<SnmpVarbind, SnmpError>;
 
 struct Preparation<M> {
     task_id: TaskId,
@@ -111,17 +109,15 @@ impl<M: From<ScenarioUpdate>> Preparation<M> {
         oids: &[SnmpOid],
         attempt: AttemptConfig,
     ) -> Result<Option<Scn>, ScenarioBuildError> {
-        if !resolver.needs_scn(oids) {
+        let Some(profile) = resolver.scn_profile(oids) else {
             return Ok(None);
-        }
+        };
         let settings = AttemptConfig::try_new(transport_timeout(&attempt), 0, Duration::ZERO)
             .expect("transport timeout is positive");
         self.action("Reading SCN: selected OIDs require a site identifier", async {
-            let request = ScnRequest {
-                client: client.clone(),
-            };
+            let request = ScnRequest { client, profile };
             let report = poll_observed(&settings, &request, log_attempt).await;
-            decode_scn(&report)
+            scn_result(report)
         })
         .await
         .map(Some)
@@ -155,34 +151,27 @@ fn log_attempt(progress: PollProgress<'_, SnmpError>) {
     }
 }
 
-struct ScnRequest {
-    client: SnmpClient,
+struct ScnRequest<'a> {
+    client: &'a SnmpClient,
+    profile: SnmpProfile,
 }
 
 #[async_trait]
-impl Pollable for ScnRequest {
-    type Output = SnmpVarbind;
+impl Pollable for ScnRequest<'_> {
+    type Output = Scn;
     type Error = SnmpError;
 
     async fn poll(&self) -> Result<Self::Output, AttemptError<Self::Error>> {
-        fetch_site_id_potok_ug405(&self.client)
+        self.profile
+            .discover_scn(self.client)
             .await
             .map_err(classify_error)
     }
 }
 
-fn decode_scn(report: &ScnRequestReport) -> Result<Scn, ScenarioBuildError> {
-    match &report.outcome {
-        PollOutcome::Succeeded(varbind) => {
-            let bytes = varbind
-                .value
-                .as_bytes()
-                .ok_or_else(|| SnmpError::UnexpectedValueType {
-                    expected: "OctetString".to_string(),
-                    actual: varbind.value.as_string(),
-                })?;
-            Scn::from_bytes(bytes).map_err(|error| SnmpError::ConvertScn(error.to_string()).into())
-        }
+fn scn_result(report: PollReport<Scn, SnmpError>) -> Result<Scn, ScenarioBuildError> {
+    match report.outcome {
+        PollOutcome::Succeeded(scn) => Ok(scn),
         PollOutcome::RetryLimitReached | PollOutcome::NonRetryableFailure => {
             let error = match report.attempts.last().map(|attempt| &attempt.outcome) {
                 Some(AttemptOutcome::Failed { error, .. }) => {

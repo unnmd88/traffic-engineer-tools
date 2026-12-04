@@ -11,15 +11,15 @@ pub struct Cli {
     pub command: Commands,
 }
 
-/// Формат вывода
+/// SCN conversion output format.
 #[derive(Debug, Clone, ValueEnum, Default)]
 pub enum OutputFormat {
-    /// Человекочитаемый текст (по умолчанию)
+    /// Human-readable text.
     #[default]
     Human,
-    /// JSON
+    /// Compact JSON.
     Json,
-    /// Pretty JSON
+    /// Indented JSON.
     PrettyJson,
 }
 
@@ -39,17 +39,38 @@ pub enum Commands {
         view: PollView,
     },
 
+    /// Encode an ASCII SCN as an SNMP UTC table index.
+    #[command(after_help = "Examples
+  tctl to-scn CO101
+  tctl to-scn CO101 --output json
+
+The UTC index for CO101 is .1.5.67.79.49.48.49.")]
     ToScn {
+        /// Site Control Number (SCN) in ASCII, such as CO101.
+        #[arg(value_name = "SCN")]
         input: String,
+        /// Output format for the SCN and its UTC index.
         #[arg(short, long, value_enum, default_value_t = OutputFormat::Human)]
         output: OutputFormat,
     },
 
+    /// Decode an SNMP UTC table index into an ASCII SCN.
+    #[command(after_help = "Examples
+  tctl from-scn .1.5.67.79.49.48.49
+  tctl from-scn .1.5.67.79.49.48.49 --output pretty-json
+
+The length in the index counts the decimal ASCII codes. Both examples decode to CO101.")]
     FromScn {
+        /// UTC index in the form .1.<length>.<decimal ASCII codes>.
+        #[arg(value_name = "UTC_INDEX")]
         input: String,
+        /// Output format for the SCN and its UTC index.
         #[arg(short, long, value_enum, default_value_t = OutputFormat::Human)]
         output: OutputFormat,
     },
+
+    /// Probe how a controller exposes its SCN over SNMP.
+    ScanScn(Box<crate::commands::scan_scn::ScanScnArgs>),
 
     /// Annotate a Potok SNMP agent log and summarize its records.
     #[command(after_help = "Examples

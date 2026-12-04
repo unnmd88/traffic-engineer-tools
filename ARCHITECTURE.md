@@ -30,6 +30,17 @@ color, for example `GREEN restGreen`.
 [OID definitions](crates/tools-core/src/snmp/registry/oids/metadata.rs) ·
 [Swarco group states](crates/tools-core/src/snmp/group_state_swarco.rs)
 
+`SnmpProfile::discover_scn` reads the site identifier for SCN-indexed OIDs.
+Potok UG405 reads the value of `utcReplySiteID.0`. Peek UG405 sends `GETNEXT`
+for the base `utcReplyGn` OID and decodes the index of the returned instance.
+The Monitor discovers the SCN during preparation when a selected OID needs
+it. [SCN discovery](crates/tools-core/src/snmp/site_id.rs)
+
+`tctl scan-scn` compares the SCN in `GET utcReplySiteID.0` with the SCN in OIDs
+returned by `GETNEXT` from `utcReplySiteID.0` and `utcReplyGn`. It then reads
+the distinct `utcReplyGn` instances it found and prints the responses.
+[CLI diagnostic](crates/tools-cli/src/commands/scan_scn.rs)
+
 ## Potok SNMP agent logs
 
 `potok_log::process_snmp_agent_log` streams a reader into a writer and returns

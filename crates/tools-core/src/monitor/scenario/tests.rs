@@ -453,6 +453,71 @@ async fn resolves_scn_before_reporting_built() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn peek_discovers_scn_from_getnext_oid_before_polling_stage() {
+    let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let mut session = spawn_with_budget(
+        get_scenario(request(&peer, Some("peek"), "stage"), 0),
+        RunBudget::Remaining(1),
+    );
+    let (message, source) = receive(&peer).await;
+    session.drain_preparation();
+    let pdu = message.pdu.standard().unwrap();
+    assert_eq!(pdu.pdu_type, PduType::GetNextRequest);
+    assert_eq!(pdu.varbinds[0].oid.to_string(), "1.3.6.1.4.1.13267.3.2.5.1.1.3");
+    let mut response = pdu.to_response();
+    let instance = "1.3.6.1.4.1.13267.3.2.5.1.1.3.1.6.67.79.50.56.50.55";
+    response.varbinds[0].oid = instance.parse().unwrap();
+    response.varbinds[0].value = Value::OctetString(vec![1].into());
+    reply(&peer, message, source, response).await;
+
+    assert!(matches!(session.next_update().await, Some(UpdateData::Built)));
+    let (message, source) = receive(&peer).await;
+    let pdu = message.pdu.standard().unwrap();
+    assert_eq!(pdu.pdu_type, PduType::GetRequest);
+    assert_eq!(pdu.varbinds[0].oid.to_string(), instance);
+    let mut response = pdu.to_response();
+    response.varbinds[0].value = Value::OctetString(vec![1].into());
+    reply(&peer, message, source, response).await;
+    let ScenarioExit::Completed(Some(execution)) = session.exit().await else {
+        panic!("expected a completed GET");
+    };
+    let Some(ScenarioOutcome::SnmpGet(PollDetails {
+        outcome: PollOutcome::Succeeded(samples),
+        ..
+    })) = execution.report().detail()
+    else {
+        panic!("expected a successful stage sample");
+    };
+    assert!(matches!(
+        &samples[0].value,
+        Some(BusinessValue::StageUg405 { number, .. }) if *number == crate::stage::Stage::new(1)
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn peek_rejects_getnext_outside_the_column_or_with_a_malformed_index() {
+    for (instance, reason) in [
+        ("1.3.6.1.4.1.13267.3.2.5.1.1.30.1.1.65", "outside the column"),
+        ("1.3.6.1.4.1.13267.3.2.5.1.1.3.1.2.65", "Invalid UTC index"),
+    ] {
+        let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut session = spawn(get_scenario(request(&peer, Some("peek"), "stage"), 0));
+        let (message, source) = receive(&peer).await;
+        let mut response = message.pdu.standard().unwrap().to_response();
+        response.varbinds[0].oid = instance.parse().unwrap();
+        response.varbinds[0].value = Value::OctetString(vec![1].into());
+        reply(&peer, message, source, response).await;
+        assert!(matches!(
+            session.exit().await,
+            ScenarioExit::PreparationFailed(error)
+                if matches!(*error, ScenarioBuildError::Snmp(
+                    crate::snmp::SnmpError::ScnError { ref message, .. }
+                ) if message.contains(reason))
+        ));
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn swarco_group_state_get_decodes_each_response_byte() {
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let mut session = spawn(get_scenario(request(&peer, Some("swarco"), "group_state"), 0));

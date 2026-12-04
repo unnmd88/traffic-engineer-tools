@@ -59,6 +59,18 @@ impl SnmpClient {
             .ok_or_else(|| SnmpError::Internal("Ошибка выполнения запроса".to_string()))
     }
 
+    pub(crate) async fn get_next(&self, oid: &SnmpOid) -> Result<SnmpVarbind, SnmpError> {
+        let reply = self
+            .client
+            .get_next(oid.inner())
+            .await
+            .map_err(|error| map_snmp_error(*error))?;
+        Ok(SnmpVarbind {
+            oid: SnmpOid::new(reply.oid),
+            value: SnmpValue::from(&reply.value),
+        })
+    }
+
     pub async fn get_many(&self, oids: &[SnmpOid]) -> Result<Vec<SnmpVarbind>, SnmpError> {
         let lib_oids: Vec<async_snmp::Oid> = oids.iter().map(|oid| oid.inner().clone()).collect();
 
