@@ -14,8 +14,8 @@ use crate::{
         Pollable, poll_observed,
     },
     snmp::{
-        Community, SnmpClient, SnmpError, SnmpGetItem, SnmpGetSpec, SnmpOid, SnmpSetItem,
-        SnmpProfile, SnmpSetSpec, resolve::Resolver,
+        Community, SnmpClient, SnmpError, SnmpGetItem, SnmpGetSpec, SnmpOid, SnmpProfile,
+        SnmpSetItem, SnmpSetSpec, resolve::Resolver,
     },
 };
 
@@ -115,10 +115,7 @@ impl<M: From<ScenarioUpdate>> Preparation<M> {
         let settings = AttemptConfig::try_new(transport_timeout(&attempt), 0, Duration::ZERO)
             .expect("transport timeout is positive");
         self.action("Reading SCN: selected OIDs require a site identifier", async {
-            let request = ScnRequest {
-                client,
-                profile,
-            };
+            let request = ScnRequest { client, profile };
             let report = poll_observed(&settings, &request, log_attempt).await;
             scn_result(report)
         })
