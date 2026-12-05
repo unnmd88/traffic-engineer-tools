@@ -4,6 +4,8 @@ use async_snmp::Oid;
 use derive_more::{Constructor, Display};
 
 use crate::{Error, snmp::oid::SnmpOid};
+#[cfg(test)]
+mod profile_draft;
 pub mod oids;
 pub use oids::{SET_STAGE_ALIASES, STAGE_ALIASES};
 //pub use oids::stcip::*;

@@ -57,6 +57,14 @@ once and applies the result to all OIDs that need it. Potok UG405 reads
 decodes the index of the returned instance.
 [SCN discovery](crates/tools-core/src/snmp/site_id.rs)
 
+A test-only registry draft mirrors the active object definitions for Swarco,
+Potok S, Potok UG405, and Peek UG405. The draft includes address rules, aliases,
+value syntax, read parsers, and write encoders. Its read plan accepts an object
+name, an exact numeric OID, or a numeric base OID to index by SCN.
+[Draft profiles](crates/tools-core/src/snmp/registry/profile_draft/profiles.rs) ·
+[Profile-first draft](crates/tools-core/src/snmp/registry/profile_draft/model.rs) ·
+[Review cases](crates/tools-core/src/snmp/registry/profile_draft/tests.rs)
+
 `tctl scan-scn` compares the SCN in `GET utcReplySiteID.0` with the SCN in OIDs
 returned by `GETNEXT` from `utcReplySiteID.0` and `utcReplyGn`. It then reads
 the distinct `utcReplyGn` instances it found and prints the responses.
