@@ -8,8 +8,8 @@ use tools_core::{
     },
     polling::AttemptConfig,
     snmp::{
-        BusinessValue, RawSnmpOidItem, SnmpGetItem, SnmpGetSpec, SnmpOid, SnmpProfile, SnmpSetItem,
-        SnmpSetSpec, SnmpValue,
+        BusinessValue, OidAddressing, RawSnmpOidItem, SnmpGetItem, SnmpGetSpec, SnmpOid,
+        SnmpProfile, SnmpSetItem, SnmpSetSpec, SnmpValue,
     },
 };
 
@@ -26,7 +26,7 @@ fn get_task(name: &str) -> TaskConfig {
         vec![RawSnmpOidItem {
             name: Some("phase".to_string()),
             oid: "stage".to_string(),
-            use_scn: None,
+            addressing: Default::default(),
         }],
     )
     .unwrap();
@@ -49,7 +49,7 @@ fn set_task(name: &str) -> TaskConfig {
             name: Some("binary".to_string()),
             oid: SnmpOid::parse("1.3.6.1.2.1.1.5.0").unwrap(),
             value: SnmpValue::OctetString(vec![0, 128, 255]),
-            use_scn: None,
+            addressing: OidAddressing::Exact,
         }],
     )
     .unwrap();
@@ -110,6 +110,7 @@ fn set_description_retains_binary_values_and_excludes_both_communities() {
     let description = TaskDescription::from(&set_task("write value"));
     let record = serde_json::to_value(&description).unwrap();
     assert_no_credentials(&record);
+    assert_eq!(record["scenario"]["SnmpSet"]["sets"][0]["addressing"], "exact");
     assert_eq!(
         record["scenario"]["SnmpSet"]["sets"][0]["value"],
         json!({
@@ -132,6 +133,7 @@ fn set_description_retains_binary_values_and_excludes_both_communities() {
     assert_eq!(target, "127.0.0.2:1162".parse().unwrap());
     assert_eq!(profile, Some(SnmpProfile::PotokUg405));
     assert_eq!(sets[0].oid.to_string(), "1.3.6.1.2.1.1.5.0");
+    assert_eq!(sets[0].addressing, OidAddressing::Exact);
     assert_eq!(schedule, PollSchedule::fixed_rate(Duration::from_millis(250)).unwrap());
     assert_eq!(attempt.retries(), 1);
 }
@@ -209,7 +211,7 @@ fn task_snapshot_describes_custom_requests_and_owns_its_configuration() {
             name: Some("custom".to_string()),
             oid: SnmpOid::parse("1.3.6.1.4.1.999.123.0").unwrap(),
             parser: Some(|_| Ok(BusinessValue::Text("parsed".to_string()))),
-            use_scn: None,
+            addressing: Default::default(),
         }],
     );
     let config = TaskConfig::try_new(

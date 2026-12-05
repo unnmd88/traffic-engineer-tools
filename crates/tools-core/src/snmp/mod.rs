@@ -8,13 +8,16 @@
 //! `execute()` then sends the requested GET or SET. For periodic requests,
 //! prepare once before the loop.
 //!
+//! Each item uses [`OidAddressing::Profile`] by default in text configuration.
+//! In Rust, use `OidAddressing::default()` for the same behavior.
+//!
 //! ## Read the current stage
 //!
 //! This example uses a Swarco test agent on localhost. The profile resolves the
 //! `stage` alias and selects a parser for the response.
 //!
 //! ```no_run
-//! use tools_core::snmp::{RawSnmpOidItem, SnmpGetSpec, prepare_get};
+//! use tools_core::snmp::{OidAddressing, RawSnmpOidItem, SnmpGetSpec, prepare_get};
 //!
 //! #[tokio::main]
 //! async fn main() -> Result<(), tools_core::Error> {
@@ -26,7 +29,7 @@
 //!         vec![RawSnmpOidItem {
 //!             name: None,
 //!             oid: "stage".into(),
-//!             use_scn: None,
+//!             addressing: OidAddressing::Profile,
 //!         }],
 //!     )?;
 //!     let request = prepare_get(spec, Default::default()).await?;
@@ -46,7 +49,7 @@
 //! full instance OID and sends the text `Lab` as hexadecimal octets.
 //!
 //! ```no_run
-//! use tools_core::snmp::{RawSnmpSetItem, SnmpSetSpec, prepare_set};
+//! use tools_core::snmp::{OidAddressing, RawSnmpSetItem, SnmpSetSpec, prepare_set};
 //!
 //! #[tokio::main]
 //! async fn main() -> Result<(), tools_core::Error> {
@@ -61,7 +64,7 @@
 //!             oid: "1.3.6.1.2.1.1.4.0".into(),
 //!             value: "4c 61 62".into(),
 //!             value_type: Some("octet_string".into()),
-//!             use_scn: None,
+//!             addressing: OidAddressing::Exact,
 //!         }],
 //!     )?;
 //!     let request = prepare_set(spec, Default::default()).await?;
@@ -116,7 +119,7 @@ pub use prepare::{SnmpRequestOptions, prepare_get, prepare_set};
 pub use prepared::{PreparedGet, PreparedSet};
 pub use profiles::SnmpProfile;
 pub use request::{RawSnmpOidItem, RawSnmpSetItem, SnmpGetSpec, SnmpSetSpec};
-pub use resolve::{SnmpGetItem, SnmpSetItem, encode_set_value};
+pub use resolve::{OidAddressing, SnmpGetItem, SnmpSetItem, encode_set_value};
 pub use response::SnmpGetSample;
 pub use value::{SnmpValue, SnmpValueType};
 pub use varbind::SnmpVarbind;

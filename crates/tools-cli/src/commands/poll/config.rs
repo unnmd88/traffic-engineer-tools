@@ -199,6 +199,8 @@ impl TryFrom<TaskConfigDto> for InitialTask {
 
 #[cfg(test)]
 mod tests {
+    use tools_core::snmp::OidAddressing;
+
     use super::*;
 
     #[test]
@@ -250,12 +252,16 @@ tasks:
       retry_delay: 200ms
     query:
       query_type: snmpget
+      profile: potok_ug405
       host: 127.0.0.1
       port: 1161
       community: public
       oids:
-        - oid: 1.3.6.1.4.1.1618.3.7.2.11.2
-          use_scn: true
+        - oid: stage
+        - oid: 1.3.6.1.4.1.32473.42
+          addressing: with_scn
+        - oid: operation_mode
+          addressing: profile
   - name: T-2
     interval: 5s
     schedule: fixed_rate
@@ -272,9 +278,9 @@ tasks:
       community: private
       community_r: public
       oids:
-        - oid: set_stage
+        - oid: 1.3.6.1.4.1.13267.3.2.4.2.1.5
           value: "3"
-          use_scn: false
+          addressing: exact
 "#;
 
         let config = load_from_yaml(yaml).unwrap();
@@ -289,7 +295,9 @@ tasks:
         };
         assert_eq!(spec.request().port(), 1161);
         assert!(spec.request().scn().is_none());
-        assert_eq!(spec.request().oids()[0].use_scn, Some(true));
+        assert_eq!(spec.request().oids()[0].addressing, OidAddressing::Profile);
+        assert_eq!(spec.request().oids()[1].addressing, OidAddressing::WithScn);
+        assert_eq!(spec.request().oids()[2].addressing, OidAddressing::Profile);
         assert_eq!(
             spec.schedule(),
             PollSchedule::FixedDelay {
@@ -312,7 +320,7 @@ tasks:
         assert!(request.scn().is_none());
         assert_eq!(request.community().as_str(), "private");
         assert_eq!(request.community_r().unwrap().as_str(), "public");
-        assert_eq!(request.sets()[0].use_scn, Some(false));
+        assert_eq!(request.sets()[0].addressing, OidAddressing::Exact);
         assert!(matches!(
             &request.sets()[0].value,
             tools_core::snmp::SnmpValue::OctetString(bytes) if bytes == &[4]

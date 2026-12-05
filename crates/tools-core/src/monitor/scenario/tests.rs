@@ -91,7 +91,7 @@ fn request(peer: &UdpSocket, profile: Option<&str>, oid: &str) -> SnmpGetSpec {
         vec![RawSnmpOidItem {
             name: None,
             oid: oid.to_string(),
-            use_scn: None,
+            addressing: Default::default(),
         }],
     )
     .unwrap()
@@ -113,7 +113,7 @@ fn set_request(peer: &UdpSocket, profile: Option<&str>, community_r: Option<&str
             oid: oid.to_string(),
             value: value.to_string(),
             value_type,
-            use_scn: None,
+            addressing: Default::default(),
         }],
     )
     .unwrap()
@@ -715,7 +715,7 @@ async fn set_preparation_with_scalar_oid_skips_scn_discovery() {
             oid: "set_stage".into(),
             value: "3".into(),
             value_type: None,
-            use_scn: None,
+            addressing: Default::default(),
         }],
     )
     .unwrap();

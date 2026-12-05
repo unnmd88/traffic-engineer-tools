@@ -4,7 +4,7 @@
 
 use std::net::SocketAddr;
 
-use tools_core::snmp::{SnmpOid, SnmpSetItem, SnmpSetSpec, SnmpValue, prepare_set};
+use tools_core::snmp::{OidAddressing, SnmpOid, SnmpSetItem, SnmpSetSpec, SnmpValue, prepare_set};
 
 #[tokio::main]
 async fn main() -> Result<(), tools_core::Error> {
@@ -16,7 +16,7 @@ async fn main() -> Result<(), tools_core::Error> {
         name: None,
         oid: SnmpOid::parse("1.3.6.1.2.1.1.4.0")?,
         value: SnmpValue::OctetString(CONTACT.as_bytes().to_vec()),
-        use_scn: None,
+        addressing: OidAddressing::Exact,
     };
 
     // The full instance OID is used as supplied.

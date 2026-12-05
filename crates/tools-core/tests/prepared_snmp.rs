@@ -5,8 +5,8 @@ use tokio::{net::UdpSocket, time::timeout};
 use tools_core::{
     Scn,
     snmp::{
-        BusinessValue, PhaseControlError, RawSnmpOidItem, RawSnmpSetItem, SnmpGetSpec,
-        SnmpPhaseControlSpec, SnmpProfile, SnmpSetSpec, SnmpValue, prepare_get,
+        BusinessValue, OidAddressing, PhaseControlError, RawSnmpOidItem, RawSnmpSetItem,
+        SnmpGetSpec, SnmpPhaseControlSpec, SnmpProfile, SnmpSetSpec, SnmpValue, prepare_get,
         prepare_phase_control, prepare_set,
     },
     stage::Stage,
@@ -15,24 +15,28 @@ use tools_core::{
 const REPLY_STAGE: &str = "1.3.6.1.4.1.13267.3.2.5.1.1.3";
 const REPLY_STAGE_CO1: &str = "1.3.6.1.4.1.13267.3.2.5.1.1.3.1.3.67.79.49";
 const SITE_ID: &str = "1.3.6.1.4.1.13267.3.2.5.1.1.2.0";
+const OPERATION_MODE_BASE: &str = "1.3.6.1.4.1.13267.3.2.4.1";
 const OPERATION_MODE: &str = "1.3.6.1.4.1.13267.3.2.4.1.0";
 const TAKE_OVER_CO1: &str = "1.3.6.1.4.1.13267.3.2.4.2.1.15.1.3.67.79.49";
 const FORCE_CO1: &str = "1.3.6.1.4.1.13267.3.2.4.2.1.5.1.3.67.79.49";
 const SWARCO_PHASE_COMMAND: &str = "1.3.6.1.4.1.1618.3.7.2.11.1.0";
 
 #[tokio::test]
-async fn prepared_get_skips_discovery_for_an_explicitly_unindexed_base() {
+async fn exact_get_preserves_known_bases_and_skips_scn_discovery() {
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let spec = SnmpGetSpec::from_raw(
         "127.0.0.1".into(),
         peer.local_addr().unwrap().port(),
         "read".into(),
         Some("potok_ug405".into()),
-        vec![RawSnmpOidItem {
-            name: None,
-            oid: REPLY_STAGE.into(),
-            use_scn: Some(false),
-        }],
+        [REPLY_STAGE, OPERATION_MODE_BASE]
+            .into_iter()
+            .map(|oid| RawSnmpOidItem {
+                name: None,
+                oid: oid.into(),
+                addressing: OidAddressing::Exact,
+            })
+            .collect(),
     )
     .unwrap();
 
@@ -48,13 +52,20 @@ async fn prepared_get_skips_discovery_for_an_explicitly_unindexed_base() {
                     &sample.value,
                     Some(BusinessValue::StageUg405 { number, .. }) if *number == Stage::new(1)
                 ));
+                assert_eq!(samples[1].oid.to_string(), OPERATION_MODE_BASE);
             },
             exchange(
                 &peer,
                 b"read",
                 PduType::GetRequest,
-                &[(REPLY_STAGE, Value::Null)],
-                |response| response.varbinds[0].value = Value::OctetString(vec![1].into()),
+                &[
+                    (REPLY_STAGE, Value::Null),
+                    (OPERATION_MODE_BASE, Value::Null)
+                ],
+                |response| {
+                    response.varbinds[0].value = Value::OctetString(vec![1].into());
+                    response.varbinds[1].value = Value::Integer(3);
+                },
             ),
         );
     })
@@ -77,11 +88,11 @@ async fn check_prepared_get_with_scn(scn: Option<Scn>) {
     const UNKNOWN_CO1: &str = "1.3.6.1.4.1.32473.42.1.3.67.79.49";
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let items = [
-        (REPLY_STAGE, None),
-        (UNKNOWN_BASE, Some(true)),
-        (REPLY_STAGE_CO1, Some(true)),
-        ("operation-mode", Some(false)),
-        (UNKNOWN_BASE, None),
+        (REPLY_STAGE, OidAddressing::Profile),
+        (UNKNOWN_BASE, OidAddressing::WithScn),
+        (REPLY_STAGE_CO1, OidAddressing::Profile),
+        ("operation-mode", OidAddressing::Profile),
+        (UNKNOWN_BASE, OidAddressing::Profile),
     ];
     let mut spec = SnmpGetSpec::from_raw(
         "127.0.0.1".into(),
@@ -90,10 +101,10 @@ async fn check_prepared_get_with_scn(scn: Option<Scn>) {
         Some("potok_ug405".into()),
         items
             .into_iter()
-            .map(|(oid, use_scn)| RawSnmpOidItem {
+            .map(|(oid, addressing)| RawSnmpOidItem {
                 name: None,
                 oid: oid.into(),
-                use_scn,
+                addressing,
             })
             .collect(),
     )
@@ -174,7 +185,7 @@ async fn prepared_set_skips_discovery_but_uses_the_profile_encoder() {
             oid: FORCE_BASE.into(),
             value: "3".into(),
             value_type: None,
-            use_scn: Some(false),
+            addressing: OidAddressing::Exact,
         }],
     )
     .unwrap();
@@ -215,7 +226,7 @@ async fn prepared_set_discovers_scn_with_read_community_then_writes_with_write_c
             oid: "set_stage".into(),
             value: "3".into(),
             value_type: None,
-            use_scn: None,
+            addressing: OidAddressing::WithScn,
         }],
     )
     .unwrap();
@@ -285,7 +296,7 @@ async fn check_prepared_peek_set_with_scn(scn: Option<Scn>) {
             oid: oid.into(),
             value: value.into(),
             value_type: None,
-            use_scn: None,
+            addressing: Default::default(),
         })
         .collect(),
     )

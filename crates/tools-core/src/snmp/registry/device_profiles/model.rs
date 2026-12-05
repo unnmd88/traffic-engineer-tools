@@ -140,7 +140,9 @@ impl ObjectMatch {
 impl ScnIndex {
     pub(in crate::snmp) fn encode(self, scn: &Scn) -> Result<SnmpOid, SnmpError> {
         match self {
-            Self::UtcNow => SnmpOid::parse(&scn.to_utc_index())
+            // These arcs form an index relative to the object OID.
+            Self::UtcNow => Oid::parse(&scn.to_utc_index())
+                .map(SnmpOid::new)
                 .map_err(|error| SnmpError::ResolveOid(error.to_string())),
         }
     }

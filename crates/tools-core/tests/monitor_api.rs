@@ -160,7 +160,7 @@ async fn one_registered_task_can_start_again_with_a_different_limit() {
         vec![RawSnmpOidItem {
             name: None,
             oid: "1.3.6.1.2.1.1.1.0".to_string(),
-            use_scn: None,
+            addressing: Default::default(),
         }],
     )
     .unwrap();
@@ -261,7 +261,7 @@ fn task_requiring_scn(target: SocketAddr, attempt: AttemptConfig) -> TaskConfig 
         vec![RawSnmpOidItem {
             name: None,
             oid: "stage".to_string(),
-            use_scn: None,
+            addressing: Default::default(),
         }],
     )
     .unwrap();

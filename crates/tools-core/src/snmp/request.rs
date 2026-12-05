@@ -9,7 +9,7 @@ use super::{
     community::Community,
     oid::SnmpOid,
     profiles::SnmpProfile,
-    resolve::{SnmpGetItem, SnmpSetItem, encode_set_value},
+    resolve::{OidAddressing, SnmpGetItem, SnmpSetItem, encode_set_value},
 };
 
 /// A GET item from text input.
@@ -18,16 +18,11 @@ use super::{
 pub struct RawSnmpOidItem {
     /// Optional label for the result.
     pub name: Option<String>,
-    /// Numeric OID or an alias from the selected profile.
+    /// Numeric OID or a profile alias. [`OidAddressing::Exact`] requires a numeric OID.
     pub oid: String,
-    /// Omit to use the profile's addressing rules for a known object.
-    ///
-    /// `false` keeps a known SCN-indexed base OID as supplied. `true` requests
-    /// indexing for an unknown base OID when an SCN-capable profile is selected.
-    /// Preparation fails if the selected profile does not support that indexing.
-    /// Scalar, fixed, and already indexed OIDs keep their normal addressing.
-    /// Without a profile, numeric OIDs are sent as supplied.
-    pub use_scn: Option<bool>,
+    /// How to resolve the address. Defaults to [`OidAddressing::Profile`].
+    #[serde(default)]
+    pub addressing: OidAddressing,
 }
 
 /// A SET item and its value from text input.
@@ -36,15 +31,16 @@ pub struct RawSnmpOidItem {
 pub struct RawSnmpSetItem {
     /// Optional label for the item.
     pub name: Option<String>,
-    /// Numeric OID or an alias from the selected profile.
+    /// Numeric OID or a profile alias. [`OidAddressing::Exact`] requires a numeric OID.
     pub oid: String,
     /// Value to encode. An explicit `octet_string` type expects hexadecimal bytes.
     pub value: String,
     /// SNMP value type. Omit it to use the profile's encoder for this OID.
     #[serde(alias = "syntax")]
     pub value_type: Option<String>,
-    /// Overrides SCN indexing. See [`RawSnmpOidItem::use_scn`].
-    pub use_scn: Option<bool>,
+    /// How to resolve the address. Defaults to [`OidAddressing::Profile`].
+    #[serde(default)]
+    pub addressing: OidAddressing,
 }
 
 /// Target and items for a GET. Pass it to [`crate::snmp::prepare_get`].
@@ -110,12 +106,12 @@ impl SnmpGetSpec {
             .into_iter()
             .enumerate()
             .map(|(pos, raw)| {
-                let oid = lookup_oid(&raw.oid, profile.as_ref(), pos)?;
+                let oid = lookup_oid(&raw.oid, profile.as_ref(), raw.addressing, pos)?;
                 Ok(SnmpGetItem {
                     name: raw.name,
                     oid,
                     parser: None,
-                    use_scn: raw.use_scn,
+                    addressing: raw.addressing,
                 })
             })
             .collect::<Result<Vec<_>, SnmpQueryError>>()?;
@@ -223,7 +219,7 @@ impl SnmpSetSpec {
             .into_iter()
             .enumerate()
             .map(|(pos, raw)| {
-                let oid = lookup_oid(&raw.oid, profile.as_ref(), pos)?;
+                let oid = lookup_oid(&raw.oid, profile.as_ref(), raw.addressing, pos)?;
                 let value =
                     encode_set_value(&oid, &raw.value, raw.value_type.as_deref(), profile.as_ref())
                         .map_err(|e| SnmpQueryError::Other(e.to_string()))?;
@@ -231,7 +227,7 @@ impl SnmpSetSpec {
                     name: raw.name,
                     oid,
                     value,
-                    use_scn: raw.use_scn,
+                    addressing: raw.addressing,
                 })
             })
             .collect::<Result<Vec<_>, SnmpQueryError>>()?;
@@ -324,14 +320,22 @@ fn parse_profile(profile: Option<String>) -> Result<Option<SnmpProfile>, SnmpQue
 fn lookup_oid(
     raw: &str,
     profile: Option<&SnmpProfile>,
+    addressing: OidAddressing,
     pos: usize,
 ) -> Result<SnmpOid, SnmpQueryError> {
+    let raw = raw.trim();
+    if addressing == OidAddressing::Exact || SnmpOid::looks_numeric(raw) {
+        return SnmpOid::parse(raw).map_err(|_| SnmpQueryError::InvalidSnmpOid {
+            pos,
+            oid: raw.to_string(),
+        });
+    }
     match profile {
         Some(p) => p.resolve_oid(raw).map_err(|e| match e {
             ParseError::UnknownAlias { alias } => SnmpQueryError::UnknownAlias { pos, alias },
             e => SnmpQueryError::Other(e.to_string()),
         }),
-        None => SnmpOid::parse(raw.trim()).map_err(|_| SnmpQueryError::SnmpProfileMustBeProvided {
+        None => Err(SnmpQueryError::SnmpProfileMustBeProvided {
             message: "SNMP profile is required for auto search oid by name".to_string(),
         }),
     }
@@ -346,7 +350,7 @@ mod tests {
         RawSnmpOidItem {
             name: None,
             oid: oid.to_string(),
-            use_scn: None,
+            addressing: Default::default(),
         }
     }
 
@@ -397,13 +401,68 @@ mod tests {
         assert!(matches!(err, SnmpQueryError::SnmpProfileMustBeProvided { .. }));
     }
 
+    #[test]
+    fn exact_addressing_requires_numeric_input() {
+        let error = SnmpGetSpec::from_raw(
+            "127.0.0.1".into(),
+            161,
+            "public".into(),
+            Some("potok_ug405".into()),
+            vec![RawSnmpOidItem {
+                addressing: OidAddressing::Exact,
+                ..raw("stage")
+            }],
+        )
+        .unwrap_err();
+        assert!(matches!(error, SnmpQueryError::InvalidSnmpOid { pos: 0, oid } if oid == "stage"));
+    }
+
     fn raw_set(oid: &str, value: &str) -> RawSnmpSetItem {
         RawSnmpSetItem {
             name: None,
             oid: oid.to_string(),
             value: value.to_string(),
             value_type: None,
-            use_scn: None,
+            addressing: Default::default(),
+        }
+    }
+
+    #[test]
+    fn malformed_numeric_oids_report_their_position_with_or_without_a_profile() {
+        let valid_oid = ".1.3.6.1.2.1.1.1.0";
+        let too_long = format!("1.3{}", ".0".repeat(async_snmp::oid::MAX_OID_LEN - 1));
+        for profile in [None, Some("potok_ug405")] {
+            for oid in ["", ".", "1", "3.0", "1.40", "1.3..6", &too_long] {
+                let get_error = SnmpGetSpec::from_raw(
+                    "127.0.0.1".into(),
+                    161,
+                    "public".into(),
+                    profile.map(str::to_string),
+                    vec![raw(valid_oid), raw(oid)],
+                )
+                .unwrap_err();
+                let set_error = SnmpSetSpec::from_raw(
+                    "127.0.0.1".into(),
+                    161,
+                    None,
+                    "private".into(),
+                    profile.map(str::to_string),
+                    vec![
+                        RawSnmpSetItem {
+                            value_type: Some("integer".into()),
+                            ..raw_set(valid_oid, "1")
+                        },
+                        raw_set(oid, "1"),
+                    ],
+                )
+                .unwrap_err();
+                for error in [get_error, set_error] {
+                    assert!(matches!(
+                        error,
+                        SnmpQueryError::InvalidSnmpOid { pos: 1, oid: input } if input == oid
+                    ));
+                }
+            }
         }
     }
 
@@ -420,7 +479,7 @@ mod tests {
                 oid: "1.3.6.1.4.1.999.1.0".to_string(),
                 value: "0x01".to_string(),
                 value_type: Some("octet_string".to_string()),
-                use_scn: None,
+                addressing: Default::default(),
             }],
         )
         .unwrap();
@@ -489,7 +548,7 @@ mod tests {
                 oid: oid.clone(),
                 name: Some("custom".to_string()),
                 parser: Some(|_| Ok(BusinessValue::Text("custom parser".to_string()))),
-                use_scn: None,
+                addressing: Default::default(),
             }],
         );
 
@@ -511,7 +570,7 @@ mod tests {
             vec![RawSnmpOidItem {
                 name: Some("stage".to_string()),
                 oid: "stage".to_string(),
-                use_scn: None,
+                addressing: Default::default(),
             }],
         )
         .unwrap();
@@ -523,7 +582,7 @@ mod tests {
                 oid: SnmpProfile::PotokUg405.resolve_oid("stage").unwrap(),
                 name: Some("stage".to_string()),
                 parser: None,
-                use_scn: None,
+                addressing: Default::default(),
             }],
         );
 
@@ -555,7 +614,7 @@ mod tests {
                 oid: SnmpProfile::PotokUg405.resolve_oid("set_stage").unwrap(),
                 name: None,
                 value: SnmpValue::OctetString(vec![4]),
-                use_scn: None,
+                addressing: Default::default(),
             }],
         )
         .unwrap();
@@ -593,7 +652,7 @@ mod tests {
                     oid: SnmpOid::parse("1.3.6.1.4.1.999.1.0").unwrap(),
                     name: None,
                     value,
-                    use_scn: None,
+                    addressing: Default::default(),
                 }],
             )
             .unwrap();
@@ -626,13 +685,13 @@ mod tests {
                         oid: oid.clone(),
                         name: None,
                         value: SnmpValue::Integer(1),
-                        use_scn: None,
+                        addressing: Default::default(),
                     },
                     SnmpSetItem {
                         oid,
                         name: None,
                         value,
-                        use_scn: None,
+                        addressing: Default::default(),
                     },
                 ],
             )
@@ -685,7 +744,7 @@ mod tests {
                 oid: "1.3.6.1.4.1.999.1.0".to_string(),
                 value: "6".to_string(),
                 value_type: Some("time_ticks".to_string()),
-                use_scn: None,
+                addressing: Default::default(),
             }],
         )
         .unwrap_err();

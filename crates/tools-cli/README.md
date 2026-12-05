@@ -40,6 +40,16 @@ defaults to 512 messages. Polling continues, and the dashboard retries snapshot
 requests as space becomes available. The monitor logs backlog warnings. See
 [`examples/poll.yaml`](examples/poll.yaml) for a minimal configuration.
 
+Each item under `query.oids` has an optional `addressing` field for SNMP GET and SET.
+
+- `profile` is the default. The profile resolves aliases and adds any required
+  index to known base OIDs. Explicit instances and unknown numeric OIDs keep
+  their address.
+- `exact` sends the supplied numeric OID unchanged. Include `.0` when the
+  query targets a scalar instance.
+- `with_scn` appends an SCN index to a base OID and requires an SCN-capable
+  profile. Put a known SCN in `query.scn` to supply it directly.
+
 ### `to-scn` / `from-scn` — SCN conversion
 
 `to-scn` converts an ASCII Site Control Number (SCN) to its SNMP UTC table

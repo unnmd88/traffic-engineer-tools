@@ -39,7 +39,7 @@ pub async fn prepare_get(
 ) -> Result<PreparedGet, SnmpError> {
     let (target, community, profile, scn, items) = spec.into_parts();
     tracing::info!("Planning SNMP GET OIDs");
-    let plan = resolve::plan_get(profile, items);
+    let plan = resolve::plan_get(profile, items)?;
 
     tracing::info!("Creating SNMP read client");
     let client = connect(target.ip(), target.port(), community, options).await?;
@@ -68,7 +68,7 @@ pub async fn prepare_set(
 ) -> Result<PreparedSet, SnmpError> {
     let (target, community_r, community_w, profile, scn, items) = spec.into_parts();
     tracing::info!("Planning SNMP SET OIDs");
-    let plan = resolve::plan_set(profile, items);
+    let plan = resolve::plan_set(profile, items)?;
 
     tracing::info!("Creating SNMP write client");
     let client = connect(target.ip(), target.port(), community_w, options).await?;

@@ -19,10 +19,16 @@ pub enum SnmpProfile {
 
 impl SnmpProfile {
     /// Returns the supplied numeric OID or resolves an object name to its base OID.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a numeric OID is invalid or the profile has no matching name.
     pub fn resolve_oid(&self, raw: &str) -> Result<SnmpOid, ParseError> {
         let raw = raw.trim();
-        if let Ok(oid) = SnmpOid::parse(raw) {
-            return Ok(oid);
+        if SnmpOid::looks_numeric(raw) {
+            return SnmpOid::parse(raw).map_err(|_| ParseError::InvalidOid {
+                oid: raw.to_string(),
+            });
         }
 
         builtin_profile(*self)

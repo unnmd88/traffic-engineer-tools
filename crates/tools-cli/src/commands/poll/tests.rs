@@ -22,7 +22,7 @@ async fn both_renderers_display_task_configuration_and_run_limits() {
             name: Some("phase-read".to_string()),
             oid: SnmpOid::parse("1.3.6.1.4.1.999.123.0").unwrap(),
             parser: None,
-            use_scn: None,
+            addressing: Default::default(),
         }],
     );
     let set = SnmpSetSpec::try_new(
@@ -34,7 +34,7 @@ async fn both_renderers_display_task_configuration_and_run_limits() {
             name: Some("phase-write".to_string()),
             oid: SnmpOid::parse("1.3.6.1.4.1.999.124.0").unwrap(),
             value: SnmpValue::Integer(7),
-            use_scn: None,
+            addressing: Default::default(),
         }],
     )
     .unwrap();

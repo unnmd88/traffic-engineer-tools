@@ -1,4 +1,4 @@
-use derive_more::{AsRef, Constructor, Deref, Display};
+use derive_more::{Constructor, Display};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::snmp::SnmpError;
@@ -20,9 +20,28 @@ impl<'de> Deserialize<'de> for SnmpOid {
 }
 
 impl SnmpOid {
+    /// Parses an absolute numeric OID, with an optional leading dot.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SnmpError::InvalidOid`] if the syntax, arc values, or length are invalid.
     pub fn parse(s: &str) -> Result<Self, SnmpError> {
         let inner = async_snmp::Oid::parse(s).map_err(|_| SnmpError::InvalidOid(s.to_string()))?;
-        Ok(Self(inner))
+        let oid = Self(inner);
+        oid.validate()
+            .map_err(|_| SnmpError::InvalidOid(s.to_string()))?;
+        Ok(oid)
+    }
+
+    pub(super) fn looks_numeric(s: &str) -> bool {
+        s.is_empty() || s.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '+' | '-'))
+    }
+
+    pub(super) fn validate(&self) -> Result<(), SnmpError> {
+        if self.0.len() < 2 || self.0.validate_all().is_err() {
+            return Err(SnmpError::InvalidOid(self.to_string()));
+        }
+        Ok(())
     }
 
     pub fn inner(&self) -> &async_snmp::Oid {

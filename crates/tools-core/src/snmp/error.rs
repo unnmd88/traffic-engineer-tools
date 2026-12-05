@@ -52,6 +52,12 @@ pub enum ParseError {
     InvalidType { expected: String, actual: String },
     #[error("{name} can`t be empty")]
     CantBeEmpty { name: String },
+    /// The input looks like a numeric OID but is malformed.
+    #[error("invalid numeric OID: '{oid}'")]
+    InvalidOid {
+        /// The supplied numeric OID.
+        oid: String,
+    },
     #[error("unknown alias: '{alias}'")]
     UnknownAlias { alias: String },
     #[error("{message}")]

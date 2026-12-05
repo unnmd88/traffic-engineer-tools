@@ -30,15 +30,25 @@ color, for example `GREEN restGreen`.
 [OID definitions](crates/tools-core/src/snmp/registry/device_profiles/profiles.rs) ·
 [Swarco group states](crates/tools-core/src/snmp/group_state_swarco.rs)
 
-SNMP GET and SET preparation builds an OID resolution plan before obtaining the
-site identifier. Each item in the plan carries either a complete instance OID
-or a base OID that needs an SCN, alongside its GET parser or SET value.
-Scalar and fixed-index definitions receive their index during planning.
-An explicit instance keeps its address and can use the profile's parser or
-encoder. Known SCN-indexed bases are indexed by default. Per-item
-`use_scn: false` keeps a known SCN-indexed base unchanged. With an SCN-capable
-profile, `use_scn: true` indexes an otherwise unknown base. Without a profile
-numeric OIDs are sent as supplied.
+Text request input validates numeric OIDs and reports malformed OIDs at their
+item position. SNMP GET and SET preparation builds an OID resolution plan before
+obtaining the site identifier. Planning validates the input OIDs. Each item in
+the plan carries either a complete instance OID or a base OID that needs an SCN,
+alongside its GET parser or SET value.
+
+Each GET or SET item selects its `OidAddressing` mode through `addressing` in YAML.
+
+- `profile` is the default. It applies the profile's rule to a known scalar,
+  fixed-index, or SCN-indexed base. Explicit instances and unknown OIDs keep
+  their address. Without a profile, numeric OIDs are sent as supplied.
+- `exact` sends the supplied numeric OID unchanged.
+- `with_scn` appends an SCN index to a base. It requires an SCN-capable profile.
+  Planning rejects known instances and known bases with a different indexing rule
+  before a client is opened. For an unknown OID, the caller must supply its base.
+
+Matched objects supply GET parsers or SET encoders independently of addressing.
+Preparation validates the complete OIDs after applying the address rules and
+any SCN suffix.
 [OID resolution](crates/tools-core/src/snmp/resolve.rs)
 
 Applications can call `snmp::prepare_get` or `snmp::prepare_set` with a
