@@ -24,6 +24,13 @@ let parsed = Scn::from_utc_index(".1.3.65.66.67").unwrap();
 assert_eq!(parsed, s);
 ```
 
+Run the conversion example to print the SCN in all supported formats, including
+the UTC index to append to an OID in a MIB browser. [Example source](examples/features/scn.rs)
+
+```bash
+cargo run -p tools-core --example scn -- str CO101
+```
+
 ### Direct SNMP requests
 
 The [SNMP module guide](mod@crate::snmp) shows how to describe, prepare, and execute a GET
@@ -35,7 +42,7 @@ Use `potok_log::process_snmp_agent_log` to annotate a log and collect SCN counts
 the timestamp range, and processing issues in one pass.
 
 The example reads an original Potok v1 or v2 log and writes the annotated log
-to standard output. [Example source](examples/potok_log.rs)
+to standard output. [Example source](examples/features/potok_log.rs)
 
 ```bash
 cargo run -p tools-core --example potok_log -- input.log > annotated.log
@@ -54,7 +61,12 @@ assert!(subscription.snapshot.tasks.is_empty());
 Use `add_initial_task` to register one task and obtain its ID. Use
 `add_initial_tasks` to register a list of `(TaskConfig, RunLimit)` pairs and
 obtain the IDs in input order. Call `spawn` from a Tokio runtime to start the
-monitor and its initial tasks. See the full [async launch example](examples/monitor.rs).
+monitor and its initial tasks. The example runs a repeating GET against a local
+SNMP agent on port 161. [Example source](examples/features/monitor.rs)
+
+```bash
+cargo run -p tools-core --example monitor
+```
 
 On a running monitor, `handle.register_task(config).await?` registers an idle
 task for a later `start_task`. Call `handle.add_and_start_task(config, limit).await?`

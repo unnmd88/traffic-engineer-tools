@@ -89,7 +89,7 @@ versioned header identifies reports that should be rejected on input.
 `-` selects stdin and `-o -` streams the annotated body to stdout. The CLI
 prints the summary and destination to stderr.
 [Log processor](crates/tools-core/src/potok_log/snmp_agent.rs) ·
-[Library example](crates/tools-core/examples/potok_log.rs) ·
+[Library example](crates/tools-core/examples/features/potok_log.rs) ·
 [CLI command](crates/tools-cli/src/commands/potok_log.rs)
 
 ## Monitor

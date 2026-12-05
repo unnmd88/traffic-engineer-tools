@@ -55,7 +55,7 @@ a design decision remain proposals rather than accepted API changes.
 
 - [x] Flatten scenario construction: `ScenarioSpec::snmp_get` / `snmp_set`.
 - [x] Own schedule validation: `PollSchedule::fixed_delay` / `fixed_rate` returning `Result`.
-- [x] Canonical consumer example `examples/monitor.rs` + doctest on `Monitor`.
+- [x] Canonical consumer example `examples/features/monitor.rs` + doctest on `Monitor`.
 - [ ] Unify `Scn` trim rule: text constructors (`from_str`, `from_dotted`, `from_scn_index`,
       `from_utc_index`) trim whitespace; `from_bytes` stays exact. Today `from_dotted` does not trim.
 - [ ] Remove dead `ScnError::InvalidPrefix` (declared and mentioned in docs, never returned).
