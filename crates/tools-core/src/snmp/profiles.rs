@@ -96,7 +96,7 @@ mod tests {
     }
 
     #[test]
-    fn aliases_are_unique_within_profile() {
+    fn aliases_are_unique_and_resolvable_within_profile() {
         let profiles = [
             SnmpProfile::Swarco,
             SnmpProfile::PotokS,
@@ -115,6 +115,11 @@ mod tests {
                 for alias in object.aliases {
                     let key = alias.trim().to_lowercase();
                     assert!(seen.insert(key), "duplicate alias '{alias}' in profile {profile:?}");
+                    assert!(
+                        matches!(profile.resolve_oid(alias), Ok(oid) if oid == object.base_oid()),
+                        "alias '{alias}' does not resolve to {} in profile {profile:?}",
+                        object.mib_name,
+                    );
                 }
             }
         }

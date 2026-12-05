@@ -2,9 +2,11 @@
 //!
 //! Create a [GET specification](SnmpGetSpec) or a [SET specification](SnmpSetSpec)
 //! to describe the operation. Use [`prepare_get`] or [`prepare_set`] to open the
-//! client and resolve the instance OIDs. Preparation reads the controller's site
-//! identifier (SCN) if an OID needs it. Each call to `execute()` then sends the
-//! requested GET or SET. For periodic requests, prepare once before the loop.
+//! client and resolve the instance OIDs. If an OID needs a site identifier (SCN),
+//! preparation uses the value supplied with [`SnmpGetSpec::with_scn`] or
+//! [`SnmpSetSpec::with_scn`], or reads it from the controller. Each call to
+//! `execute()` then sends the requested GET or SET. For periodic requests,
+//! prepare once before the loop.
 //!
 //! ## Read the current stage
 //!

@@ -47,7 +47,7 @@ pub(in crate::snmp) static UG405_MODE: ProfileObject = ProfileObject {
 
 pub(in crate::snmp) static UG405_TAKE_OVER: ProfileObject = ProfileObject {
     mib_name: "utcControlTO",
-    aliases: &["to", " to_bit"],
+    aliases: &["to", "to_bit"],
     description: "This facility shall allow control to be accepted from a remote source.\nWhile the TO bit is set to logic 0 (inactive condition) the controller\nshall ignore the control bits specified in an associated works specification.\nWhere an ancillary MOVA unit is specified and control is via the UTC\ninterface, control shall only be operational when the Take Over bit\n(logic condition 1) is present",
     address: Address::WithScn {
         base: &[1, 3, 6, 1, 4, 1, 13267, 3, 2, 4, 2, 1, 15],

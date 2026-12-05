@@ -2,6 +2,8 @@ use std::net::{IpAddr, SocketAddr};
 
 use serde::Deserialize;
 
+use crate::Scn;
+
 use super::{
     ParseError, SnmpQueryError,
     community::Community,
@@ -49,6 +51,7 @@ pub struct RawSnmpSetItem {
 #[derive(Debug, Clone)]
 pub struct SnmpGetSpec {
     profile: Option<SnmpProfile>,
+    scn: Option<Scn>,
     host: IpAddr,
     port: u16,
     community: Community,
@@ -59,6 +62,7 @@ pub struct SnmpGetSpec {
 #[derive(Debug, Clone)]
 pub struct SnmpSetSpec {
     profile: Option<SnmpProfile>,
+    scn: Option<Scn>,
     host: IpAddr,
     port: u16,
     community: Community,
@@ -75,6 +79,7 @@ impl SnmpGetSpec {
     ) -> Self {
         Self {
             profile,
+            scn: None,
             host: target.ip(),
             port: target.port(),
             community,
@@ -118,6 +123,15 @@ impl SnmpGetSpec {
         Ok(Self::new(SocketAddr::new(host, port), community, profile, oids))
     }
 
+    /// Supplies the site identifier for all items that need an SCN index.
+    ///
+    /// Preparation uses this value in place of SNMP discovery.
+    #[must_use]
+    pub fn with_scn(mut self, scn: Scn) -> Self {
+        self.scn = Some(scn);
+        self
+    }
+
     pub const fn host(&self) -> IpAddr {
         self.host
     }
@@ -134,14 +148,25 @@ impl SnmpGetSpec {
         self.profile
     }
 
+    /// Returns the site identifier supplied for preparation, if any.
+    pub const fn scn(&self) -> Option<&Scn> {
+        self.scn.as_ref()
+    }
+
     pub const fn oids(&self) -> &[SnmpGetItem] {
         self.oids.as_slice()
     }
 
     pub(crate) fn into_parts(
         self,
-    ) -> (IpAddr, u16, Community, Option<SnmpProfile>, Vec<SnmpGetItem>) {
-        (self.host, self.port, self.community, self.profile, self.oids)
+    ) -> (SocketAddr, Community, Option<SnmpProfile>, Option<Scn>, Vec<SnmpGetItem>) {
+        (
+            SocketAddr::new(self.host, self.port),
+            self.community,
+            self.profile,
+            self.scn,
+            self.oids,
+        )
     }
 }
 
@@ -163,6 +188,7 @@ impl SnmpSetSpec {
         }
         Ok(Self {
             profile,
+            scn: None,
             host: target.ip(),
             port: target.port(),
             community: community_w,
@@ -213,6 +239,15 @@ impl SnmpSetSpec {
         Self::try_new(SocketAddr::new(host, port), community_r, community, profile, sets)
     }
 
+    /// Supplies the site identifier for all items that need an SCN index.
+    ///
+    /// Preparation uses this value in place of SNMP discovery.
+    #[must_use]
+    pub fn with_scn(mut self, scn: Scn) -> Self {
+        self.scn = Some(scn);
+        self
+    }
+
     pub const fn host(&self) -> IpAddr {
         self.host
     }
@@ -233,14 +268,33 @@ impl SnmpSetSpec {
         self.profile
     }
 
+    /// Returns the site identifier supplied for preparation, if any.
+    pub const fn scn(&self) -> Option<&Scn> {
+        self.scn.as_ref()
+    }
+
     pub const fn sets(&self) -> &[SnmpSetItem] {
         self.sets.as_slice()
     }
 
     pub(crate) fn into_parts(
         self,
-    ) -> (IpAddr, u16, Option<Community>, Community, Option<SnmpProfile>, Vec<SnmpSetItem>) {
-        (self.host, self.port, self.community_r, self.community, self.profile, self.sets)
+    ) -> (
+        SocketAddr,
+        Option<Community>,
+        Community,
+        Option<SnmpProfile>,
+        Option<Scn>,
+        Vec<SnmpSetItem>,
+    ) {
+        (
+            SocketAddr::new(self.host, self.port),
+            self.community_r,
+            self.community,
+            self.profile,
+            self.scn,
+            self.sets,
+        )
     }
 }
 

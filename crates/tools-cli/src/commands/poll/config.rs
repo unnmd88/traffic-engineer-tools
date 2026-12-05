@@ -1,9 +1,10 @@
 use std::{num::NonZeroU64, path::PathBuf, time::Duration};
 
 use anyhow::Context;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 use tools_core::{
+    Scn,
     error::Error,
     monitor::{
         Monitor, PollSchedule, RawSnmpOidItem, RawSnmpSetItem, RunLimit, ScenarioSpec,
@@ -92,6 +93,8 @@ enum QueryDto {
 struct SnmpGetQueryDto {
     #[serde(default)]
     profile: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_scn")]
+    scn: Option<Scn>,
     host: String,
     #[serde(default = "default_snmp_port")]
     port: u16,
@@ -104,6 +107,8 @@ struct SnmpGetQueryDto {
 struct SnmpSetQueryDto {
     #[serde(default)]
     profile: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_scn")]
+    scn: Option<Scn>,
     host: String,
     #[serde(default = "default_snmp_port")]
     port: u16,
@@ -115,6 +120,14 @@ struct SnmpSetQueryDto {
 
 const fn default_snmp_port() -> u16 {
     161
+}
+
+fn deserialize_scn<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Scn>, D::Error> {
+    Option::<String>::deserialize(deserializer)?
+        .as_deref()
+        .map(Scn::from_str)
+        .transpose()
+        .map_err(|error| serde::de::Error::custom(format_args!("invalid scn ({error})")))
 }
 
 /// Загружает и валидирует задачи из YAML.
@@ -154,12 +167,15 @@ impl TryFrom<TaskConfigDto> for InitialTask {
 
         let scenario = match dto.query {
             QueryDto::SnmpGet(q) => {
-                let request =
+                let mut request =
                     SnmpGetSpec::from_raw(q.host, q.port, q.community, q.profile, q.oids)?;
+                if let Some(scn) = q.scn {
+                    request = request.with_scn(scn);
+                }
                 ScenarioSpec::SnmpGet(SnmpGetScenarioSpec::try_new(request, schedule, attempt)?)
             }
             QueryDto::SnmpSet(q) => {
-                let request = SnmpSetSpec::from_raw(
+                let mut request = SnmpSetSpec::from_raw(
                     q.host,
                     q.port,
                     q.community_r,
@@ -167,6 +183,9 @@ impl TryFrom<TaskConfigDto> for InitialTask {
                     q.profile,
                     q.oids,
                 )?;
+                if let Some(scn) = q.scn {
+                    request = request.with_scn(scn);
+                }
                 ScenarioSpec::SnmpSet(SnmpSetScenarioSpec::try_new(request, schedule, attempt)?)
             }
         };
@@ -269,6 +288,7 @@ tasks:
             panic!("expected SNMP GET scenario");
         };
         assert_eq!(spec.request().port(), 1161);
+        assert!(spec.request().scn().is_none());
         assert_eq!(spec.request().oids()[0].use_scn, Some(true));
         assert_eq!(
             spec.schedule(),
@@ -289,6 +309,7 @@ tasks:
             }
         );
         assert_eq!(request.port(), 1162);
+        assert!(request.scn().is_none());
         assert_eq!(request.community().as_str(), "private");
         assert_eq!(request.community_r().unwrap().as_str(), "public");
         assert_eq!(request.sets()[0].use_scn, Some(false));
@@ -311,6 +332,29 @@ tasks:
         format!(
             "tasks:\n  - name: test\n    interval: {interval}\n    schedule: {schedule}\n    limit: 0\n    attempt_config:\n      timeout: 1s\n      retries: 2\n      retry_delay: 1s\n    query:\n      query_type: snmpget\n      host: 127.0.0.1\n      port: 161\n      community: public\n      oids: []\n"
         )
+    }
+
+    #[test]
+    fn yaml_supplies_scn_to_both_snmp_request_specs() {
+        let yaml = task_yaml("fixed_rate", "1s").replace(
+            "      oids: []",
+            "      profile: potok_ug405\n      scn: CO101\n      oids: []",
+        );
+        let config = load_from_yaml(&yaml).unwrap();
+        let ScenarioSpec::SnmpGet(spec) = config.tasks[0].config.scenario() else {
+            panic!("expected SNMP GET scenario");
+        };
+        assert_eq!(spec.request().scn().map(Scn::as_str), Some("CO101"));
+
+        let config =
+            load_from_yaml(&yaml.replace("query_type: snmpget", "query_type: snmpset")).unwrap();
+        let ScenarioSpec::SnmpSet(spec) = config.tasks[0].config.scenario() else {
+            panic!("expected SNMP SET scenario");
+        };
+        assert_eq!(spec.request().scn().map(Scn::as_str), Some("CO101"));
+
+        let error = load_from_yaml(&yaml.replace("scn: CO101", "scn: ''")).unwrap_err();
+        assert!(error.to_string().contains("invalid scn (String is empty)"), "{error}");
     }
 
     #[test]

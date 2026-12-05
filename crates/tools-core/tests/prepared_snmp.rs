@@ -3,6 +3,7 @@ use std::{net::SocketAddr, time::Duration};
 use async_snmp::{Pdu, PduType, Value, message::CommunityMessage};
 use tokio::{net::UdpSocket, time::timeout};
 use tools_core::{
+    Scn,
     snmp::{
         BusinessValue, PhaseControlError, RawSnmpOidItem, RawSnmpSetItem, SnmpGetSpec,
         SnmpPhaseControlSpec, SnmpProfile, SnmpSetSpec, SnmpValue, prepare_get,
@@ -63,6 +64,15 @@ async fn prepared_get_skips_discovery_for_an_explicitly_unindexed_base() {
 
 #[tokio::test]
 async fn prepared_get_resolves_mixed_oids_with_one_scn_lookup() {
+    check_prepared_get_with_scn(None).await;
+}
+
+#[tokio::test]
+async fn prepared_get_binds_mixed_oids_with_supplied_scn() {
+    check_prepared_get_with_scn(Some(Scn::from_str("CO1").unwrap())).await;
+}
+
+async fn check_prepared_get_with_scn(scn: Option<Scn>) {
     const UNKNOWN_BASE: &str = "1.3.6.1.4.1.32473.42";
     const UNKNOWN_CO1: &str = "1.3.6.1.4.1.32473.42.1.3.67.79.49";
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -73,7 +83,7 @@ async fn prepared_get_resolves_mixed_oids_with_one_scn_lookup() {
         ("operation-mode", Some(false)),
         (UNKNOWN_BASE, None),
     ];
-    let spec = SnmpGetSpec::from_raw(
+    let mut spec = SnmpGetSpec::from_raw(
         "127.0.0.1".into(),
         peer.local_addr().unwrap().port(),
         "read".into(),
@@ -88,6 +98,10 @@ async fn prepared_get_resolves_mixed_oids_with_one_scn_lookup() {
             .collect(),
     )
     .unwrap();
+    let needs_discovery = scn.is_none();
+    if let Some(scn) = scn {
+        spec = spec.with_scn(scn);
+    }
 
     timeout(Duration::from_secs(3), async {
         tokio::join!(
@@ -106,16 +120,19 @@ async fn prepared_get_resolves_mixed_oids_with_one_scn_lookup() {
                 assert_eq!(samples[4].oid.to_string(), UNKNOWN_BASE);
             },
             async {
-                exchange(
-                    &peer,
-                    b"read",
-                    PduType::GetRequest,
-                    &[(SITE_ID, Value::Null)],
-                    |response| {
-                        response.varbinds[0].value = Value::OctetString(b"CO1".as_slice().into())
-                    },
-                )
-                .await;
+                if needs_discovery {
+                    exchange(
+                        &peer,
+                        b"read",
+                        PduType::GetRequest,
+                        &[(SITE_ID, Value::Null)],
+                        |response| {
+                            response.varbinds[0].value =
+                                Value::OctetString(b"CO1".as_slice().into())
+                        },
+                    )
+                    .await;
+                }
                 exchange(
                     &peer,
                     b"read",
@@ -241,8 +258,17 @@ async fn prepared_set_discovers_scn_with_read_community_then_writes_with_write_c
 
 #[tokio::test]
 async fn prepared_set_binds_peek_control_oids_from_one_getnext() {
+    check_prepared_peek_set_with_scn(None).await;
+}
+
+#[tokio::test]
+async fn prepared_set_binds_peek_control_oids_with_supplied_scn() {
+    check_prepared_peek_set_with_scn(Some(Scn::from_str("CO1").unwrap())).await;
+}
+
+async fn check_prepared_peek_set_with_scn(scn: Option<Scn>) {
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let spec = SnmpSetSpec::from_raw(
+    let mut spec = SnmpSetSpec::from_raw(
         "127.0.0.1".into(),
         peer.local_addr().unwrap().port(),
         Some("read".into()),
@@ -264,6 +290,10 @@ async fn prepared_set_binds_peek_control_oids_from_one_getnext() {
         .collect(),
     )
     .unwrap();
+    let needs_discovery = scn.is_none();
+    if let Some(scn) = scn {
+        spec = spec.with_scn(scn);
+    }
 
     timeout(Duration::from_secs(3), async {
         tokio::join!(
@@ -272,7 +302,9 @@ async fn prepared_set_binds_peek_control_oids_from_one_getnext() {
                 prepared.execute().await.unwrap();
             },
             async {
-                discover_peek_scn(&peer, b"read").await;
+                if needs_discovery {
+                    discover_peek_scn(&peer, b"read").await;
+                }
                 exchange(
                     &peer,
                     b"write",

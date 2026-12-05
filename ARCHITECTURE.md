@@ -30,7 +30,7 @@ color, for example `GREEN restGreen`.
 [OID definitions](crates/tools-core/src/snmp/registry/device_profiles/profiles.rs) ·
 [Swarco group states](crates/tools-core/src/snmp/group_state_swarco.rs)
 
-SNMP GET and SET preparation builds an OID resolution plan before reading the
+SNMP GET and SET preparation builds an OID resolution plan before obtaining the
 site identifier. Each item in the plan carries either a complete instance OID
 or a base OID that needs an SCN, alongside its GET parser or SET value.
 Scalar and fixed-index definitions receive their index during planning.
@@ -58,10 +58,13 @@ different community.
 Peek UG405 and Potok UG405 share the OID definitions for `utcReplyGn`,
 `utcType2OperationMode`, `utcControlTO`, and `utcControlFn`. GET and SET
 preparation applies the same instance rules to these OIDs in both profiles.
-When the plan needs an SCN, preparation calls `SnmpProfile::discover_scn`
-once and applies the result to all OIDs that need it. Potok UG405 reads
+When the plan needs an SCN, preparation uses the value supplied with
+`SnmpGetSpec::with_scn` or `SnmpSetSpec::with_scn`. Monitor YAML accepts an
+optional `scn` under `query` alongside `profile`. If the caller omits the SCN,
+preparation calls `SnmpProfile::discover_scn` once. Potok UG405 reads
 `utcReplySiteID.0`. Peek UG405 sends `GETNEXT` for the base `utcReplyGn` OID and
-decodes the index of the returned instance.
+decodes the index of the returned instance. Preparation applies the supplied
+or discovered SCN to all OIDs that need it.
 [Profile registry](crates/tools-core/src/snmp/profiles.rs) ·
 [SCN discovery](crates/tools-core/src/snmp/site_id.rs)
 
