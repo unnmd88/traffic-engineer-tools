@@ -33,8 +33,22 @@ cargo run -p tools-core --example scn -- str CO101
 
 ### Direct SNMP requests
 
-The [SNMP module guide](mod@crate::snmp) shows how to describe, prepare, and execute a GET
-or SET. The same prepared request can be executed repeatedly.
+Build a typed request specification, prepare it once, and call `execute()` to
+send the request. The prepared request can be executed repeatedly.
+
+- **GET** reads the current stage from a Potok UG405 test agent at `127.0.0.1:1162`
+  with community `public`. Preparation discovers the SCN and resolves the indexed
+  OID. [GET example source](examples/features/snmp_get.rs)
+- **SET** writes `Traffic lab` to `sysContact.0` on a writable SNMPv2c test agent
+  at `127.0.0.1:1163` with community `private`. [SET example source](examples/features/snmp_set.rs)
+
+```bash
+cargo run -p tools-core --example snmp_get
+cargo run -p tools-core --example snmp_set
+```
+
+The [SNMP module guide](mod@crate::snmp) also shows how to build a request specification
+from text settings.
 
 ### Potok SNMP agent logs
 

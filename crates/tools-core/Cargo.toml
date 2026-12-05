@@ -17,6 +17,14 @@ path = "examples/features/potok_log.rs"
 name = "scn"
 path = "examples/features/scn.rs"
 
+[[example]]
+name = "snmp_get"
+path = "examples/features/snmp_get.rs"
+
+[[example]]
+name = "snmp_set"
+path = "examples/features/snmp_set.rs"
+
 [dependencies]
 thiserror = { workspace = true }
 anyhow = { workspace = true }

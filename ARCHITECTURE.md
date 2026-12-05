@@ -47,7 +47,9 @@ through task state changes.
 A separate read client is opened for SET when SCN discovery requires a
 different community.
 [Preparation](crates/tools-core/src/snmp/prepare.rs) ·
-[Execution](crates/tools-core/src/snmp/prepared.rs)
+[Execution](crates/tools-core/src/snmp/prepared.rs) ·
+[GET example](crates/tools-core/examples/features/snmp_get.rs) ·
+[SET example](crates/tools-core/examples/features/snmp_set.rs)
 
 When the plan needs an SCN, preparation calls `SnmpProfile::discover_scn`
 once and applies the result to all OIDs that need it. Potok UG405 reads

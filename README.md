@@ -70,7 +70,22 @@ uses the `compact` view by default and accepts `--view classic`.
 
 ## Library: `tools-core`
 
-Build on the building blocks. Quick SCN example:
+### Ready-made examples
+
+- Convert an SCN to the UTC index used in an OID for a MIB browser. [SCN conversion](crates/tools-core/README.md#scn-conversion)
+- Prepare and execute SNMP requests directly. The GET example reads the current
+  stage from a Potok UG405 test agent, and the SET example writes `sysContact.0`
+  on a local test agent. [Direct SNMP requests](crates/tools-core/README.md#direct-snmp-requests)
+- Start a monitor, run a polling scenario, and read its results. [Monitor](crates/tools-core/README.md#monitor)
+- Annotate a Potok SNMP agent log. [Potok SNMP agent logs](crates/tools-core/README.md#potok-snmp-agent-logs)
+
+Each section gives the run command and any required inputs. The example sources
+live in [`crates/tools-core/examples/features/`](crates/tools-core/examples/features).
+
+### Public API
+
+Use the public API to build your own integrations. For example, `Scn` converts
+the site identifier to dotted and UTC index formats.
 
 ```rust
 use tools_core::Scn;

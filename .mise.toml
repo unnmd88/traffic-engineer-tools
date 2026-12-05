@@ -66,8 +66,8 @@ description = "Show DLL imports of the win7 release binary"
 run = 'llvm-objdump -p target/x86_64-win7-windows-msvc/release/tctl.exe | grep "DLL Name"'
 
 [tasks.snmp-example]
-description = "Run the snmp example"
-run = "cargo run --target {{vars.TARGET}} --example snmp-example"
+description = "Run the SNMP GET example"
+run = "cargo run --target {{vars.TARGET}} -p tools-core --example snmp_get"
 
 [tasks.scn-example]
 description = "Run the scn example"
