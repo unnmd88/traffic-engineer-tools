@@ -14,6 +14,9 @@ pub enum Error {
     PotokLog(#[from] crate::potok_log::SnmpAgentLogError),
     #[error(transparent)]
     SnmpQuery(#[from] crate::snmp::SnmpQueryError),
+    /// An SNMP phase command could not be prepared or sent.
+    #[error(transparent)]
+    PhaseControl(#[from] crate::snmp::PhaseControlError),
     #[error(transparent)]
     Task(#[from] crate::monitor::TaskError),
     #[error(transparent)]

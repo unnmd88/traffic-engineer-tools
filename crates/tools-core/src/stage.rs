@@ -9,6 +9,12 @@ use crate::snmp::ParseError;
 #[derive(Debug, Clone, Hash, Eq, PartialEq, Display, Constructor, Serialize, Deserialize)]
 pub struct Stage(u32);
 
+impl Stage {
+    pub(crate) const fn number(&self) -> u32 {
+        self.0
+    }
+}
+
 impl FromStr for Stage {
     type Err = ParseError;
 

@@ -26,6 +26,7 @@ fn get_task(name: &str) -> TaskConfig {
         vec![RawSnmpOidItem {
             name: Some("phase".to_string()),
             oid: "stage".to_string(),
+            use_scn: None,
         }],
     )
     .unwrap();
@@ -48,6 +49,7 @@ fn set_task(name: &str) -> TaskConfig {
             name: Some("binary".to_string()),
             oid: SnmpOid::parse("1.3.6.1.2.1.1.5.0").unwrap(),
             value: SnmpValue::OctetString(vec![0, 128, 255]),
+            use_scn: None,
         }],
     )
     .unwrap();
@@ -207,6 +209,7 @@ fn task_snapshot_describes_custom_requests_and_owns_its_configuration() {
             name: Some("custom".to_string()),
             oid: SnmpOid::parse("1.3.6.1.4.1.999.123.0").unwrap(),
             parser: Some(|_| Ok(BusinessValue::Text("parsed".to_string()))),
+            use_scn: None,
         }],
     );
     let config = TaskConfig::try_new(

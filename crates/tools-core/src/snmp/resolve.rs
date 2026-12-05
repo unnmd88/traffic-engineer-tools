@@ -6,9 +6,9 @@ use crate::{
         ParseError, SnmpError,
         builders::encode_by_type,
         oid::SnmpOid,
-        oid_metadata::{OidKind, OidMetadata},
         parsers::OidValueDisplayFn,
-        profiles::{OidMatch, SnmpProfile},
+        profiles::SnmpProfile,
+        registry::device_profiles::{Address, ObjectMatch, ProfileObject, builtin_profile},
         value::{SnmpValue, SnmpValueType},
     },
 };
@@ -18,6 +18,8 @@ pub struct SnmpGetItem {
     pub oid: SnmpOid,
     pub name: Option<String>,
     pub parser: Option<OidValueDisplayFn>,
+    /// Overrides SCN indexing. See [`crate::snmp::RawSnmpOidItem::use_scn`].
+    pub use_scn: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -25,6 +27,8 @@ pub struct SnmpSetItem {
     pub name: Option<String>,
     pub oid: SnmpOid,
     pub value: SnmpValue,
+    /// Overrides SCN indexing. See [`crate::snmp::RawSnmpOidItem::use_scn`].
+    pub use_scn: Option<bool>,
 }
 
 /// Кодирует сырое значение SET в `SnmpValue`:
@@ -41,8 +45,10 @@ pub fn encode_set_value(
     }
 
     if let Some(builder) = profile
-        .and_then(|p| p.match_oid(oid))
-        .and_then(|matched| matched.metadata().builder)
+        .and_then(|profile| builtin_profile(*profile))
+        .and_then(|profile| profile.match_oid(oid))
+        .and_then(|matched| matched.object().write.as_ref())
+        .map(|write| write.encode_text)
     {
         return builder(value);
     }
@@ -83,10 +89,14 @@ pub(crate) fn plan_get(
 ) -> ResolutionPlan<GetFields> {
     let items = items
         .into_iter()
-        .map(|SnmpGetItem { oid, name, parser }| {
-            let (oid, metadata) = plan_oid(profile, oid);
-            let name = name.or_else(|| metadata.map(|metadata| metadata.name.to_string()));
-            let parser = parser.or_else(|| metadata.and_then(|metadata| metadata.display));
+        .map(|item| {
+            let (oid, object) = plan_oid(profile, item.oid, item.use_scn);
+            let name = item
+                .name
+                .or_else(|| object.map(|object| object.mib_name.to_string()));
+            let parser = item
+                .parser
+                .or_else(|| object.and_then(|object| object.read?.interpret));
             PlannedItem {
                 oid,
                 fields: GetFields { name, parser },
@@ -102,32 +112,85 @@ pub(crate) fn plan_set(
 ) -> ResolutionPlan<SetFields> {
     let items = items
         .into_iter()
-        .map(|SnmpSetItem { name, oid, value }| {
-            let (oid, _) = plan_oid(profile, oid);
+        .map(|item| {
+            let (oid, _) = plan_oid(profile, item.oid, item.use_scn);
             PlannedItem {
                 oid,
-                fields: SetFields { name, value },
+                fields: SetFields {
+                    name: item.name,
+                    value: item.value,
+                },
             }
         })
         .collect();
     ResolutionPlan { profile, items }
 }
 
+/// Plans the request address and returns the matching object, if any.
+///
+/// - A known base follows its address rule. `use_scn: false` keeps an
+///   SCN-indexed base as supplied. Scalar and fixed indices are still added.
+/// - A known instance keeps its full address and its object's metadata.
+/// - An unknown OID is indexed only with a selected profile and
+///   `use_scn: true`. Otherwise the address is used as supplied.
+///
+/// An `OidBinding::UtcScn` defers indexing until preparation obtains the SCN.
+/// Preparation reports an error if the selected profile cannot discover it.
 fn plan_oid(
     profile: Option<SnmpProfile>,
     oid: SnmpOid,
-) -> (OidBinding, Option<&'static OidMetadata>) {
-    let matched = profile.and_then(|profile| profile.match_oid(&oid));
-    let kind = match &matched {
-        Some(OidMatch::Definition(metadata)) => metadata.kind,
-        _ => OidKind::Exact,
+    use_scn: Option<bool>,
+) -> (OidBinding, Option<&'static ProfileObject>) {
+    let matched = profile
+        .and_then(builtin_profile)
+        .and_then(|profile| profile.match_oid(&oid));
+    let binding = match matched {
+        Some(ObjectMatch::Base(object)) => plan_address(oid, object.address, use_scn),
+        None if profile.is_some() && use_scn == Some(true) => OidBinding::UtcScn { base: oid },
+        _ => OidBinding::Instance(oid),
     };
-    let binding = match kind {
-        OidKind::Exact => OidBinding::Instance(oid),
-        OidKind::Scalar => OidBinding::Instance(oid.child(0)),
-        OidKind::ScnIndexed => OidBinding::UtcScn { base: oid },
-    };
-    (binding, matched.as_ref().map(OidMatch::metadata))
+    (binding, matched.map(ObjectMatch::object))
+}
+
+fn plan_address(oid: SnmpOid, address: Address, use_scn: Option<bool>) -> OidBinding {
+    match address {
+        Address::Scalar { .. } => OidBinding::Instance(oid.child(0)),
+        Address::Fixed { index, .. } => OidBinding::Instance(oid.child(index)),
+        Address::WithScn { .. } if use_scn == Some(false) => OidBinding::Instance(oid),
+        Address::WithScn { .. } => OidBinding::UtcScn { base: oid },
+    }
+}
+
+pub(super) fn resolve_object(
+    object: &ProfileObject,
+    scn_suffix: Option<&SnmpOid>,
+) -> Result<SnmpOid, SnmpError> {
+    plan_address(object.base_oid(), object.address, None).bind(scn_suffix)
+}
+
+pub(super) fn scn_oid_suffix(profile: SnmpProfile, scn: &Scn) -> Result<SnmpOid, SnmpError> {
+    builtin_profile(profile)
+        .and_then(|profile| profile.scn)
+        .ok_or_else(|| SnmpError::ScnError {
+            profile: profile.to_string(),
+            message: "SCN indexing is unsupported".to_string(),
+        })?
+        .index
+        .encode(scn)
+}
+
+impl OidBinding {
+    fn bind(self, suffix: Option<&SnmpOid>) -> Result<SnmpOid, SnmpError> {
+        match self {
+            Self::Instance(oid) => Ok(oid),
+            Self::UtcScn { base } => {
+                let suffix = suffix.ok_or_else(|| {
+                    SnmpError::Internal("missing SCN suffix for a planned UTC OID".into())
+                })?;
+                Ok(base.with_suffix(suffix))
+            }
+        }
+    }
 }
 
 impl<T> ResolutionPlan<T> {
@@ -151,23 +214,14 @@ impl<T> ResolutionPlan<T> {
                     profile: profile.to_string(),
                     message: "SCN is required before resolving these OIDs".to_string(),
                 })?;
-                SnmpOid::parse(&scn.to_utc_index())
-                    .map_err(|error| SnmpError::ResolveOid(error.to_string()))
+                scn_oid_suffix(profile, scn)
             })
             .transpose()?;
 
         self.items
             .into_iter()
             .map(|PlannedItem { oid, fields }| {
-                let oid = match oid {
-                    OidBinding::Instance(oid) => oid,
-                    OidBinding::UtcScn { base } => {
-                        let suffix = suffix.as_ref().ok_or_else(|| {
-                            SnmpError::Internal("missing SCN suffix for a planned UTC OID".into())
-                        })?;
-                        base.with_suffix(suffix)
-                    }
-                };
+                let oid = oid.bind(suffix.as_ref())?;
                 Ok(make_item(oid, fields))
             })
             .collect()
@@ -176,13 +230,23 @@ impl<T> ResolutionPlan<T> {
 
 impl ResolutionPlan<GetFields> {
     pub(crate) fn resolve(self, scn: Option<&Scn>) -> Result<Vec<SnmpGetItem>, SnmpError> {
-        self.resolve_with(scn, |oid, GetFields { name, parser }| SnmpGetItem { oid, name, parser })
+        self.resolve_with(scn, |oid, GetFields { name, parser }| SnmpGetItem {
+            oid,
+            name,
+            parser,
+            use_scn: None,
+        })
     }
 }
 
 impl ResolutionPlan<SetFields> {
     pub(crate) fn resolve(self, scn: Option<&Scn>) -> Result<Vec<SnmpSetItem>, SnmpError> {
-        self.resolve_with(scn, |oid, SetFields { name, value }| SnmpSetItem { name, oid, value })
+        self.resolve_with(scn, |oid, SetFields { name, value }| SnmpSetItem {
+            name,
+            oid,
+            value,
+            use_scn: None,
+        })
     }
 }
 
@@ -190,6 +254,25 @@ impl ResolutionPlan<SetFields> {
 mod tests {
     use super::*;
     use crate::snmp::business_value::BusinessValue;
+
+    #[test]
+    fn numeric_oid_stays_as_supplied_without_a_profile() {
+        let oid = SnmpOid::parse("1.3.6.1.4.1.13267.3.2.5.1.1.3").unwrap();
+        let plan = plan_get(
+            None,
+            vec![SnmpGetItem {
+                oid: oid.clone(),
+                name: None,
+                parser: None,
+                use_scn: Some(true),
+            }],
+        );
+
+        assert!(plan.scn_profile().is_none());
+        let resolved = plan.resolve(None).unwrap();
+        assert_eq!(resolved[0].oid, oid);
+        assert!(resolved[0].parser.is_none());
+    }
 
     #[test]
     fn get_plan_binds_only_definitions_that_need_a_site_identifier() {
@@ -209,6 +292,7 @@ mod tests {
             oid,
             name: None,
             parser: None,
+            use_scn: None,
         })
         .collect::<Vec<_>>();
 
@@ -240,6 +324,7 @@ mod tests {
                 name: None,
                 oid: oid.clone(),
                 value,
+                use_scn: None,
             }],
         );
 

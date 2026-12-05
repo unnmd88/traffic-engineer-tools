@@ -27,14 +27,18 @@ table. Swarco entries expose a one-based position in the response and the
 original byte, from which the typed state is derived.
 Their text representation includes a color prefix when the MIB state names a
 color, for example `GREEN restGreen`.
-[OID definitions](crates/tools-core/src/snmp/registry/oids/metadata.rs) ·
+[OID definitions](crates/tools-core/src/snmp/registry/device_profiles/profiles.rs) ·
 [Swarco group states](crates/tools-core/src/snmp/group_state_swarco.rs)
 
 SNMP GET and SET preparation builds an OID resolution plan before reading the
 site identifier. Each item in the plan carries either a complete instance OID
 or a base OID that needs an SCN, alongside its GET parser or SET value.
-Scalar definitions receive their index during planning. An explicit scalar or
-UTC instance keeps its index and can use the profile's metadata.
+Scalar and fixed-index definitions receive their index during planning.
+An explicit instance keeps its address and can use the profile's parser or
+encoder. Known SCN-indexed bases are indexed by default. Per-item
+`use_scn: false` keeps a known SCN-indexed base unchanged. With an SCN-capable
+profile, `use_scn: true` indexes an otherwise unknown base. Without a profile
+numeric OIDs are sent as supplied.
 [OID resolution](crates/tools-core/src/snmp/resolve.rs)
 
 Applications can call `snmp::prepare_get` or `snmp::prepare_set` with a
@@ -51,19 +55,32 @@ different community.
 [GET example](crates/tools-core/examples/features/snmp_get.rs) ·
 [SET example](crates/tools-core/examples/features/snmp_set.rs)
 
+Peek UG405 and Potok UG405 share the OID definitions for `utcReplyGn`,
+`utcType2OperationMode`, `utcControlTO`, and `utcControlFn`. GET and SET
+preparation applies the same instance rules to these OIDs in both profiles.
 When the plan needs an SCN, preparation calls `SnmpProfile::discover_scn`
 once and applies the result to all OIDs that need it. Potok UG405 reads
 `utcReplySiteID.0`. Peek UG405 sends `GETNEXT` for the base `utcReplyGn` OID and
 decodes the index of the returned instance.
+[Profile registry](crates/tools-core/src/snmp/profiles.rs) ·
 [SCN discovery](crates/tools-core/src/snmp/site_id.rs)
 
-A test-only registry draft mirrors the active object definitions for Swarco,
-Potok S, Potok UG405, and Peek UG405. The draft includes address rules, aliases,
-value syntax, read parsers, and write encoders. Its read plan accepts an object
-name, an exact numeric OID, or a numeric base OID to index by SCN.
-[Draft profiles](crates/tools-core/src/snmp/registry/profile_draft/profiles.rs) ·
-[Profile-first draft](crates/tools-core/src/snmp/registry/profile_draft/model.rs) ·
-[Review cases](crates/tools-core/src/snmp/registry/profile_draft/tests.rs)
+The device profiles provide address rules, aliases, value syntax, read parsers,
+and write encoders for GET and SET. Phase control resolves its command OIDs
+from the same object definitions.
+[Device profiles](crates/tools-core/src/snmp/registry/device_profiles/profiles.rs)
+
+Applications can send a phase command with `snmp::prepare_phase_control` and
+`PreparedPhaseControl::request_phase`. For Peek UG405 and Potok UG405,
+preparation discovers the SCN once and resolves the operation mode, takeover,
+and force OIDs. Both send the command in one SET with three varbinds. Peek
+first checks the mode and verifies entry into monitor mode if starting in
+standalone mode. A separate read community can be used for SCN discovery and
+Peek operation-mode reads. Swarco sends one SET to the scalar phase command
+OID using the existing ITC-2 encoder. The result reports the SNMP
+acknowledgement, which can precede the controller's actual phase change.
+[Phase control API](crates/tools-core/src/snmp/phase_control.rs) ·
+[Phase request example](crates/tools-core/examples/features/snmp_request_phase.rs)
 
 `tctl scan-scn` compares the SCN in `GET utcReplySiteID.0` with the SCN in OIDs
 returned by `GETNEXT` from `utcReplySiteID.0` and `utcReplyGn`. It then reads

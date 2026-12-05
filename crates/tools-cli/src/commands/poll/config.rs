@@ -236,6 +236,7 @@ tasks:
       community: public
       oids:
         - oid: 1.3.6.1.4.1.1618.3.7.2.11.2
+          use_scn: true
   - name: T-2
     interval: 5s
     schedule: fixed_rate
@@ -254,6 +255,7 @@ tasks:
       oids:
         - oid: set_stage
           value: "3"
+          use_scn: false
 "#;
 
         let config = load_from_yaml(yaml).unwrap();
@@ -267,6 +269,7 @@ tasks:
             panic!("expected SNMP GET scenario");
         };
         assert_eq!(spec.request().port(), 1161);
+        assert_eq!(spec.request().oids()[0].use_scn, Some(true));
         assert_eq!(
             spec.schedule(),
             PollSchedule::FixedDelay {
@@ -288,6 +291,7 @@ tasks:
         assert_eq!(request.port(), 1162);
         assert_eq!(request.community().as_str(), "private");
         assert_eq!(request.community_r().unwrap().as_str(), "public");
+        assert_eq!(request.sets()[0].use_scn, Some(false));
         assert!(matches!(
             &request.sets()[0].value,
             tools_core::snmp::SnmpValue::OctetString(bytes) if bytes == &[4]

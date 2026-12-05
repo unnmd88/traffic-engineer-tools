@@ -76,7 +76,7 @@ pub async fn prepare_set(
     Ok(PreparedSet::new(client, plan.resolve(scn.as_ref())?))
 }
 
-async fn connect(
+pub(super) async fn connect(
     host: IpAddr,
     port: u16,
     community: Community,
@@ -102,17 +102,24 @@ async fn discover_scn(
         return Ok(None);
     };
 
-    let reader = match read_community {
-        Some(community) if community != client.config().community => {
-            tracing::info!("Creating a separate SNMP read client for SCN discovery");
-            SnmpClient::new(SnmpClientConfig {
-                community,
-                ..client.config().clone()
-            })
-            .await?
-        }
-        _ => client.clone(),
-    };
+    let reader = read_client(client, read_community).await?;
     tracing::info!(%profile, "Discovering SNMP site identifier");
     profile.discover_scn(&reader).await.map(Some)
+}
+
+pub(super) async fn read_client(
+    writer: &SnmpClient,
+    read_community: Option<Community>,
+) -> Result<SnmpClient, SnmpError> {
+    match read_community {
+        Some(community) if community != writer.config().community => {
+            tracing::info!("Creating a separate SNMP read client");
+            SnmpClient::new(SnmpClientConfig {
+                community,
+                ..writer.config().clone()
+            })
+            .await
+        }
+        _ => Ok(writer.clone()),
+    }
 }

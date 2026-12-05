@@ -21,7 +21,11 @@
 //!         1161,
 //!         "public".into(),
 //!         Some("swarco".into()),
-//!         vec![RawSnmpOidItem { name: None, oid: "stage".into() }],
+//!         vec![RawSnmpOidItem {
+//!             name: None,
+//!             oid: "stage".into(),
+//!             use_scn: None,
+//!         }],
 //!     )?;
 //!     let request = prepare_get(spec, Default::default()).await?;
 //!     for sample in request.execute().await? {
@@ -55,6 +59,7 @@
 //!             oid: "1.3.6.1.2.1.1.4.0".into(),
 //!             value: "4c 61 62".into(),
 //!             value_type: Some("octet_string".into()),
+//!             use_scn: None,
 //!         }],
 //!     )?;
 //!     let request = prepare_set(spec, Default::default()).await?;
@@ -66,6 +71,11 @@
 //! Use [`SnmpGetSpec::new`] and [`SnmpSetSpec::try_new`] if you already have
 //! typed request items. Use [`SnmpClient`] to send requests with explicit
 //! instance OIDs and SNMP values directly.
+//!
+//! Use [`prepare_phase_control`] and [`PreparedPhaseControl::request_phase`]
+//! to request a phase on a Peek UG405, Potok UG405, or Swarco controller.
+//! The profile determines which OIDs to use, how to encode the phase, and
+//! whether to discover the SCN or check the operation mode.
 
 pub(crate) mod builders;
 pub(crate) mod business_value;
@@ -75,8 +85,8 @@ mod error;
 pub(crate) mod group_state_potok_ug405;
 mod group_state_swarco;
 pub(crate) mod oid;
-pub(crate) mod oid_metadata;
 pub(crate) mod parsers;
+mod phase_control;
 mod prepare;
 mod prepared;
 pub(crate) mod profiles;
@@ -97,6 +107,9 @@ pub use group_state_potok_ug405::{GroupStateDefinition, GroupStatePotokUg405};
 pub use group_state_swarco::{GroupStateSwarco, SwarcoSignalState};
 pub use oid::SnmpOid;
 pub use parsers::OidValueDisplayFn;
+pub use phase_control::{
+    PhaseControlError, PreparedPhaseControl, SnmpPhaseControlSpec, prepare_phase_control,
+};
 pub use prepare::{SnmpRequestOptions, prepare_get, prepare_set};
 pub use prepared::{PreparedGet, PreparedSet};
 pub use profiles::SnmpProfile;

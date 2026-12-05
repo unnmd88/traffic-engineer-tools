@@ -1,17 +1,8 @@
-use std::collections::HashMap;
+use super::SnmpOid;
 
-use async_snmp::Oid;
-use derive_more::{Constructor, Display};
+pub(super) mod device_profiles;
 
-use crate::{Error, snmp::oid::SnmpOid};
-#[cfg(test)]
-mod profile_draft;
-pub mod oids;
-pub use oids::{SET_STAGE_ALIASES, STAGE_ALIASES};
-//pub use oids::stcip::*;
-//pub use oids::utmc_ug405::*;
-
-pub const swarcoUTCDetectorQtyOid: &str = ".1.3.6.1.4.1.1618.3.3.2.2.2.0";
-pub const swarcoUTCTrafftechPlanCurrentOid: &str = ".1.3.6.1.4.1.1618.3.7.2.1.2.0";
-
-pub const swarcoUTCDetectorQty: &str = "swarcoUTCDetectorQty";
+/// Base OID used to identify UG405 phase commands in Potok's agent log.
+pub(crate) fn ug405_force_stage_oid() -> SnmpOid {
+    device_profiles::UG405_FORCE_STAGE.base_oid()
+}

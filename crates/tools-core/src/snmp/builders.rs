@@ -24,20 +24,22 @@ pub fn to_stage_val_stcip(value: &str) -> Result<SnmpValue, ParseError> {
 }
 
 pub fn to_stage_val_swarco_8stages(value: &str) -> Result<SnmpValue, ParseError> {
-    let val = parse_to_u32(value)?;
+    swarco_stage_value(parse_to_u32(value)?)
+}
 
-    if val > SWARCO_MAX_STAGE {
+pub(super) fn swarco_stage_value(stage: u32) -> Result<SnmpValue, ParseError> {
+    if stage > SWARCO_MAX_STAGE {
         return Err(ParseError::InvalidValue {
-            value: value.to_string(),
+            value: stage.to_string(),
             reason: "stage > 8 not allowed for Swarco ITC-2".to_string(),
         });
     }
 
     // Swarco ITC-2 кодирует фазу 8 как 1.
-    Ok(SnmpValue::Gauge32(if val == 8 { 1 } else { val }))
+    Ok(SnmpValue::Gauge32(if stage == 8 { 1 } else { stage }))
 }
 
-fn stage_to_bitmask(stage: u32) -> Result<Vec<u8>, ParseError> {
+pub(super) fn stage_to_bitmask(stage: u32) -> Result<Vec<u8>, ParseError> {
     if stage == 0 || stage > 64 {
         return Err(ParseError::InvalidValue {
             value: stage.to_string(),

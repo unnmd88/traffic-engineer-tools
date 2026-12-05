@@ -22,6 +22,7 @@ async fn main() -> anyhow::Result<()> {
         vec![RawSnmpOidItem {
             name: Some("sysDescr".to_string()),
             oid: "1.3.6.1.2.1.1.1.0".to_string(),
+            use_scn: None,
         }],
     )?;
     let scenario = ScenarioSpec::snmp_get(

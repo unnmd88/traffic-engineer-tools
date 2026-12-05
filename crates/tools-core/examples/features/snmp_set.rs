@@ -16,6 +16,7 @@ async fn main() -> Result<(), tools_core::Error> {
         name: None,
         oid: SnmpOid::parse("1.3.6.1.2.1.1.4.0")?,
         value: SnmpValue::OctetString(CONTACT.as_bytes().to_vec()),
+        use_scn: None,
     };
 
     // The full instance OID is used as supplied.

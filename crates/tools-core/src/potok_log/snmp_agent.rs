@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     io::{self, BufRead, Write},
-    sync::Arc,
+    sync::{Arc, LazyLock},
 };
 
 use chrono::NaiveDateTime;
@@ -11,8 +11,7 @@ use thiserror::Error;
 use crate::{
     Scn, ScnError,
     snmp::{
-        ParseError, parsers::bit_mask_ug405::parse_utc_bitmask,
-        registry::oids::UTC_CONTROL_FN_METADATA,
+        ParseError, parsers::bit_mask_ug405::parse_utc_bitmask, registry::ug405_force_stage_oid,
     },
     utils::encode_to_hex,
 };
@@ -22,7 +21,7 @@ use super::{
     timing::{StageHistory, StageIntervals, starts_with_interval, timestamp_from_line},
 };
 
-const UTC_CONTROL_FN: &[u8] = UTC_CONTROL_FN_METADATA.oid.as_bytes();
+static UTC_CONTROL_FN: LazyLock<String> = LazyLock::new(|| ug405_force_stage_oid().to_string());
 const SET_MARKER: &[u8] = b" - SET ";
 const HEX_MARKER: &[u8] = b" hexstr:";
 const ANNOTATION_SEPARATOR: &str = " |";
@@ -163,7 +162,7 @@ fn stage_record(body: &[u8]) -> Option<StageRecord<'_>> {
     let varbind = &body[set_start + SET_MARKER.len()..];
     let oid_end = memchr::memchr(b' ', varbind).unwrap_or(varbind.len());
     let (oid, value) = varbind.split_at(oid_end);
-    let index = oid.strip_prefix(UTC_CONTROL_FN)?;
+    let index = oid.strip_prefix(UTC_CONTROL_FN.as_bytes())?;
     if !index.is_empty() && !index.starts_with(b".") {
         return None;
     }
@@ -375,8 +374,7 @@ mod tests {
     #[test]
     fn reads_v2_hex_only_for_the_exact_stage_oid() {
         let other = "2026-11-25 11:36:34,028 - SET 1.3.6.1.4.1.13267.3.2.3.2.0 20261125113636Z hexstr: 32_30\n";
-        let similar =
-            format!("2026-11-25 11:36:19,792 - SET {}0.0 1 \n", UTC_CONTROL_FN_METADATA.oid);
+        let similar = format!("2026-11-25 11:36:19,792 - SET {}0.0 1 \n", UTC_CONTROL_FN.as_str());
         let trailing_zero =
             format!("2026-11-25 11:36:19,928 - SET {V2_OID} \x01\x00 hexstr: 01_00");
         let leading_zero = format!("2026-11-25 11:37:49,645 - SET {V2_OID} \x00\x01 hexstr: 00_01");
@@ -451,7 +449,7 @@ mod tests {
         let earliest = "2026-11-25 11:36:19,000 - other record\n";
         let mismatch = format!("2026-11-25 11:36:23,025 - SET {V2_OID} \x01 hexstr: 03\n");
         let invalid_scn =
-            format!("2026-11-25 11:36:22,000 - SET {}.bad \x01\n", UTC_CONTROL_FN_METADATA.oid);
+            format!("2026-11-25 11:36:22,000 - SET {}.bad \x01\n", UTC_CONTROL_FN.as_str());
         let invalid_mask = format!("2026-11-25 11:36:22,000 - SET {V1_OID} \x03");
         let annotated = [
             annotated.as_bytes(),

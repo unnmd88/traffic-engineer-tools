@@ -2,7 +2,7 @@ use crate::{
     Scn,
     snmp::{
         SnmpClient, SnmpError, SnmpOid, SnmpProfile,
-        registry::oids::{UTC_REPLY_GN_UG405_METADATA, UTC_REPLY_SITE_ID_POTOK_METADATA},
+        registry::device_profiles::{ScnDiscovery, ScnIndex, builtin_profile, oid_from_arcs},
     },
 };
 
@@ -14,10 +14,19 @@ impl SnmpProfile {
     /// Returns an error if discovery is unsupported, the SNMP request fails, or the
     /// response does not contain a valid site identifier for this profile.
     pub async fn discover_scn(&self, client: &SnmpClient) -> Result<Scn, SnmpError> {
-        match self {
-            Self::PotokUg405 => discover_potok_ug405(client).await,
-            Self::PeekUg405 => discover_peek_ug405(client).await,
-            _ => Err(SnmpError::ScnError {
+        let support = builtin_profile(*self).and_then(|profile| profile.scn);
+        match support.and_then(|support| {
+            support
+                .discovery
+                .map(|discovery| (support.index, discovery))
+        }) {
+            Some((_, ScnDiscovery::GetValue { base, index })) => {
+                discover_from_value(client, oid_from_arcs(base).child(index)).await
+            }
+            Some((index, ScnDiscovery::GetNextIndex { column })) => {
+                discover_from_index(*self, client, oid_from_arcs(column), index).await
+            }
+            None => Err(SnmpError::ScnError {
                 profile: self.to_string(),
                 message: "SCN discovery is unsupported".to_string(),
             }),
@@ -25,8 +34,7 @@ impl SnmpProfile {
     }
 }
 
-async fn discover_potok_ug405(client: &SnmpClient) -> Result<Scn, SnmpError> {
-    let oid = SnmpOid::parse(UTC_REPLY_SITE_ID_POTOK_METADATA.oid)?.child(0);
+async fn discover_from_value(client: &SnmpClient, oid: SnmpOid) -> Result<Scn, SnmpError> {
     let reply = client.get(&oid).await?;
     let bytes = reply
         .value
@@ -38,16 +46,20 @@ async fn discover_potok_ug405(client: &SnmpClient) -> Result<Scn, SnmpError> {
     Scn::from_bytes(bytes).map_err(|error| SnmpError::ConvertScn(error.to_string()))
 }
 
-async fn discover_peek_ug405(client: &SnmpClient) -> Result<Scn, SnmpError> {
-    let column = SnmpOid::parse(UTC_REPLY_GN_UG405_METADATA.oid)?;
+async fn discover_from_index(
+    profile: SnmpProfile,
+    client: &SnmpClient,
+    column: SnmpOid,
+    encoding: ScnIndex,
+) -> Result<Scn, SnmpError> {
     let reply = client.get_next(&column).await?;
     let index = reply
         .oid
         .inner()
         .strip_prefix(column.inner())
         .ok_or_else(|| SnmpError::ScnError {
-            profile: SnmpProfile::PeekUg405.to_string(),
-            message: format!("GETNEXT utcReplyGn returned OID {} outside the column", reply.oid),
+            profile: profile.to_string(),
+            message: format!("GETNEXT for {column} returned OID {} outside the column", reply.oid),
         })?;
     if !reply.value.is_octet_string() {
         return Err(SnmpError::UnexpectedValueType {
@@ -55,8 +67,10 @@ async fn discover_peek_ug405(client: &SnmpClient) -> Result<Scn, SnmpError> {
             actual: reply.value.as_string(),
         });
     }
-    Scn::from_utc_index(&index.to_string()).map_err(|error| SnmpError::ScnError {
-        profile: SnmpProfile::PeekUg405.to_string(),
-        message: format!("Invalid UTC index in GETNEXT response OID {}: {error}", reply.oid),
-    })
+    encoding
+        .decode(&SnmpOid::new(index))
+        .map_err(|error| SnmpError::ScnError {
+            profile: profile.to_string(),
+            message: format!("Invalid UTC index in GETNEXT response OID {}: {error}", reply.oid),
+        })
 }

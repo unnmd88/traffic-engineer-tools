@@ -15,6 +15,7 @@ async fn main() -> Result<(), tools_core::Error> {
         name: None,
         oid: profile.resolve_oid("stage")?,
         parser: None,
+        use_scn: None,
     };
     let spec = SnmpGetSpec::new(target, community, Some(profile), vec![stage]);
 

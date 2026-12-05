@@ -10,11 +10,10 @@ use crate::snmp::{
         octet_string_as_utf8_lossy, parse_ug405_stage, site_id_ug405_potok,
         stage_stcip::{parse_stcip_stage_potok, parse_stcip_stage_swarco},
     },
-    registry::oids::{
-        FIRMWARE_VERSION, GROUP_STATE, OPERATION_MODE_ALIASES, SET_STAGE_ALIASES, STAGE_ALIASES,
-        TO_BIT_ALIASES,
-    },
 };
+
+const STAGE_ALIASES: &[&str] = &["stage", "фаза", "current_stage"];
+const SET_STAGE_ALIASES: &[&str] = &["set_stage", "set_phase", "force_stage", "phase_command"];
 
 const UTC_REPLY_GN: &[u32] = &[1, 3, 6, 1, 4, 1, 13267, 3, 2, 5, 1, 1, 3];
 const POTOK_SITE_ID: &[u32] = &[1, 3, 6, 1, 4, 1, 13267, 3, 2, 5, 1, 1, 2];
@@ -32,9 +31,9 @@ static UG405_STAGE: ProfileObject = ProfileObject {
     write: None,
 };
 
-static UG405_MODE: ProfileObject = ProfileObject {
+pub(in crate::snmp) static UG405_MODE: ProfileObject = ProfileObject {
     mib_name: "utcType2OperationMode",
-    aliases: OPERATION_MODE_ALIASES,
+    aliases: &["operation mode", "operation_mode", "mode", "opmode"],
     description: "Tells the Outstation what mode to operate in;\ntells the Instation the current mode of the Outstation.\nThe Outstation will only accept changes to the next greater or any lesser value\ni.e. standalone to monitor or monitor to utccontrol the outstation must\nreject (as bad value?) requests that increment the value by more than 1.\nIn standalone mode all output bits are set to zero. Reply bits are not sent but can be polled.\nIn monitor mode all output bits are set to zero. The OTU sends inform requests to the Instation as defined elsewhere within this MIB.\nIn utccontrol mode inform requests are sent as in monitor mode and output bits are controlled by an external system.",
     address: Address::Scalar {
         base: &[1, 3, 6, 1, 4, 1, 13267, 3, 2, 4, 1],
@@ -46,9 +45,9 @@ static UG405_MODE: ProfileObject = ProfileObject {
     }),
 };
 
-static UG405_TAKE_OVER: ProfileObject = ProfileObject {
+pub(in crate::snmp) static UG405_TAKE_OVER: ProfileObject = ProfileObject {
     mib_name: "utcControlTO",
-    aliases: TO_BIT_ALIASES,
+    aliases: &["to", " to_bit"],
     description: "This facility shall allow control to be accepted from a remote source.\nWhile the TO bit is set to logic 0 (inactive condition) the controller\nshall ignore the control bits specified in an associated works specification.\nWhere an ancillary MOVA unit is specified and control is via the UTC\ninterface, control shall only be operational when the Take Over bit\n(logic condition 1) is present",
     address: Address::WithScn {
         base: &[1, 3, 6, 1, 4, 1, 13267, 3, 2, 4, 2, 1, 15],
@@ -60,7 +59,7 @@ static UG405_TAKE_OVER: ProfileObject = ProfileObject {
     }),
 };
 
-static UG405_FORCE_STAGE: ProfileObject = ProfileObject {
+pub(in crate::snmp) static UG405_FORCE_STAGE: ProfileObject = ProfileObject {
     mib_name: "utcControlFn",
     aliases: SET_STAGE_ALIASES,
     description: "Condition 1 shall force the controller to make an immediate change to the selected stage or shall hold a selected stage subject to the following conditions:\na) if the selected stage does not have rightofway then condition 1 on the force bit for that stage, and no other, shall cause a forced change to that stage provided that a demand exists or is assumed to exist for the stage;\nb) if the controller is in an intergreen or a minimum green period, the change to the selected stage shall be deferred until the expiry of the minimum green period, provided that the force condition still exists;\nc) if the selected stage has already appeared, condition 1 on the force bit for that stage shall reset the phase maximum timers and hold that stage for so long as the condition 1 is received, provided that gap changes to another demanded stage are prevented by vehicle extensions (e.g. either by control demand signals or from local detectors).",
@@ -93,7 +92,7 @@ static POTOK_SCN: ProfileObject = ProfileObject {
 
 static POTOK_FIRMWARE: ProfileObject = ProfileObject {
     mib_name: "potokFirmwareVersion",
-    aliases: FIRMWARE_VERSION,
+    aliases: &["firmware", "прошивка"],
     description: "Получение версии.",
     address: Address::Scalar {
         base: &[1, 3, 6, 1, 4, 1, 13267, 3, 2, 1, 2],
@@ -107,7 +106,7 @@ static POTOK_FIRMWARE: ProfileObject = ProfileObject {
 
 static POTOK_GROUP_STATE: ProfileObject = ProfileObject {
     mib_name: "potokGroupStateFrom1To66",
-    aliases: GROUP_STATE,
+    aliases: &["groups", "groups_state", "group_state"],
     description: "Возвращает байтовое значение
 сигнальных групп с 1 по 65.
 Позиция байта отвечает за номер
@@ -178,7 +177,7 @@ static POTOK_S_STAGE: ProfileObject = ProfileObject {
     ..SWARCO_STAGE
 };
 
-static SWARCO_PHASE_COMMAND: ProfileObject = ProfileObject {
+pub(in crate::snmp) static SWARCO_PHASE_COMMAND: ProfileObject = ProfileObject {
     mib_name: "swarcoUTCTrafftechPhaseCommand",
     aliases: SET_STAGE_ALIASES,
     description: "Commands the controller to go to the specified phase.\nA phase of 0 means no phase commanded.",
@@ -194,7 +193,7 @@ static SWARCO_PHASE_COMMAND: ProfileObject = ProfileObject {
 
 static SWARCO_GROUP_STATE: ProfileObject = ProfileObject {
     mib_name: "swarcoUTCSignalGroupState",
-    aliases: GROUP_STATE,
+    aliases: &["groups", "groups_state", "group_state"],
     description: "Current signal group states, with one byte per group.",
     address: Address::Scalar {
         base: &[1, 3, 6, 1, 4, 1, 1618, 3, 5, 2, 1, 6],
@@ -250,7 +249,7 @@ static POTOK_S: DeviceProfile = DeviceProfile {
     scn: None,
 };
 
-pub(super) fn builtin_profile(id: SnmpProfile) -> Option<&'static DeviceProfile> {
+pub(in crate::snmp) fn builtin_profile(id: SnmpProfile) -> Option<&'static DeviceProfile> {
     match id {
         SnmpProfile::PeekUg405 => Some(&PEEK_UG405),
         SnmpProfile::PotokUg405 => Some(&POTOK_UG405),

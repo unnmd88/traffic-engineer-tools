@@ -18,6 +18,14 @@ pub struct RawSnmpOidItem {
     pub name: Option<String>,
     /// Numeric OID or an alias from the selected profile.
     pub oid: String,
+    /// Omit to use the profile's addressing rules for a known object.
+    ///
+    /// `false` keeps a known SCN-indexed base OID as supplied. `true` requests
+    /// indexing for an unknown base OID when an SCN-capable profile is selected.
+    /// Preparation fails if the selected profile does not support that indexing.
+    /// Scalar, fixed, and already indexed OIDs keep their normal addressing.
+    /// Without a profile, numeric OIDs are sent as supplied.
+    pub use_scn: Option<bool>,
 }
 
 /// A SET item and its value from text input.
@@ -33,6 +41,8 @@ pub struct RawSnmpSetItem {
     /// SNMP value type. Omit it to use the profile's encoder for this OID.
     #[serde(alias = "syntax")]
     pub value_type: Option<String>,
+    /// Overrides SCN indexing. See [`RawSnmpOidItem::use_scn`].
+    pub use_scn: Option<bool>,
 }
 
 /// Target and items for a GET. Pass it to [`crate::snmp::prepare_get`].
@@ -100,6 +110,7 @@ impl SnmpGetSpec {
                     name: raw.name,
                     oid,
                     parser: None,
+                    use_scn: raw.use_scn,
                 })
             })
             .collect::<Result<Vec<_>, SnmpQueryError>>()?;
@@ -194,6 +205,7 @@ impl SnmpSetSpec {
                     name: raw.name,
                     oid,
                     value,
+                    use_scn: raw.use_scn,
                 })
             })
             .collect::<Result<Vec<_>, SnmpQueryError>>()?;
@@ -280,6 +292,7 @@ mod tests {
         RawSnmpOidItem {
             name: None,
             oid: oid.to_string(),
+            use_scn: None,
         }
     }
 
@@ -336,6 +349,7 @@ mod tests {
             oid: oid.to_string(),
             value: value.to_string(),
             value_type: None,
+            use_scn: None,
         }
     }
 
@@ -352,6 +366,7 @@ mod tests {
                 oid: "1.3.6.1.4.1.999.1.0".to_string(),
                 value: "0x01".to_string(),
                 value_type: Some("octet_string".to_string()),
+                use_scn: None,
             }],
         )
         .unwrap();
@@ -420,6 +435,7 @@ mod tests {
                 oid: oid.clone(),
                 name: Some("custom".to_string()),
                 parser: Some(|_| Ok(BusinessValue::Text("custom parser".to_string()))),
+                use_scn: None,
             }],
         );
 
@@ -441,6 +457,7 @@ mod tests {
             vec![RawSnmpOidItem {
                 name: Some("stage".to_string()),
                 oid: "stage".to_string(),
+                use_scn: None,
             }],
         )
         .unwrap();
@@ -452,6 +469,7 @@ mod tests {
                 oid: SnmpProfile::PotokUg405.resolve_oid("stage").unwrap(),
                 name: Some("stage".to_string()),
                 parser: None,
+                use_scn: None,
             }],
         );
 
@@ -483,6 +501,7 @@ mod tests {
                 oid: SnmpProfile::PotokUg405.resolve_oid("set_stage").unwrap(),
                 name: None,
                 value: SnmpValue::OctetString(vec![4]),
+                use_scn: None,
             }],
         )
         .unwrap();
@@ -520,6 +539,7 @@ mod tests {
                     oid: SnmpOid::parse("1.3.6.1.4.1.999.1.0").unwrap(),
                     name: None,
                     value,
+                    use_scn: None,
                 }],
             )
             .unwrap();
@@ -552,11 +572,13 @@ mod tests {
                         oid: oid.clone(),
                         name: None,
                         value: SnmpValue::Integer(1),
+                        use_scn: None,
                     },
                     SnmpSetItem {
                         oid,
                         name: None,
                         value,
+                        use_scn: None,
                     },
                 ],
             )
@@ -609,6 +631,7 @@ mod tests {
                 oid: "1.3.6.1.4.1.999.1.0".to_string(),
                 value: "6".to_string(),
                 value_type: Some("time_ticks".to_string()),
+                use_scn: None,
             }],
         )
         .unwrap_err();

@@ -17,6 +17,9 @@ pub struct SnmpGetItemDescription {
     pub name: Option<String>,
     /// The validated numeric OID definition from the configuration.
     pub oid: SnmpOid,
+    /// The configured override for SCN indexing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub use_scn: Option<bool>,
 }
 
 /// A configured SET item, before scenario preparation resolves its final instance.
@@ -29,6 +32,9 @@ pub struct SnmpSetItemDescription {
     pub oid: SnmpOid,
     /// The encoded value the operation will send.
     pub value: SnmpValue,
+    /// The configured override for SCN indexing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub use_scn: Option<bool>,
 }
 
 /// A serializable scenario description that contains no transport credentials.
@@ -82,6 +88,7 @@ impl From<&ScenarioSpec> for ScenarioDescription {
                         .map(|item| SnmpGetItemDescription {
                             name: item.name.clone(),
                             oid: item.oid.clone(),
+                            use_scn: item.use_scn,
                         })
                         .collect(),
                     schedule: spec.schedule(),
@@ -100,6 +107,7 @@ impl From<&ScenarioSpec> for ScenarioDescription {
                             name: item.name.clone(),
                             oid: item.oid.clone(),
                             value: item.value.clone(),
+                            use_scn: item.use_scn,
                         })
                         .collect(),
                     schedule: spec.schedule(),
