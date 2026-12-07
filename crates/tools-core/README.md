@@ -33,8 +33,16 @@ cargo run -p tools-core --example scn -- str CO101
 
 ### Direct SNMP requests
 
-Build a typed request specification, prepare it once, and call `execute()` to
-send the request. The prepared request can be executed repeatedly.
+Import the request types from `tools_core::snmp` and supply the agent address,
+community, and OIDs as text. Use
+[`SnmpGetRequest::try_new`](crate::snmp::SnmpGetRequest::try_new) or
+[`SnmpSetRequest::try_new`](crate::snmp::SnmpSetRequest::try_new) to validate
+the request without network access. Pass it to
+[`prepare_get`](crate::snmp::prepare_get),
+[`prepare_set`](crate::snmp::prepare_set), or a Monitor scenario. For a direct
+request, call `execute().await` on the prepared request to send it.
+See the [complete GET and SET examples in the SNMP
+module guide](mod@crate::snmp).
 
 - **GET** reads the current stage from a Potok UG405 test agent at `127.0.0.1:1162`
   with community `public`. Preparation discovers the SCN and resolves the indexed
@@ -46,9 +54,6 @@ send the request. The prepared request can be executed repeatedly.
 cargo run -p tools-core --example snmp_get
 cargo run -p tools-core --example snmp_set
 ```
-
-The [SNMP module guide](mod@crate::snmp) also shows how to build a request specification
-from text settings.
 
 ### Potok SNMP agent logs
 

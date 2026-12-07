@@ -9,7 +9,10 @@ use std::{env, net::SocketAddr};
 
 use anyhow::{Context, Error, Result, bail};
 use tools_core::{
-    snmp::{SnmpPhaseControlSpec, SnmpProfile, prepare_phase_control},
+    snmp::{
+        ScnSource, SnmpPhaseControlSpec, SnmpProfile, SnmpTarget, SnmpWriteAccess,
+        prepare_phase_control,
+    },
     stage::Stage,
 };
 
@@ -27,12 +30,17 @@ async fn main() -> Result<()> {
     let write_community = env::var("SNMP_WRITE_COMMUNITY")
         .context("set SNMP_WRITE_COMMUNITY to the controller's write community")?
         .parse()?;
-    let spec = SnmpPhaseControlSpec::new(target, profile, write_community);
-    let spec = match env::var("SNMP_READ_COMMUNITY") {
-        Ok(community) => spec.with_read_community(community.parse()?),
-        Err(env::VarError::NotPresent) => spec,
+    let access = SnmpWriteAccess::new(write_community);
+    let access = match env::var("SNMP_READ_COMMUNITY") {
+        Ok(community) => access.with_read_community(community.parse()?),
+        Err(env::VarError::NotPresent) => access,
         Err(error) => return Err(error).context("could not read SNMP_READ_COMMUNITY"),
     };
+    let mut device = SnmpTarget::new(target).with_profile(profile);
+    if profile.supports_scn_discovery() {
+        device = device.with_scn_source(ScnSource::Discover);
+    }
+    let spec = SnmpPhaseControlSpec::try_new(device, access)?;
     let mut controller = prepare_phase_control(spec, Default::default()).await?;
     controller.request_phase(&stage).await?;
     println!("{target} acknowledged the request for phase {stage}");

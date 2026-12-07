@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     polling::AttemptConfig,
-    snmp::{OidAddressing, SnmpOid, SnmpProfile, SnmpValue},
+    snmp::{ScnSource, SnmpProfile, SnmpSetValue, SnmpTarget},
 };
 
 use super::{PollSchedule, ScenarioSpec};
@@ -15,11 +15,11 @@ use super::{PollSchedule, ScenarioSpec};
 pub struct SnmpGetItemDescription {
     /// The optional consumer-supplied name.
     pub name: Option<String>,
-    /// The validated numeric OID definition from the configuration.
-    pub oid: SnmpOid,
-    /// The configured OID addressing mode.
-    #[serde(default, skip_serializing_if = "OidAddressing::is_profile")]
-    pub addressing: OidAddressing,
+    /// The requested numeric OID, object name, or alias.
+    pub oid: String,
+    /// Whether to append an SCN index to a numeric base.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub with_scn: bool,
 }
 
 /// A configured SET item, before scenario preparation resolves its final instance.
@@ -28,19 +28,19 @@ pub struct SnmpGetItemDescription {
 pub struct SnmpSetItemDescription {
     /// The optional consumer-supplied name.
     pub name: Option<String>,
-    /// The validated numeric OID definition from the configuration.
-    pub oid: SnmpOid,
-    /// The encoded value the operation will send.
-    pub value: SnmpValue,
-    /// The configured OID addressing mode.
-    #[serde(default, skip_serializing_if = "OidAddressing::is_profile")]
-    pub addressing: OidAddressing,
+    /// The requested numeric OID, object name, or alias.
+    pub oid: String,
+    /// The explicit SNMP value or text for the profile encoder.
+    pub value: SnmpSetValue,
+    /// Whether to append an SCN index to a numeric base.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub with_scn: bool,
 }
 
 /// A serializable scenario description that contains no transport credentials.
 ///
-/// Descriptions preserve validated request parameters, not the original input spelling
-/// or parser callbacks. They are passive observation records, not executable configuration.
+/// Descriptions record request parameters and omit parser callbacks. They are
+/// passive observations.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum ScenarioDescription {
@@ -51,6 +51,12 @@ pub enum ScenarioDescription {
         target: SocketAddr,
         /// The selected device profile, if any.
         profile: Option<SnmpProfile>,
+        /// The SCN supplied with the request, if any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scn: Option<String>,
+        /// Whether preparation can discover the SCN when required.
+        #[serde(default, skip_serializing_if = "is_false")]
+        discover_scn: bool,
         /// Requested OID definitions in configuration order.
         oids: Vec<SnmpGetItemDescription>,
         /// The scenario's operation schedule.
@@ -65,7 +71,13 @@ pub enum ScenarioDescription {
         target: SocketAddr,
         /// The selected device profile, if any.
         profile: Option<SnmpProfile>,
-        /// Requested OID definitions and encoded values in configuration order.
+        /// The SCN supplied with the request, if any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scn: Option<String>,
+        /// Whether preparation can discover the SCN when required.
+        #[serde(default, skip_serializing_if = "is_false")]
+        discover_scn: bool,
+        /// Requested SET bindings in configuration order.
         sets: Vec<SnmpSetItemDescription>,
         /// The scenario's operation schedule.
         schedule: PollSchedule,
@@ -74,21 +86,36 @@ pub enum ScenarioDescription {
     },
 }
 
+fn scn_description(target: &SnmpTarget) -> (Option<String>, bool) {
+    match target.scn_source() {
+        Some(ScnSource::Known(scn)) => (Some(scn.as_str().to_owned()), false),
+        Some(ScnSource::Discover) => (None, true),
+        None => (None, false),
+    }
+}
+
+const fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 impl From<&ScenarioSpec> for ScenarioDescription {
     fn from(spec: &ScenarioSpec) -> Self {
         match spec {
             ScenarioSpec::SnmpGet(spec) => {
-                let request = spec.request();
+                let request = &spec.request;
+                let target = request.target();
+                let (scn, discover_scn) = scn_description(target);
                 Self::SnmpGet {
-                    target: SocketAddr::new(request.host(), request.port()),
-                    profile: request.profile(),
+                    target: target.address(),
+                    profile: target.profile(),
+                    scn,
+                    discover_scn,
                     oids: request
                         .oids()
-                        .iter()
                         .map(|item| SnmpGetItemDescription {
                             name: item.name.clone(),
-                            oid: item.oid.clone(),
-                            addressing: item.addressing,
+                            oid: item.target.input(),
+                            with_scn: item.target.requires_scn_index(),
                         })
                         .collect(),
                     schedule: spec.schedule(),
@@ -96,18 +123,21 @@ impl From<&ScenarioSpec> for ScenarioDescription {
                 }
             }
             ScenarioSpec::SnmpSet(spec) => {
-                let request = spec.request();
+                let request = &spec.request;
+                let target = request.target();
+                let (scn, discover_scn) = scn_description(target);
                 Self::SnmpSet {
-                    target: SocketAddr::new(request.host(), request.port()),
-                    profile: request.profile(),
+                    target: target.address(),
+                    profile: target.profile(),
+                    scn,
+                    discover_scn,
                     sets: request
                         .sets()
-                        .iter()
                         .map(|item| SnmpSetItemDescription {
                             name: item.name.clone(),
-                            oid: item.oid.clone(),
+                            oid: item.target.input(),
                             value: item.value.clone(),
-                            addressing: item.addressing,
+                            with_scn: item.target.requires_scn_index(),
                         })
                         .collect(),
                     schedule: spec.schedule(),

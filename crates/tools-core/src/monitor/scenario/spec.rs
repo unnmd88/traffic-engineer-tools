@@ -1,6 +1,6 @@
 use crate::{
     polling::AttemptConfig,
-    snmp::{SnmpGetSpec, SnmpSetSpec},
+    snmp::{SnmpGetRequest, SnmpSetRequest},
 };
 
 use super::{PollSchedule, ScenarioSpecError};
@@ -18,7 +18,7 @@ pub enum ScenarioSpec {
 impl ScenarioSpec {
     /// Builds a repeating SNMP GET scenario from its request, schedule, and attempts.
     pub fn snmp_get(
-        request: SnmpGetSpec,
+        request: SnmpGetRequest,
         schedule: PollSchedule,
         attempt: AttemptConfig,
     ) -> Result<Self, ScenarioSpecError> {
@@ -27,7 +27,7 @@ impl ScenarioSpec {
 
     /// Builds a repeating SNMP SET scenario from its request, schedule, and attempts.
     pub fn snmp_set(
-        request: SnmpSetSpec,
+        request: SnmpSetRequest,
         schedule: PollSchedule,
         attempt: AttemptConfig,
     ) -> Result<Self, ScenarioSpecError> {
@@ -36,22 +36,22 @@ impl ScenarioSpec {
 
     pub fn target(&self) -> String {
         match self {
-            Self::SnmpGet(spec) => format!("{}:{}", spec.request.host(), spec.request.port()),
-            Self::SnmpSet(spec) => format!("{}:{}", spec.request.host(), spec.request.port()),
+            Self::SnmpGet(spec) => spec.request.target().address().to_string(),
+            Self::SnmpSet(spec) => spec.request.target().address().to_string(),
         }
     }
 }
 
 #[derive(Clone, Debug)]
 pub struct SnmpGetScenarioSpec {
-    pub(super) request: SnmpGetSpec,
+    pub(super) request: SnmpGetRequest,
     pub(super) schedule: PollSchedule,
     pub(super) attempt: AttemptConfig,
 }
 
 impl SnmpGetScenarioSpec {
     pub fn try_new(
-        request: SnmpGetSpec,
+        request: SnmpGetRequest,
         schedule: PollSchedule,
         attempt: AttemptConfig,
     ) -> Result<Self, ScenarioSpecError> {
@@ -61,10 +61,6 @@ impl SnmpGetScenarioSpec {
             schedule,
             attempt,
         })
-    }
-
-    pub const fn request(&self) -> &SnmpGetSpec {
-        &self.request
     }
 
     pub const fn schedule(&self) -> PollSchedule {
@@ -78,14 +74,14 @@ impl SnmpGetScenarioSpec {
 
 #[derive(Clone, Debug)]
 pub struct SnmpSetScenarioSpec {
-    pub(super) request: SnmpSetSpec,
+    pub(super) request: SnmpSetRequest,
     pub(super) schedule: PollSchedule,
     pub(super) attempt: AttemptConfig,
 }
 
 impl SnmpSetScenarioSpec {
     pub fn try_new(
-        request: SnmpSetSpec,
+        request: SnmpSetRequest,
         schedule: PollSchedule,
         attempt: AttemptConfig,
     ) -> Result<Self, ScenarioSpecError> {
@@ -95,10 +91,6 @@ impl SnmpSetScenarioSpec {
             schedule,
             attempt,
         })
-    }
-
-    pub const fn request(&self) -> &SnmpSetSpec {
-        &self.request
     }
 
     pub const fn schedule(&self) -> PollSchedule {
@@ -118,17 +110,8 @@ mod tests {
     #[test]
     fn get_and_set_specs_validate_schedules_independently_of_attempt_budget() {
         let get =
-            SnmpGetSpec::from_raw("127.0.0.1".to_string(), 161, "public".to_string(), None, vec![])
-                .unwrap();
-        let set = SnmpSetSpec::from_raw(
-            "127.0.0.1".to_string(),
-            161,
-            None,
-            "private".to_string(),
-            None,
-            vec![],
-        )
-        .unwrap();
+            SnmpGetRequest::try_new("127.0.0.1", "public", std::iter::empty::<&str>()).unwrap();
+        let set = SnmpSetRequest::try_new("127.0.0.1", "private", []).unwrap();
         for duration in [
             Duration::ZERO,
             Duration::from_secs(2),

@@ -1,30 +1,33 @@
-//! Read the current stage from a local Potok UG405 test agent.
+//! Read the current stage and site identifier from a local Potok UG405 test agent.
 //!
 //! Run with `cargo run -p tools-core --example snmp_get`.
 
-use std::net::SocketAddr;
-
-use tools_core::snmp::{SnmpGetItem, SnmpGetSpec, SnmpProfile, prepare_get};
+use tools_core::snmp::{SnmpGetItem, SnmpGetRequest, SnmpOidInput, SnmpTargetInput, prepare_get};
 
 #[tokio::main]
 async fn main() -> Result<(), tools_core::Error> {
-    let target = SocketAddr::from(([127, 0, 0, 1], 1162));
-    let community = "public".parse()?;
-    let profile = SnmpProfile::PotokUg405;
-    let stage = SnmpGetItem {
-        name: None,
-        oid: profile.resolve_oid("stage")?,
-        parser: None,
-        addressing: Default::default(),
-    };
-    let spec = SnmpGetSpec::new(target, community, Some(profile), vec![stage]);
+    let target = SnmpTargetInput::new("127.0.0.1")
+        .with_port("1162")
+        .with_profile("potok_ug405")
+        .discover_scn();
+    let request = SnmpGetRequest::try_new(
+        target,
+        "public",
+        [
+            SnmpGetItem::new("stage"),
+            SnmpGetItem::new("1.3.6.1.4.1.13267.3.2.5.1.1.2.0"),
+            SnmpGetItem::new(SnmpOidInput::with_scn("1.3.6.1.4.1.13267.3.2.5.1.1.3"))
+                .with_name("stage by numeric base"),
+        ],
+    )?;
 
-    // Preparation discovers the SCN and resolves the indexed OID and its parser.
-    let prepared = prepare_get(spec, Default::default()).await?;
+    // Both indexed items share the same SCN discovery during preparation.
+    let prepared = prepare_get(request, Default::default()).await?;
 
-    // Reuse the prepared request for further reads of the same OID.
+    // Reuse the prepared request for further reads of the same OIDs.
     for sample in prepared.execute().await? {
-        println!("{} = {:?}", sample.oid, sample.raw_value);
+        let name = sample.oid_name.as_deref().unwrap_or("OID");
+        println!("{name} ({}): {:?}", sample.oid, sample.raw_value);
         if let Some(value) = sample.value {
             println!("Decoded value: {value}");
         }

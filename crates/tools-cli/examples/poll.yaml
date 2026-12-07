@@ -18,9 +18,11 @@ tasks:
       retry_delay: 200ms                # Пауза перед повторной попыткой
     query:
       query_type: snmpget               # Чтение по SNMP
-      profile: potok_ug405              # Профиль определяет OID для алиасов stage и group_state.
-      host: 127.0.0.1                   # Замените на IP-адрес контроллера.
-      port: 1162                        # Порт симулятора UG405. Если убрать поле, используется 161.
+      target:
+        profile: potok_ug405            # Профиль для алиасов stage и group_state.
+        host: 127.0.0.1                 # Замените на IP-адрес контроллера.
+        port: 1162                      # Порт симулятора UG405. По умолчанию 161.
+        discover_scn: true              # Прочитать SCN, если он нужен для индекса.
       community: public                # SNMP community для чтения
       oids:
         - oid: stage                    # Текущая фаза
@@ -39,11 +41,13 @@ tasks:
   #     retry_delay: 0s
   #   query:
   #     query_type: snmpset             # Запись по SNMP
-  #     profile: potok_ug405
-  #     host: 127.0.0.1
-  #     port: 1162
-  #     community: WRITE_COMMUNITY      # Подставьте SNMP community для записи.
-  #     community_r: READ_COMMUNITY     # Для чтения SCN. Если убрать, используется community.
+  #     target:
+  #       profile: potok_ug405
+  #       host: 127.0.0.1
+  #       port: 1162
+  #       discover_scn: true
+  #     write_community: WRITE_COMMUNITY
+  #     read_community: READ_COMMUNITY  # Для чтения SCN. По умолчанию write_community.
   #     oids:
   #       - oid: set_stage
   #         value: "2"                  # Номер фазы как строка. Профиль закодирует значение.

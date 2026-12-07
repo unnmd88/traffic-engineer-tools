@@ -20,6 +20,9 @@ pub enum SnmpProfile {
 impl SnmpProfile {
     /// Returns the supplied numeric OID or resolves an object name to its base OID.
     ///
+    /// To request an instance by name, supply the name to [`crate::snmp::SnmpGetItem::new`]
+    /// or [`crate::snmp::SnmpSetItem::new`].
+    ///
     /// # Errors
     ///
     /// Returns an error if a numeric OID is invalid or the profile has no matching name.

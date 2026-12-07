@@ -48,7 +48,7 @@ pub(in crate::monitor::scenario) async fn run<M: From<ScenarioUpdate> + Send>(
         timeout: transport_timeout(&attempt),
     };
     let request = match prepare::run(context, &attempt, prepare_get(request, options)).await {
-        Ok(request) => SnmpGetRequest(request),
+        Ok(request) => GetOperation(request),
         Err(error) => return ScenarioExit::build_failed(error),
     };
 
@@ -94,10 +94,10 @@ pub(in crate::monitor::scenario) async fn run<M: From<ScenarioUpdate> + Send>(
     ScenarioExit::Cancelled
 }
 
-struct SnmpGetRequest(PreparedGet);
+struct GetOperation(PreparedGet);
 
 #[async_trait]
-impl Pollable for SnmpGetRequest {
+impl Pollable for GetOperation {
     type Error = SnmpError;
     type Output = Vec<SnmpGetSample>;
 

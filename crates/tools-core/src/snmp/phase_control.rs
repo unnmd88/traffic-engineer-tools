@@ -1,15 +1,13 @@
-use std::net::SocketAddr;
-
 use thiserror::Error;
 
 use crate::stage::Stage;
 
 use super::{
-    Community, ParseError, SnmpClient, SnmpError, SnmpOid, SnmpProfile, SnmpRequestOptions,
-    SnmpValue,
-    prepare::{connect, read_client},
+    ParseError, SnmpClient, SnmpError, SnmpOid, SnmpProfile, SnmpQueryError, SnmpRequestOptions,
+    SnmpTarget, SnmpValue, SnmpWriteAccess,
+    prepare::{WriteClients, prepare_write_clients},
     registry::device_profiles::{PhaseProcedure, builtin_profile},
-    resolve::{resolve_object, scn_oid_suffix},
+    resolve::{PlannedOid, ScnDiscoveryPlan, plan_profile_oid},
 };
 
 const STANDALONE_MODE: i32 = 1;
@@ -17,32 +15,40 @@ const MONITOR_MODE: i32 = 2;
 const UTC_CONTROL_MODE: i32 = 3;
 
 /// Target and credentials for requesting a phase via SNMP.
-#[derive(Clone, derive_more::Debug)]
+#[derive(Clone, Debug)]
 pub struct SnmpPhaseControlSpec {
-    target: SocketAddr,
-    profile: SnmpProfile,
-    #[debug(skip)]
-    write_community: Community,
-    #[debug(skip)]
-    read_community: Option<Community>,
+    target: SnmpTarget,
+    access: SnmpWriteAccess,
+    procedure: PhaseProcedure<PlannedOid>,
+    discovery: Option<ScnDiscoveryPlan>,
 }
 
 impl SnmpPhaseControlSpec {
-    /// Creates a specification using the supplied community for both reads and writes.
-    pub const fn new(target: SocketAddr, profile: SnmpProfile, write_community: Community) -> Self {
-        Self {
+    /// Validates and plans phase control without opening a client.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if phase control is unsupported or the OIDs cannot be planned.
+    pub fn try_new(target: SnmpTarget, access: SnmpWriteAccess) -> Result<Self, PhaseControlError> {
+        let profile = target.profile().ok_or(PhaseControlError::MissingProfile)?;
+        let procedure = builtin_profile(profile)
+            .and_then(|device| device.phase_control)
+            .ok_or(PhaseControlError::UnsupportedProfile(profile))?;
+        let mut procedure =
+            procedure.try_map(|position, role, object| plan_profile_oid(object, role, position))?;
+        let discovery = ScnDiscoveryPlan::for_oids(&target, procedure.addresses_mut())?;
+        Ok(Self {
             target,
-            profile,
-            write_community,
-            read_community: None,
-        }
+            access,
+            procedure,
+            discovery,
+        })
     }
 
-    /// Uses a different community for discovery and operation-mode reads.
-    #[must_use]
-    pub fn with_read_community(mut self, community: Community) -> Self {
-        self.read_community = Some(community);
-        self
+    pub(super) fn encode_phase(&self, stage: &Stage) -> Result<SnmpValue, PhaseControlError> {
+        self.procedure
+            .encode_stage(stage.number())
+            .map_err(PhaseControlError::InvalidStage)
     }
 }
 
@@ -50,25 +56,26 @@ impl SnmpPhaseControlSpec {
 #[derive(derive_more::Debug)]
 pub struct PreparedPhaseControl {
     #[debug(skip)]
-    writer: SnmpClient,
+    clients: WriteClients,
     procedure: PhaseProcedure<SnmpOid>,
-    #[debug(skip)]
-    mode_reader: Option<SnmpClient>,
 }
 
 /// An error while preparing or requesting a phase.
 #[derive(Debug, Clone, Error)]
 #[non_exhaustive]
 pub enum PhaseControlError {
+    /// Phase control requires a selected device profile.
+    #[error("requesting a phase requires an SNMP profile")]
+    MissingProfile,
     /// The profile has no phase request procedure.
     #[error("requesting a phase is unsupported for SNMP profile {0}")]
     UnsupportedProfile(SnmpProfile),
+    /// A required OID or SCN source could not be planned.
+    #[error("invalid SNMP phase-control specification: {0}")]
+    InvalidSpec(#[from] SnmpQueryError),
     /// The clients or instance OIDs could not be prepared.
     #[error("cannot prepare SNMP phase control: {0}")]
     Preparation(#[from] SnmpError),
-    /// The controller's site identifier could not be discovered.
-    #[error("cannot discover SCN for SNMP phase control: {0}")]
-    DiscoverScn(#[source] SnmpError),
     /// The phase cannot be encoded for this profile.
     #[error("cannot encode requested phase: {0}")]
     InvalidStage(#[source] ParseError),
@@ -94,47 +101,35 @@ pub enum PhaseControlError {
 
 /// Prepares phase requests for a Peek UG405, Potok UG405, or Swarco controller.
 ///
-/// Preparation resolves the instance OIDs and discovers the SCN once for UG405
-/// profiles. Call [`PreparedPhaseControl::request_phase`] to send a command.
+/// Preparation resolves the instance OIDs using the selected SCN policy.
+/// Call [`PreparedPhaseControl::request_phase`] to send a command.
 ///
 /// # Errors
 ///
-/// Returns an error if the profile is unsupported, the clients or OIDs
-/// cannot be prepared, or SCN discovery fails.
+/// Returns an error if the clients or OIDs cannot be prepared, or SCN discovery fails.
 pub async fn prepare_phase_control(
     spec: SnmpPhaseControlSpec,
     options: SnmpRequestOptions,
 ) -> Result<PreparedPhaseControl, PhaseControlError> {
-    let SnmpPhaseControlSpec {
-        target,
-        profile,
-        write_community,
-        read_community,
-    } = spec;
-    tracing::info!(%target, %profile, "Preparing SNMP phase control");
-    let procedure = builtin_profile(profile)
-        .and_then(|device| device.phase_control)
-        .ok_or(PhaseControlError::UnsupportedProfile(profile))?;
-    let writer = connect(target.ip(), target.port(), write_community, options).await?;
-    let (suffix, mode_reader) = match procedure {
-        PhaseProcedure::Direct { .. } => (None, None),
-        PhaseProcedure::Ug405 { .. } => {
-            let reader = read_client(&writer, read_community).await?;
-            tracing::info!(%target, %profile, "Discovering SNMP site identifier");
-            let scn = profile
-                .discover_scn(&reader)
-                .await
-                .map_err(PhaseControlError::DiscoverScn)?;
-            let suffix = scn_oid_suffix(profile, &scn)?;
-            (Some(suffix), procedure.checks_mode().then_some(reader))
-        }
+    let checks_mode = spec.procedure.checks_mode();
+    let mut clients = prepare_write_clients(
+        spec.target.address(),
+        spec.access,
+        options,
+        checks_mode || spec.discovery.is_some(),
+    )
+    .await?;
+    let suffix = match spec.discovery {
+        Some(discovery) => Some(discovery.resolve(clients.reader()).await?),
+        None => None,
     };
-    let procedure = procedure.try_map(|_, _, object| resolve_object(object, suffix.as_ref()))?;
-    Ok(PreparedPhaseControl {
-        writer,
-        procedure,
-        mode_reader,
-    })
+    let procedure = spec
+        .procedure
+        .try_map(|_, _, oid| oid.finish(suffix.as_ref()))?;
+    if !checks_mode {
+        clients.reader = None;
+    }
+    Ok(PreparedPhaseControl { clients, procedure })
 }
 
 impl PreparedPhaseControl {
@@ -157,20 +152,25 @@ impl PreparedPhaseControl {
             .procedure
             .encode_stage(stage.number())
             .map_err(PhaseControlError::InvalidStage)?;
+        self.send_phase(value).await
+    }
+
+    pub(super) async fn send_phase(&mut self, value: SnmpValue) -> Result<(), PhaseControlError> {
+        let writer = &self.clients.writer;
         let result = match &self.procedure {
             PhaseProcedure::Direct { command, .. } => {
-                self.writer.set_many(&[(command.clone(), value)]).await
+                writer.set_many(&[(command.clone(), value)]).await
             }
             PhaseProcedure::Ug405 {
                 command,
                 operation_mode,
                 take_over,
-                ..
+                check_operation_mode,
             } => {
-                if let Some(reader) = &self.mode_reader {
-                    check_peek_mode(reader, &self.writer, operation_mode).await?;
+                if *check_operation_mode {
+                    ensure_ug405_mode(self.clients.reader(), writer, operation_mode).await?;
                 }
-                self.writer
+                writer
                     .set_many(&[
                         (operation_mode.clone(), SnmpValue::Integer(UTC_CONTROL_MODE)),
                         (take_over.clone(), SnmpValue::Integer(1)),
@@ -183,7 +183,7 @@ impl PreparedPhaseControl {
     }
 }
 
-async fn check_peek_mode(
+async fn ensure_ug405_mode(
     reader: &SnmpClient,
     writer: &SnmpClient,
     operation_mode: &SnmpOid,

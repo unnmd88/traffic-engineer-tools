@@ -192,7 +192,7 @@ mod tests {
         let handle = running.handle();
         let monitor_id = *handle.id();
         let mut config = config::load_from_yaml(
-            "tasks:\n  - name: idle\n    interval: 1s\n    limit: 0\n    attempt_config:\n      timeout: 1s\n      retries: 0\n      retry_delay: 0s\n    query:\n      query_type: snmpget\n      host: 127.0.0.1\n      port: 161\n      community: public\n      oids: []\n",
+            "tasks:\n  - name: idle\n    interval: 1s\n    limit: 0\n    attempt_config:\n      timeout: 1s\n      retries: 0\n      retry_delay: 0s\n    query:\n      query_type: snmpget\n      target:\n        host: 127.0.0.1\n      community: public\n      oids: []\n",
         )
         .unwrap();
         let id = handle

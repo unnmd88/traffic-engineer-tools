@@ -4,7 +4,10 @@ use chrono::Local;
 use tools_core::{
     monitor::{Monitor, PollSchedule, RunLimit, ScenarioSpec, TaskConfig},
     polling::AttemptConfig,
-    snmp::{SnmpGetItem, SnmpGetSpec, SnmpOid, SnmpProfile, SnmpSetItem, SnmpSetSpec, SnmpValue},
+    snmp::{
+        SnmpGetItem, SnmpGetRequest, SnmpProfile, SnmpSetItem, SnmpSetRequest, SnmpTargetInput,
+        SnmpValue, SnmpWriteAccessInput,
+    },
 };
 
 use super::{compact, render};
@@ -14,28 +17,28 @@ async fn both_renderers_display_task_configuration_and_run_limits() {
     let attempt =
         AttemptConfig::try_new(Duration::from_millis(750), 2, Duration::from_millis(100)).unwrap();
     let schedule = PollSchedule::fixed_delay(Duration::from_secs(2)).unwrap();
-    let get = SnmpGetSpec::new(
-        "[2001:db8::7]:1161".parse().unwrap(),
-        "get-secret-sentinel".parse().unwrap(),
-        Some(SnmpProfile::PotokUg405),
-        vec![SnmpGetItem {
-            name: Some("phase-read".to_string()),
-            oid: SnmpOid::parse("1.3.6.1.4.1.999.123.0").unwrap(),
-            parser: None,
-            addressing: Default::default(),
-        }],
-    );
-    let set = SnmpSetSpec::try_new(
-        "127.0.0.2:1162".parse().unwrap(),
-        Some("set-read-secret-sentinel".parse().unwrap()),
-        "set-write-secret-sentinel".parse().unwrap(),
-        Some(SnmpProfile::PotokUg405),
-        vec![SnmpSetItem {
-            name: Some("phase-write".to_string()),
-            oid: SnmpOid::parse("1.3.6.1.4.1.999.124.0").unwrap(),
-            value: SnmpValue::Integer(7),
-            addressing: Default::default(),
-        }],
+    let get = SnmpGetRequest::try_new(
+        SnmpTargetInput {
+            port: Some("1161".into()),
+            profile: Some("potok_ug405".into()),
+            ..SnmpTargetInput::new("2001:db8::7")
+        },
+        "get-secret-sentinel",
+        [SnmpGetItem::new("1.3.6.1.4.1.999.123.0").with_name("phase-read")],
+    )
+    .unwrap();
+    let set = SnmpSetRequest::try_new(
+        SnmpTargetInput {
+            port: Some("1162".into()),
+            profile: Some("potok_ug405".into()),
+            ..SnmpTargetInput::new("127.0.0.2")
+        },
+        SnmpWriteAccessInput::new("set-write-secret-sentinel")
+            .with_read_community("set-read-secret-sentinel"),
+        [
+            SnmpSetItem::new("1.3.6.1.4.1.999.124.0", SnmpValue::Integer(7))
+                .with_name("phase-write"),
+        ],
     )
     .unwrap();
     let mut monitor = Monitor::new();

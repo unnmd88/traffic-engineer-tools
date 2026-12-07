@@ -8,8 +8,8 @@ use tools_core::{
     },
     polling::AttemptConfig,
     snmp::{
-        BusinessValue, OidAddressing, RawSnmpOidItem, SnmpGetItem, SnmpGetSpec, SnmpOid,
-        SnmpProfile, SnmpSetItem, SnmpSetSpec, SnmpValue,
+        BusinessValue, SnmpGetItem, SnmpGetRequest, SnmpProfile, SnmpSetItem, SnmpSetRequest,
+        SnmpTargetInput, SnmpValue, SnmpWriteAccessInput,
     },
 };
 
@@ -18,16 +18,16 @@ const SET_READ_COMMUNITY: &str = "set-read-secret-sentinel";
 const SET_WRITE_COMMUNITY: &str = "set-write-secret-sentinel";
 
 fn get_task(name: &str) -> TaskConfig {
-    let request = SnmpGetSpec::from_raw(
-        "2001:db8::7".to_string(),
-        1161,
-        GET_COMMUNITY.to_string(),
-        Some("potok_ug405".to_string()),
-        vec![RawSnmpOidItem {
-            name: Some("phase".to_string()),
-            oid: "stage".to_string(),
-            addressing: Default::default(),
-        }],
+    let target = SnmpTargetInput {
+        port: Some("1161".into()),
+        profile: Some("potok_ug405".into()),
+        scn: Some("CO101".into()),
+        ..SnmpTargetInput::new("2001:db8::7")
+    };
+    let request = SnmpGetRequest::try_new(
+        target,
+        GET_COMMUNITY,
+        [SnmpGetItem::new("stage").with_name("phase")],
     )
     .unwrap();
     let scenario = ScenarioSpec::snmp_get(
@@ -40,17 +40,19 @@ fn get_task(name: &str) -> TaskConfig {
 }
 
 fn set_task(name: &str) -> TaskConfig {
-    let request = SnmpSetSpec::try_new(
-        "127.0.0.2:1162".parse().unwrap(),
-        Some(SET_READ_COMMUNITY.parse().unwrap()),
-        SET_WRITE_COMMUNITY.parse().unwrap(),
-        Some(SnmpProfile::PotokUg405),
-        vec![SnmpSetItem {
-            name: Some("binary".to_string()),
-            oid: SnmpOid::parse("1.3.6.1.2.1.1.5.0").unwrap(),
-            value: SnmpValue::OctetString(vec![0, 128, 255]),
-            addressing: OidAddressing::Exact,
-        }],
+    let target = SnmpTargetInput {
+        port: Some("1162".into()),
+        profile: Some("potok_ug405".into()),
+        ..SnmpTargetInput::new("127.0.0.2")
+    };
+    let request = SnmpSetRequest::try_new(
+        target,
+        SnmpWriteAccessInput::new(SET_WRITE_COMMUNITY).with_read_community(SET_READ_COMMUNITY),
+        [
+            SnmpSetItem::new("1.3.6.1.2.1.1.5.0", SnmpValue::OctetString(vec![0, 128, 255]))
+                .with_name("binary"),
+            SnmpSetItem::profile_text("operation_mode", "3"),
+        ],
     )
     .unwrap();
     let scenario = ScenarioSpec::snmp_set(
@@ -71,13 +73,10 @@ fn assert_no_credentials(record: &Value) {
 }
 
 #[test]
-fn get_description_retains_normalized_oid_ipv6_target_profile_and_execution_settings() {
+fn get_description_retains_object_ipv6_target_profile_and_execution_settings() {
     let config = get_task("read phase");
     let description = TaskDescription::from(&config);
     let record = serde_json::to_value(&description).unwrap();
-    let ScenarioSpec::SnmpGet(spec) = config.scenario() else {
-        panic!("expected GET configuration");
-    };
     assert_eq!(
         record,
         json!({
@@ -86,7 +85,8 @@ fn get_description_retains_normalized_oid_ipv6_target_profile_and_execution_sett
             "scenario": { "SnmpGet": {
                 "target": "[2001:db8::7]:1161",
                 "profile": "PotokUg405",
-                "oids": [{ "name": "phase", "oid": spec.request().oids()[0].oid.to_string() }],
+                "scn": "CO101",
+                "oids": [{ "name": "phase", "oid": "stage" }],
                 "schedule": { "FixedDelay": { "delay": { "secs": 2, "nanos": 0 } } },
                 "attempt": {
                     "timeout": { "secs": 0, "nanos": 750000000 },
@@ -101,21 +101,35 @@ fn get_description_retains_normalized_oid_ipv6_target_profile_and_execution_sett
     assert_eq!(serde_json::to_value(restored).unwrap(), record);
     let mut legacy_record = record.clone();
     legacy_record["limit"] = json!(10);
+    let legacy_get = legacy_record["scenario"]["SnmpGet"]
+        .as_object_mut()
+        .unwrap();
+    legacy_get.remove("scn");
+    let legacy_oid = legacy_get["oids"][0].as_object_mut().unwrap();
+    legacy_oid.insert("oid".into(), json!("1.3.6.1.4.1.13267.3.2.5.1.1.3"));
     let restored: TaskDescription = serde_json::from_value(legacy_record).unwrap();
-    assert_eq!(serde_json::to_value(restored).unwrap(), record);
+    let ScenarioDescription::SnmpGet { oids, scn, .. } = restored.scenario else {
+        panic!("expected legacy GET description");
+    };
+    assert_eq!(scn, None);
+    assert!(!oids[0].with_scn);
+    assert_eq!(oids[0].oid, "1.3.6.1.4.1.13267.3.2.5.1.1.3");
 }
 
 #[test]
-fn set_description_retains_binary_values_and_excludes_both_communities() {
+fn set_description_retains_explicit_and_profile_values_without_credentials() {
     let description = TaskDescription::from(&set_task("write value"));
     let record = serde_json::to_value(&description).unwrap();
     assert_no_credentials(&record);
-    assert_eq!(record["scenario"]["SnmpSet"]["sets"][0]["addressing"], "exact");
     assert_eq!(
         record["scenario"]["SnmpSet"]["sets"][0]["value"],
         json!({
             "OctetString": [0, 128, 255]
         })
+    );
+    assert_eq!(
+        record["scenario"]["SnmpSet"]["sets"][1]["value"],
+        json!({ "profile_text": "3" })
     );
     let restored: TaskDescription = serde_json::from_value(record.clone()).unwrap();
     assert_eq!(serde_json::to_value(&restored).unwrap(), record);
@@ -132,8 +146,8 @@ fn set_description_retains_binary_values_and_excludes_both_communities() {
     };
     assert_eq!(target, "127.0.0.2:1162".parse().unwrap());
     assert_eq!(profile, Some(SnmpProfile::PotokUg405));
-    assert_eq!(sets[0].oid.to_string(), "1.3.6.1.2.1.1.5.0");
-    assert_eq!(sets[0].addressing, OidAddressing::Exact);
+    assert_eq!(sets[0].oid, "1.3.6.1.2.1.1.5.0");
+    assert!(!sets[0].with_scn);
     assert_eq!(schedule, PollSchedule::fixed_rate(Duration::from_millis(250)).unwrap());
     assert_eq!(attempt.retries(), 1);
 }
@@ -203,17 +217,17 @@ async fn queued_descriptions_keep_each_revision_after_consecutive_updates_and_re
 
 #[test]
 fn task_snapshot_describes_custom_requests_and_owns_its_configuration() {
-    let request = SnmpGetSpec::new(
-        "[2001:db8::7]:1161".parse().unwrap(),
-        GET_COMMUNITY.parse().unwrap(),
-        None,
-        vec![SnmpGetItem {
-            name: Some("custom".to_string()),
-            oid: SnmpOid::parse("1.3.6.1.4.1.999.123.0").unwrap(),
-            parser: Some(|_| Ok(BusinessValue::Text("parsed".to_string()))),
-            addressing: Default::default(),
-        }],
-    );
+    let request = SnmpGetRequest::try_new(
+        SnmpTargetInput {
+            port: Some("1161".into()),
+            ..SnmpTargetInput::new("2001:db8::7")
+        },
+        GET_COMMUNITY,
+        [SnmpGetItem::new("1.3.6.1.4.1.999.123.0")
+            .with_name("custom")
+            .with_parser(|_| Ok(BusinessValue::Text("parsed".to_string())))],
+    )
+    .unwrap();
     let config = TaskConfig::try_new(
         "custom GET".to_string(),
         ScenarioSpec::snmp_get(
@@ -239,7 +253,7 @@ fn task_snapshot_describes_custom_requests_and_owns_its_configuration() {
     };
     assert_eq!(*target, "[2001:db8::7]:1161".parse().unwrap());
     assert_eq!(oids[0].name.as_deref(), Some("custom"));
-    assert_eq!(oids[0].oid.to_string(), "1.3.6.1.4.1.999.123.0");
+    assert_eq!(oids[0].oid, "1.3.6.1.4.1.999.123.0");
     oids.clear();
     snapshot.configuration.description.name = "local edit".to_string();
 

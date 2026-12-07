@@ -48,7 +48,7 @@ pub(in crate::monitor::scenario) async fn run<M: From<ScenarioUpdate> + Send>(
         timeout: transport_timeout(&attempt),
     };
     let request = match prepare::run(context, &attempt, prepare_set(request, options)).await {
-        Ok(request) => SnmpSetRequest(request),
+        Ok(request) => SetOperation(request),
         Err(error) => return ScenarioExit::build_failed(error),
     };
 
@@ -94,10 +94,10 @@ pub(in crate::monitor::scenario) async fn run<M: From<ScenarioUpdate> + Send>(
     ScenarioExit::Cancelled
 }
 
-struct SnmpSetRequest(PreparedSet);
+struct SetOperation(PreparedSet);
 
 #[async_trait]
-impl Pollable for SnmpSetRequest {
+impl Pollable for SetOperation {
     type Error = SnmpError;
     type Output = ();
 

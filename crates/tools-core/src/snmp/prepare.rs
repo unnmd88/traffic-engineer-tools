@@ -1,10 +1,9 @@
-use std::{net::IpAddr, time::Duration};
+use std::{net::SocketAddr, time::Duration};
 
 use super::{
-    Community, PreparedGet, PreparedSet, SnmpClient, SnmpClientConfig, SnmpError, SnmpGetSpec,
-    SnmpProfile, SnmpSetSpec, resolve,
+    Community, PreparedGet, PreparedSet, SnmpClient, SnmpClientConfig, SnmpError, SnmpGetRequest,
+    SnmpSetRequest, SnmpWriteAccess,
 };
-use crate::Scn;
 
 /// Transport settings for preparing and executing an SNMP request.
 #[derive(Debug, Clone, Copy)]
@@ -21,112 +20,99 @@ impl Default for SnmpRequestOptions {
     }
 }
 
-/// Resolves the selected GET items and creates their SNMP client.
+/// Opens the client and resolves the remaining instance OIDs for a validated GET.
 ///
-/// If an OID needs an SCN index, preparation uses the site identifier supplied
-/// with [`SnmpGetSpec::with_scn`] or reads it from the controller.
-/// Call [`PreparedGet::execute`] to read the selected OIDs.
-///
-/// See the [SNMP module guide](crate::snmp) for a complete example.
+/// Call [PreparedGet::execute] to read the selected OIDs.
 ///
 /// # Errors
 ///
-/// Returns an error if the client cannot be created, SCN discovery fails,
-/// or an OID cannot be resolved.
+/// Returns an error if the client cannot be created or SCN discovery or address
+/// resolution fails.
 pub async fn prepare_get(
-    spec: SnmpGetSpec,
+    request: SnmpGetRequest,
     options: SnmpRequestOptions,
 ) -> Result<PreparedGet, SnmpError> {
-    let (target, community, profile, scn, items) = spec.into_parts();
-    tracing::info!("Planning SNMP GET OIDs");
-    let plan = resolve::plan_get(profile, items)?;
-
     tracing::info!("Creating SNMP read client");
-    let client = connect(target.ip(), target.port(), community, options).await?;
-    let scn = resolve_scn(plan.scn_profile(), scn, &client, None).await?;
-
-    tracing::info!("Resolving SNMP GET OIDs");
-    Ok(PreparedGet::new(client, plan.resolve(scn.as_ref())?))
+    let client = connect(request.target.address(), request.community, options).await?;
+    let items = request.plan.finish(&client).await?;
+    Ok(PreparedGet::new(client, request.target.profile(), items))
 }
 
-/// Resolves the selected SET items and creates their SNMP client.
+/// Opens the client and resolves any remaining OIDs and values for a validated SET.
 ///
-/// If an OID needs an SCN index, preparation uses the site identifier supplied
-/// with [`SnmpSetSpec::with_scn`] or reads it from the controller. Discovery
-/// uses the read community when supplied and the write community otherwise.
-/// Call [`PreparedSet::execute`] to send the SET.
-///
-/// See the [SNMP module guide](crate::snmp) for a complete example.
+/// Discovery uses the read community when supplied and the write community otherwise.
+/// Call [PreparedSet::execute] to send the SET.
 ///
 /// # Errors
 ///
-/// Returns an error if a required client cannot be created, SCN discovery
-/// fails, or an OID cannot be resolved.
+/// Returns an error if a required client cannot be created, SCN discovery fails,
+/// or the resolved address or value is invalid.
 pub async fn prepare_set(
-    spec: SnmpSetSpec,
+    request: SnmpSetRequest,
     options: SnmpRequestOptions,
 ) -> Result<PreparedSet, SnmpError> {
-    let (target, community_r, community_w, profile, scn, items) = spec.into_parts();
-    tracing::info!("Planning SNMP SET OIDs");
-    let plan = resolve::plan_set(profile, items)?;
-
-    tracing::info!("Creating SNMP write client");
-    let client = connect(target.ip(), target.port(), community_w, options).await?;
-    let scn = resolve_scn(plan.scn_profile(), scn, &client, community_r).await?;
-
-    tracing::info!("Resolving SNMP SET OIDs");
-    Ok(PreparedSet::new(client, plan.resolve(scn.as_ref())?))
+    let profile = request.target.profile();
+    let clients = prepare_write_clients(
+        request.target.address(),
+        request.access,
+        options,
+        request.plan.needs_discovery(),
+    )
+    .await?;
+    let items = request
+        .plan
+        .finish(clients.reader())
+        .await?
+        .into_iter()
+        .enumerate()
+        .map(|(pos, (oid, binding))| {
+            let value = binding.finish(pos, &oid, profile)?;
+            Ok((oid, value))
+        })
+        .collect::<Result<Vec<_>, SnmpError>>()?;
+    Ok(PreparedSet::new(clients.writer, items))
 }
 
-pub(super) async fn connect(
-    host: IpAddr,
-    port: u16,
+pub(super) struct WriteClients {
+    pub(super) writer: SnmpClient,
+    pub(super) reader: Option<SnmpClient>,
+}
+
+impl WriteClients {
+    pub(super) fn reader(&self) -> &SnmpClient {
+        self.reader.as_ref().unwrap_or(&self.writer)
+    }
+}
+
+pub(super) async fn prepare_write_clients(
+    target: SocketAddr,
+    access: SnmpWriteAccess,
+    options: SnmpRequestOptions,
+    needs_reader: bool,
+) -> Result<WriteClients, SnmpError> {
+    tracing::info!("Creating SNMP write client");
+    let writer = connect(target, access.write, options).await?;
+    let reader = match access.read {
+        Some(community) if needs_reader && community != writer.config().community => {
+            tracing::info!("Creating a separate SNMP read client");
+            Some(connect(target, community, options).await?)
+        }
+        _ => None,
+    };
+    Ok(WriteClients { writer, reader })
+}
+
+async fn connect(
+    target: SocketAddr,
     community: Community,
     options: SnmpRequestOptions,
 ) -> Result<SnmpClient, SnmpError> {
     SnmpClient::new(SnmpClientConfig {
-        target: host,
-        port,
+        target,
         community,
         timeout: options.timeout,
         retries: 0,
         retry_delay: Duration::ZERO,
     })
     .await
-}
-
-async fn resolve_scn(
-    profile: Option<SnmpProfile>,
-    scn: Option<Scn>,
-    client: &SnmpClient,
-    read_community: Option<Community>,
-) -> Result<Option<Scn>, SnmpError> {
-    let Some(profile) = profile else {
-        return Ok(None);
-    };
-    if scn.is_some() {
-        tracing::info!(%profile, "Using supplied SNMP site identifier");
-        return Ok(scn);
-    }
-
-    let reader = read_client(client, read_community).await?;
-    tracing::info!(%profile, "Discovering SNMP site identifier");
-    profile.discover_scn(&reader).await.map(Some)
-}
-
-pub(super) async fn read_client(
-    writer: &SnmpClient,
-    read_community: Option<Community>,
-) -> Result<SnmpClient, SnmpError> {
-    match read_community {
-        Some(community) if community != writer.config().community => {
-            tracing::info!("Creating a separate SNMP read client");
-            SnmpClient::new(SnmpClientConfig {
-                community,
-                ..writer.config().clone()
-            })
-            .await
-        }
-        _ => Ok(writer.clone()),
-    }
 }

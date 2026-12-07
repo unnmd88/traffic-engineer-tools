@@ -1,6 +1,6 @@
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 
-use async_snmp::{Auth, Client, Retry, value};
+use async_snmp::{Auth, Client, Retry};
 use tokio::time::Duration;
 
 use crate::snmp::{
@@ -9,8 +9,7 @@ use crate::snmp::{
 
 #[derive(Debug, Clone)]
 pub struct SnmpClientConfig {
-    pub target: IpAddr,
-    pub port: u16,
+    pub target: SocketAddr,
     pub community: Community,
     pub timeout: Duration,
     pub retries: u32,
@@ -19,7 +18,7 @@ pub struct SnmpClientConfig {
 
 impl SnmpClientConfig {
     pub async fn connect(&self) -> Result<Client, SnmpError> {
-        Client::builder((self.target.to_string(), self.port), Auth::v2c(self.community.clone()))
+        Client::builder(self.target, Auth::v2c(self.community.clone()))
             .timeout(self.timeout)
             .retry(if self.retries > 0 {
                 Retry::fixed(self.retries, self.retry_delay)
@@ -73,10 +72,16 @@ impl SnmpClient {
 
     pub async fn get_many(&self, oids: &[SnmpOid]) -> Result<Vec<SnmpVarbind>, SnmpError> {
         let lib_oids: Vec<async_snmp::Oid> = oids.iter().map(|oid| oid.inner().clone()).collect();
+        self.get_wire_oids(&lib_oids).await
+    }
 
+    pub(super) async fn get_wire_oids(
+        &self,
+        oids: &[async_snmp::Oid],
+    ) -> Result<Vec<SnmpVarbind>, SnmpError> {
         let varbinds = self
             .client
-            .get_many(&lib_oids)
+            .get_many(oids)
             .await
             .map_err(|e| map_snmp_error(*e))?;
 
@@ -95,8 +100,15 @@ impl SnmpClient {
             .map(|(oid, value)| Ok((oid.inner().clone(), async_snmp::Value::try_from(value)?)))
             .collect::<Result<Vec<_>, SnmpError>>()?;
 
+        self.set_wire_values(&varbinds).await
+    }
+
+    pub(super) async fn set_wire_values(
+        &self,
+        varbinds: &[(async_snmp::Oid, async_snmp::Value)],
+    ) -> Result<(), SnmpError> {
         self.client
-            .set_many(&varbinds)
+            .set_many(varbinds)
             .await
             .map(|_| ())
             .map_err(|e| map_snmp_error(*e))

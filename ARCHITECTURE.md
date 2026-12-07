@@ -30,36 +30,43 @@ color, for example `GREEN restGreen`.
 [OID definitions](crates/tools-core/src/snmp/registry/device_profiles/profiles.rs) ·
 [Swarco group states](crates/tools-core/src/snmp/group_state_swarco.rs)
 
-Text request input validates numeric OIDs and reports malformed OIDs at their
-item position. SNMP GET and SET preparation builds an OID resolution plan before
-obtaining the site identifier. Planning validates the input OIDs. Each item in
-the plan carries either a complete instance OID or a base OID that needs an SCN,
-alongside its GET parser or SET value.
+GET, SET, and phase control share `SnmpTarget`, which holds a socket address,
+an optional catalog profile, and an optional SCN source. Request consumers can
+supply text through `SnmpTargetInput` and `SnmpWriteAccessInput`. The latter
+accepts a write community and an optional separate read community.
 
-Each GET or SET item selects its `OidAddressing` mode through `addressing` in YAML.
+An `OidTarget` selects an exact numeric OID, profile-based addressing, or a
+numeric base that needs the profile's SCN index. Names and aliases use the
+instance rule of the catalog object. Profile-based addressing also applies
+that rule to known numeric bases. An exact numeric OID is sent as supplied,
+including a known base. Explicit SCN indexing requires a profile with an SCN
+rule and accepts bases outside the catalog. A known instance or a base with
+another index rule is rejected.
 
-- `profile` is the default. It applies the profile's rule to a known scalar,
-  fixed-index, or SCN-indexed base. Explicit instances and unknown OIDs keep
-  their address. Without a profile, numeric OIDs are sent as supplied.
-- `exact` sends the supplied numeric OID unchanged.
-- `with_scn` appends an SCN index to a base. It requires an SCN-capable profile.
-  Planning rejects known instances and known bases with a different indexing rule
-  before a client is opened. For an unknown OID, the caller must supply its base.
-
-Matched objects supply GET parsers or SET encoders independently of addressing.
-Preparation validates the complete OIDs after applying the address rules and
-any SCN suffix.
+`SnmpGetRequest::try_new` and `SnmpSetRequest::try_new` validate the target,
+communities, and items without opening a socket. Target validation parses
+the host, port, profile, and SCN, and defaults an omitted port to 161.
+`SnmpOidInput` accepts a numeric OID or profile name and provides an explicit
+SCN-indexed base. A SET value can be supplied as a typed value, as text for
+an explicit SNMP type, or as text for the profile encoder. A known SCN is
+bound during validation. An SCN obtained from the device is bound during
+preparation. OID and value errors report the affected item position.
+[Target and access](crates/tools-core/src/snmp/target.rs) ·
+[Request validation](crates/tools-core/src/snmp/request.rs) ·
 [OID resolution](crates/tools-core/src/snmp/resolve.rs)
 
-Applications can call `snmp::prepare_get` or `snmp::prepare_set` with a
-typed request spec. The returned `PreparedGet` or `PreparedSet` owns the
-client and instance OIDs. Each call to `execute()` performs an operation
-using those OIDs. The Monitor uses the same preparation and execution.
-SNMP preparation logs its internal steps at info level. The Monitor applies
-one scenario deadline to the entire preparation and reports its lifecycle
-through task state changes.
-A separate read client is opened for SET when SCN discovery requires a
-different community.
+Applications call `snmp::prepare_get` or `snmp::prepare_set` with a
+validated request. The resulting `PreparedGet`
+or `PreparedSet` owns the client and instance OIDs for repeated `execute()`
+calls. Preparation selects the GET decoder from the profile using the final
+instance OID. Catalog entries can have an exact instance rule or an indexed
+pattern, and their MIB names and aliases are optional. GET retains the raw
+SNMP value. Callers can request raw values only or supply a Rust parser.
+
+Monitor scenario specs contain validated requests. Monitor uses the same
+preparation and execution, applies one deadline to preparation, and reports
+its lifecycle through task state changes. SET opens a separate client for
+discovery if it needs reads with a different community.
 [Preparation](crates/tools-core/src/snmp/prepare.rs) ·
 [Execution](crates/tools-core/src/snmp/prepared.rs) ·
 [GET example](crates/tools-core/examples/features/snmp_get.rs) ·
@@ -68,28 +75,33 @@ different community.
 Peek UG405 and Potok UG405 share the OID definitions for `utcReplyGn`,
 `utcType2OperationMode`, `utcControlTO`, and `utcControlFn`. GET and SET
 preparation applies the same instance rules to these OIDs in both profiles.
-When the plan needs an SCN, preparation uses the value supplied with
-`SnmpGetSpec::with_scn` or `SnmpSetSpec::with_scn`. Monitor YAML accepts an
-optional `scn` under `query` alongside `profile`. If the caller omits the SCN,
-preparation calls `SnmpProfile::discover_scn` once. Potok UG405 reads
-`utcReplySiteID.0`. Peek UG405 sends `GETNEXT` for the base `utcReplyGn` OID and
-decodes the index of the returned instance. Preparation applies the supplied
-or discovered SCN to all OIDs that need it.
+With discovery selected, preparation makes at most one discovery exchange
+and only when an OID needs an SCN. Potok UG405 reads `utcReplySiteID.0`. Peek
+UG405 sends `GETNEXT` for the base `utcReplyGn` OID and decodes the index of the
+returned instance. One SCN applies to all OIDs the operation builds. An
+already formed exact OID is used as supplied, including its index.
+
+The CLI owns the YAML schema and forwards SNMP parameters to the library's
+request constructors. The target selects a known SCN with `query.target.scn`
+or enables discovery with `query.target.discover_scn`. YAML items use
+`with_scn: true` to request SCN indexing for a numeric base.
+For flat queries with target fields directly under `query`, the CLI selects
+profile-based addressing and SCN discovery by default. Flat SET queries
+accept the `community` and `community_r` credential names.
 [Profile registry](crates/tools-core/src/snmp/profiles.rs) ·
 [SCN discovery](crates/tools-core/src/snmp/site_id.rs)
 
 The device profiles provide address rules, aliases, value syntax, read parsers,
-and write encoders for GET and SET. The registry looks up base OIDs and
-instances independently. Objects can omit a MIB name, and a pattern can select
-an instance with a single variable arc between fixed prefixes and suffixes.
-The Signal SXTP profile uses that pattern for ring phase status. Device profiles
-also specify the phase control procedure and its command OIDs.
+and write encoders for GET and SET. Phase control resolves its command OIDs
+from the same object definitions. The Signal SXTP catalog includes the
+interface module version and the current phase inside a ring. The ring
+number occupies one arc between fixed portions of the instance OID.
 [Device profiles](crates/tools-core/src/snmp/registry/device_profiles/profiles.rs)
 
 Applications can send a phase command with `snmp::prepare_phase_control` and
 `PreparedPhaseControl::request_phase`. For Peek UG405 and Potok UG405,
-preparation discovers the SCN once and resolves the operation mode, takeover,
-and force OIDs. Both send the command in one SET with three varbinds. Peek
+preparation uses the selected SCN source and resolves the operation mode,
+takeover, and force OIDs. Both send the command in one SET with three varbinds. Peek
 first checks the mode and verifies entry into monitor mode if starting in
 standalone mode. A separate read community can be used for SCN discovery and
 Peek operation-mode reads. Swarco sends one SET to the scalar phase command
@@ -146,7 +158,8 @@ displays live results. The `tctl --version` option reports the CLI package
 version. [Monitor API](crates/tools-core/src/monitor/mod.rs) ·
 [CLI entry point](crates/tools-cli/src/commands/poll/mod.rs)
 
-The YAML loader defaults `query.port` to `161` for SNMP GET and SET.
+The SNMP request constructors supply port `161` when `query.target.port`
+is omitted.
 
 The CLI defaults to the compact view. It displays the raw SNMP value followed
 by one line per Potok or Swarco signal group. Each group line ends with its

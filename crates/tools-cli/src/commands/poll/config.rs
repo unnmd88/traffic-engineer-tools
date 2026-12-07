@@ -1,20 +1,20 @@
 use std::{num::NonZeroU64, path::PathBuf, time::Duration};
 
 use anyhow::Context;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, de::Error};
+use serde_norway::{Mapping, Value};
 
 use tools_core::{
-    Scn,
-    error::Error,
-    monitor::{
-        Monitor, PollSchedule, RawSnmpOidItem, RawSnmpSetItem, RunLimit, ScenarioSpec,
-        SnmpGetScenarioSpec, SnmpGetSpec, SnmpSetScenarioSpec, SnmpSetSpec, TaskConfig,
-    },
+    monitor::{Monitor, PollSchedule, RunLimit, ScenarioSpec, TaskConfig},
     polling::AttemptConfig,
+    snmp::{
+        SnmpGetItem, SnmpGetRequest, SnmpOidInput, SnmpSetItem, SnmpSetRequest, SnmpTargetInput,
+        SnmpWriteAccessInput,
+    },
 };
 
 /// DTO конфига (serde на границе CLI; сырые строки).
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AppConfigDto {
     history_sink: Option<PathBuf>,
@@ -48,7 +48,7 @@ pub(super) struct InitialTask {
     limit: RunLimit,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TaskConfigDto {
     name: String,
@@ -60,7 +60,8 @@ struct TaskConfigDto {
     #[serde(default)]
     deep_history: Option<u8>,
     attempt_config: AttemptPollTimingsDto,
-    query: QueryDto,
+    #[serde(deserialize_with = "deserialize_query")]
+    query: QueryInputDto,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -81,53 +82,168 @@ struct AttemptPollTimingsDto {
     retry_delay: Duration,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(tag = "query_type", rename_all = "lowercase")]
+#[derive(Deserialize)]
+#[serde(tag = "query_type", rename_all = "lowercase", deny_unknown_fields)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "The write variant adds just one optional community to the common fields"
+)]
 enum QueryDto {
-    SnmpGet(SnmpGetQueryDto),
-    SnmpSet(SnmpSetQueryDto),
+    SnmpGet {
+        target: TargetDto,
+        community: String,
+        oids: Vec<GetItemDto>,
+    },
+    SnmpSet {
+        target: TargetDto,
+        #[serde(alias = "community")]
+        write_community: String,
+        #[serde(alias = "community_r")]
+        read_community: Option<String>,
+        oids: Vec<SetItemDto>,
+    },
 }
 
-#[derive(Debug, Deserialize)]
+struct QueryInputDto {
+    query: QueryDto,
+    flat_target: bool,
+}
+
+fn deserialize_query<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<QueryInputDto, D::Error> {
+    let mut query = Mapping::deserialize(deserializer)?;
+    let mut flat = Mapping::new();
+    for key in ["host", "port", "profile", "scn", "discover_scn"] {
+        if let Some(value) = query.remove(key) {
+            flat.insert(Value::from(key), value);
+        }
+    }
+
+    let flat_target = !flat.is_empty();
+    if flat_target {
+        if query.contains_key("target") {
+            return Err(D::Error::custom("use either query.target or flat target fields"));
+        }
+        query.insert(Value::from("target"), Value::Mapping(flat));
+    }
+    let query = QueryDto::deserialize(Value::Mapping(query)).map_err(D::Error::custom)?;
+    Ok(QueryInputDto { query, flat_target })
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SnmpGetQueryDto {
-    #[serde(default)]
-    profile: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_scn")]
-    scn: Option<Scn>,
+struct TargetDto {
     host: String,
-    #[serde(default = "default_snmp_port")]
-    port: u16,
-    community: String,
-    oids: Vec<RawSnmpOidItem>,
+    #[serde(default, deserialize_with = "deserialize_port")]
+    port: Option<String>,
+    profile: Option<String>,
+    scn: Option<String>,
+    discover_scn: Option<bool>,
 }
 
-#[derive(Debug, Deserialize)]
+fn deserialize_port<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let text = match Value::deserialize(deserializer)? {
+        Value::String(value) => value,
+        Value::Number(value) => value.to_string(),
+        Value::Bool(value) => value.to_string(),
+        Value::Null => "null".into(),
+        _ => return Err(D::Error::custom("expected a scalar for the SNMP port")),
+    };
+    Ok(Some(text))
+}
+
+impl TargetDto {
+    fn into_input(self, flat_target: bool) -> SnmpTargetInput {
+        SnmpTargetInput {
+            host: self.host,
+            port: self.port,
+            profile: self.profile,
+            discover_scn: self
+                .discover_scn
+                .unwrap_or(flat_target && self.scn.is_none()),
+            scn: self.scn,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum OidAddressingDto {
+    Profile,
+    Exact,
+    WithScn,
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SnmpSetQueryDto {
+struct GetItemDto {
+    oid: String,
+    name: Option<String>,
     #[serde(default)]
-    profile: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_scn")]
-    scn: Option<Scn>,
-    host: String,
-    #[serde(default = "default_snmp_port")]
-    port: u16,
-    community: String,
+    with_scn: bool,
+    addressing: Option<OidAddressingDto>,
     #[serde(default)]
-    community_r: Option<String>,
-    oids: Vec<RawSnmpSetItem>,
+    raw_value: bool,
 }
 
-const fn default_snmp_port() -> u16 {
-    161
+impl GetItemDto {
+    fn into_item(self, flat_target: bool) -> anyhow::Result<SnmpGetItem> {
+        let oid = oid_input(self.oid, self.with_scn, self.addressing, flat_target)?;
+        let mut result = SnmpGetItem::new(oid);
+        if let Some(name) = self.name {
+            result = result.with_name(name);
+        }
+        if self.raw_value {
+            result = result.raw();
+        }
+        Ok(result)
+    }
 }
 
-fn deserialize_scn<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Scn>, D::Error> {
-    Option::<String>::deserialize(deserializer)?
-        .as_deref()
-        .map(Scn::from_str)
-        .transpose()
-        .map_err(|error| serde::de::Error::custom(format_args!("invalid scn ({error})")))
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetItemDto {
+    oid: String,
+    name: Option<String>,
+    value: String,
+    #[serde(alias = "syntax")]
+    value_type: Option<String>,
+    #[serde(default)]
+    with_scn: bool,
+    addressing: Option<OidAddressingDto>,
+}
+
+impl SetItemDto {
+    fn into_item(self, flat_target: bool) -> anyhow::Result<SnmpSetItem> {
+        let oid = oid_input(self.oid, self.with_scn, self.addressing, flat_target)?;
+        let result = match self.value_type {
+            Some(syntax) => SnmpSetItem::typed_text(oid, syntax, self.value),
+            None => SnmpSetItem::profile_text(oid, self.value),
+        };
+        Ok(match self.name {
+            Some(name) => result.with_name(name),
+            None => result,
+        })
+    }
+}
+
+fn oid_input(
+    oid: String,
+    with_scn: bool,
+    addressing: Option<OidAddressingDto>,
+    flat_target: bool,
+) -> anyhow::Result<SnmpOidInput> {
+    match (addressing, with_scn) {
+        (Some(_), true) => anyhow::bail!("OID '{oid}': use either addressing or with_scn"),
+        (Some(OidAddressingDto::Profile), false) => Ok(SnmpOidInput::Profile(oid)),
+        (Some(OidAddressingDto::Exact), false) => Ok(SnmpOidInput::Exact(oid)),
+        (Some(OidAddressingDto::WithScn), false) | (None, true) => Ok(SnmpOidInput::WithScn(oid)),
+        (None, false) if flat_target => Ok(SnmpOidInput::Profile(oid)),
+        (None, false) => Ok(SnmpOidInput::Reference(oid)),
+    }
 }
 
 /// Загружает и валидирует задачи из YAML.
@@ -138,7 +254,7 @@ pub fn load_from_yaml(content: &str) -> anyhow::Result<PollConfig> {
         .tasks
         .into_iter()
         .map(InitialTask::try_from)
-        .collect::<Result<Vec<_>, Error>>()?;
+        .collect::<anyhow::Result<Vec<_>>>()?;
     Ok(PollConfig {
         history_sink: app_dto.history_sink,
         ordered_queue_capacity: app_dto.ordered_queue_capacity,
@@ -147,7 +263,7 @@ pub fn load_from_yaml(content: &str) -> anyhow::Result<PollConfig> {
 }
 
 impl TryFrom<TaskConfigDto> for InitialTask {
-    type Error = Error;
+    type Error = anyhow::Error;
 
     fn try_from(dto: TaskConfigDto) -> Result<Self, Self::Error> {
         let attempt = AttemptConfig::try_new(
@@ -165,28 +281,38 @@ impl TryFrom<TaskConfigDto> for InitialTask {
         };
         let limit = NonZeroU64::new(dto.limit).map_or(RunLimit::Unlimited, RunLimit::Runs);
 
-        let scenario = match dto.query {
-            QueryDto::SnmpGet(q) => {
-                let mut request =
-                    SnmpGetSpec::from_raw(q.host, q.port, q.community, q.profile, q.oids)?;
-                if let Some(scn) = q.scn {
-                    request = request.with_scn(scn);
-                }
-                ScenarioSpec::SnmpGet(SnmpGetScenarioSpec::try_new(request, schedule, attempt)?)
+        let QueryInputDto { query, flat_target } = dto.query;
+        let scenario = match query {
+            QueryDto::SnmpGet {
+                target,
+                community,
+                oids,
+            } => {
+                let oids = oids
+                    .into_iter()
+                    .map(|item| item.into_item(flat_target))
+                    .collect::<anyhow::Result<Vec<_>>>()?;
+                let request =
+                    SnmpGetRequest::try_new(target.into_input(flat_target), community, oids)?;
+                ScenarioSpec::snmp_get(request, schedule, attempt)?
             }
-            QueryDto::SnmpSet(q) => {
-                let mut request = SnmpSetSpec::from_raw(
-                    q.host,
-                    q.port,
-                    q.community_r,
-                    q.community,
-                    q.profile,
-                    q.oids,
-                )?;
-                if let Some(scn) = q.scn {
-                    request = request.with_scn(scn);
+            QueryDto::SnmpSet {
+                target,
+                write_community,
+                read_community,
+                oids,
+            } => {
+                let mut access = SnmpWriteAccessInput::new(write_community);
+                if let Some(read_community) = read_community {
+                    access = access.with_read_community(read_community);
                 }
-                ScenarioSpec::SnmpSet(SnmpSetScenarioSpec::try_new(request, schedule, attempt)?)
+                let oids = oids
+                    .into_iter()
+                    .map(|item| item.into_item(flat_target))
+                    .collect::<anyhow::Result<Vec<_>>>()?;
+                let request =
+                    SnmpSetRequest::try_new(target.into_input(flat_target), access, oids)?;
+                ScenarioSpec::snmp_set(request, schedule, attempt)?
             }
         };
 
@@ -199,9 +325,19 @@ impl TryFrom<TaskConfigDto> for InitialTask {
 
 #[cfg(test)]
 mod tests {
-    use tools_core::snmp::OidAddressing;
+    use tools_core::{monitor::ScenarioDescription, snmp::SnmpSetValue};
 
     use super::*;
+
+    #[test]
+    fn example_configs_use_the_raw_request_schema() {
+        for yaml in [
+            include_str!("../../../examples/poll.yaml"),
+            include_str!("../../../examples/monitor-stend-potok.example.yaml"),
+        ] {
+            assert!(!load_from_yaml(yaml).unwrap().tasks.is_empty());
+        }
+    }
 
     #[test]
     fn history_sink_is_an_optional_path_in_the_application_config() {
@@ -252,16 +388,18 @@ tasks:
       retry_delay: 200ms
     query:
       query_type: snmpget
-      profile: potok_ug405
-      host: 127.0.0.1
-      port: 1161
+      target:
+        profile: potok_ug405
+        host: 127.0.0.1
+        port: 1161
+        discover_scn: true
       community: public
       oids:
         - oid: stage
         - oid: 1.3.6.1.4.1.32473.42
-          addressing: with_scn
+          with_scn: true
         - oid: operation_mode
-          addressing: profile
+        - oid: "1.3.6.1.4.1.13267.3.2.4.1"
   - name: T-2
     interval: 5s
     schedule: fixed_rate
@@ -272,15 +410,15 @@ tasks:
       retry_delay: 0s
     query:
       query_type: snmpset
-      profile: potok_ug405
-      host: 127.0.0.1
-      port: 1162
-      community: private
-      community_r: public
+      target:
+        profile: potok_ug405
+        host: 127.0.0.1
+        port: 1162
+      write_community: private
+      read_community: public
       oids:
-        - oid: 1.3.6.1.4.1.13267.3.2.4.2.1.5
+        - oid: 1.3.6.1.4.1.13267.3.2.4.2.1.5.1.3.67.79.49
           value: "3"
-          addressing: exact
 "#;
 
         let config = load_from_yaml(yaml).unwrap();
@@ -290,45 +428,80 @@ tasks:
         assert_eq!(specs.len(), 2);
         assert_eq!(specs[0].config.name(), "T-1");
         assert_eq!(specs[0].limit, RunLimit::Runs(NonZeroU64::new(100).unwrap()));
-        let ScenarioSpec::SnmpGet(spec) = specs[0].config.scenario() else {
+        let ScenarioDescription::SnmpGet {
+            target,
+            discover_scn,
+            oids,
+            schedule,
+            ..
+        } = ScenarioDescription::from(specs[0].config.scenario())
+        else {
             panic!("expected SNMP GET scenario");
         };
-        assert_eq!(spec.request().port(), 1161);
-        assert!(spec.request().scn().is_none());
-        assert_eq!(spec.request().oids()[0].addressing, OidAddressing::Profile);
-        assert_eq!(spec.request().oids()[1].addressing, OidAddressing::WithScn);
-        assert_eq!(spec.request().oids()[2].addressing, OidAddressing::Profile);
+        assert_eq!(target.port(), 1161);
+        assert!(discover_scn);
+        let oids: Vec<_> = oids
+            .iter()
+            .map(|item| (item.oid.as_str(), item.with_scn))
+            .collect();
         assert_eq!(
-            spec.schedule(),
+            oids,
+            [
+                ("stage", false),
+                ("1.3.6.1.4.1.32473.42", true),
+                ("operation_mode", false),
+                ("1.3.6.1.4.1.13267.3.2.4.1", false),
+            ]
+        );
+        assert_eq!(
+            schedule,
             PollSchedule::FixedDelay {
                 delay: Duration::from_secs(5)
             }
         );
         assert_eq!(specs[1].config.name(), "T-2");
         assert_eq!(specs[1].limit, RunLimit::Unlimited);
-        let ScenarioSpec::SnmpSet(spec) = specs[1].config.scenario() else {
+        let ScenarioDescription::SnmpSet {
+            target,
+            scn,
+            discover_scn,
+            sets,
+            schedule,
+            ..
+        } = ScenarioDescription::from(specs[1].config.scenario())
+        else {
             panic!("expected SNMP SET scenario");
         };
-        let request = spec.request();
         assert_eq!(
-            spec.schedule(),
+            schedule,
             PollSchedule::FixedRate {
                 period: Duration::from_secs(5)
             }
         );
-        assert_eq!(request.port(), 1162);
-        assert!(request.scn().is_none());
-        assert_eq!(request.community().as_str(), "private");
-        assert_eq!(request.community_r().unwrap().as_str(), "public");
-        assert_eq!(request.sets()[0].addressing, OidAddressing::Exact);
+        assert_eq!(target.port(), 1162);
+        assert_eq!(scn, None);
+        assert!(!discover_scn);
+        let binding = &sets[0];
+        assert_eq!(binding.oid, "1.3.6.1.4.1.13267.3.2.4.2.1.5.1.3.67.79.49");
         assert!(matches!(
-            &request.sets()[0].value,
-            tools_core::snmp::SnmpValue::OctetString(bytes) if bytes == &[4]
+            &binding.value,
+            SnmpSetValue::ProfileText { profile_text } if profile_text == "3"
         ));
+        let input: AppConfigDto = serde_norway::from_str(yaml).unwrap();
+        let QueryDto::SnmpSet {
+            write_community,
+            read_community,
+            ..
+        } = &input.tasks[1].query.query
+        else {
+            panic!("expected SNMP SET request");
+        };
+        assert_eq!(write_community, "private");
+        assert_eq!(read_community.as_deref(), Some("public"));
 
         let without_ports = yaml
-            .replace("      port: 1161\n", "")
-            .replace("      port: 1162\n", "");
+            .replace("        port: 1161\n", "")
+            .replace("        port: 1162\n", "");
         let config = load_from_yaml(&without_ports).unwrap();
         assert_eq!(config.tasks.len(), 2);
         for task in config.tasks {
@@ -338,31 +511,104 @@ tasks:
 
     fn task_yaml(schedule: &str, interval: &str) -> String {
         format!(
-            "tasks:\n  - name: test\n    interval: {interval}\n    schedule: {schedule}\n    limit: 0\n    attempt_config:\n      timeout: 1s\n      retries: 2\n      retry_delay: 1s\n    query:\n      query_type: snmpget\n      host: 127.0.0.1\n      port: 161\n      community: public\n      oids: []\n"
+            "tasks:\n  - name: test\n    interval: {interval}\n    schedule: {schedule}\n    limit: 0\n    attempt_config:\n      timeout: 1s\n      retries: 2\n      retry_delay: 1s\n    query:\n      query_type: snmpget\n      target:\n        host: 127.0.0.1\n      community: public\n      oids: []\n"
         )
+    }
+
+    #[test]
+    fn flat_queries_preserve_profile_addressing_and_scn_discovery() {
+        let yaml = task_yaml("fixed_rate", "1s")
+            .replace(
+                "      target:\n        host: 127.0.0.1",
+                "      profile: potok_ug405\n      host: 127.0.0.1\n      port: 1162",
+            )
+            .replace(
+                "      oids: []",
+                "      oids:\n        - oid: .1.3.6.1.4.1.13267.3.2.5.1.1.3\n        - oid: groups",
+            );
+        let config = load_from_yaml(&yaml).unwrap();
+        let ScenarioDescription::SnmpGet {
+            target,
+            discover_scn,
+            ..
+        } = ScenarioDescription::from(config.tasks[0].config.scenario())
+        else {
+            panic!("expected SNMP GET scenario");
+        };
+        assert_eq!(target.port(), 1162);
+        assert!(discover_scn);
+        assert!(matches!(
+            load_from_yaml(&yaml.replace("port: 1162", "port: 70000"))
+                .unwrap_err()
+                .downcast::<tools_core::snmp::SnmpQueryError>(),
+            Ok(tools_core::snmp::SnmpQueryError::InvalidPort { .. })
+        ));
+
+        let set = yaml
+            .replace("query_type: snmpget", "query_type: snmpset")
+            .replace("community: public", "community: private\n      community_r: public")
+            .replace(
+                "        - oid: .1.3.6.1.4.1.13267.3.2.5.1.1.3\n        - oid: groups",
+                "        - oid: .1.3.6.1.4.1.13267.3.2.4.1\n          value: '3'\n          addressing: profile",
+            );
+        let config = load_from_yaml(&set).unwrap();
+        assert!(matches!(config.tasks[0].config.scenario(), ScenarioSpec::SnmpSet(_)));
+    }
+
+    #[test]
+    fn rejects_mixing_flat_and_nested_targets() {
+        let yaml = task_yaml("fixed_rate", "1s")
+            .replace("      target:", "      profile: potok_ug405\n      target:");
+        assert!(
+            load_from_yaml(&yaml)
+                .unwrap_err()
+                .to_string()
+                .contains("either query.target or flat")
+        );
+    }
+
+    #[test]
+    fn yaml_passes_invalid_ports_to_core_validation() {
+        for (yaml_port, input) in [("70000", "70000"), ("'snmp'", "snmp"), ("null", "null")] {
+            let yaml = task_yaml("fixed_rate", "1s").replace(
+                "        host: 127.0.0.1",
+                &format!("        host: 127.0.0.1\n        port: {yaml_port}"),
+            );
+            let error = load_from_yaml(&yaml).unwrap_err();
+            assert!(matches!(
+                error.downcast_ref::<tools_core::snmp::SnmpQueryError>(),
+                Some(tools_core::snmp::SnmpQueryError::InvalidPort { port, .. }) if port == input
+            ));
+        }
     }
 
     #[test]
     fn yaml_supplies_scn_to_both_snmp_request_specs() {
         let yaml = task_yaml("fixed_rate", "1s").replace(
-            "      oids: []",
-            "      profile: potok_ug405\n      scn: CO101\n      oids: []",
+            "        host: 127.0.0.1",
+            "        host: 127.0.0.1\n        profile: potok_ug405\n        scn: CO101",
         );
         let config = load_from_yaml(&yaml).unwrap();
-        let ScenarioSpec::SnmpGet(spec) = config.tasks[0].config.scenario() else {
+        let ScenarioDescription::SnmpGet { scn, .. } =
+            ScenarioDescription::from(config.tasks[0].config.scenario())
+        else {
             panic!("expected SNMP GET scenario");
         };
-        assert_eq!(spec.request().scn().map(Scn::as_str), Some("CO101"));
+        assert_eq!(scn.as_deref(), Some("CO101"));
 
-        let config =
-            load_from_yaml(&yaml.replace("query_type: snmpget", "query_type: snmpset")).unwrap();
-        let ScenarioSpec::SnmpSet(spec) = config.tasks[0].config.scenario() else {
+        let set_yaml = yaml
+            .replace("query_type: snmpget", "query_type: snmpset")
+            .replace("community: public", "write_community: public");
+        let config = load_from_yaml(&set_yaml).unwrap();
+        let ScenarioDescription::SnmpSet { scn, .. } =
+            ScenarioDescription::from(config.tasks[0].config.scenario())
+        else {
             panic!("expected SNMP SET scenario");
         };
-        assert_eq!(spec.request().scn().map(Scn::as_str), Some("CO101"));
+        assert_eq!(scn.as_deref(), Some("CO101"));
 
         let error = load_from_yaml(&yaml.replace("scn: CO101", "scn: ''")).unwrap_err();
-        assert!(error.to_string().contains("invalid scn (String is empty)"), "{error}");
+        assert!(error.to_string().contains("invalid SCN: String is empty"), "{error}");
     }
 
     #[test]
@@ -399,10 +645,8 @@ tasks:
         for mode in ["fixed_rate", "fixed_delay"] {
             let error = load_from_yaml(&task_yaml(mode, "0s")).unwrap_err();
             assert!(matches!(
-                error.downcast_ref::<Error>(),
-                Some(Error::ScenarioSpec(
-                    tools_core::monitor::ScenarioSpecError::ScheduleDurationMustBePositive
-                ))
+                error.downcast_ref::<tools_core::monitor::ScenarioSpecError>(),
+                Some(tools_core::monitor::ScenarioSpecError::ScheduleDurationMustBePositive)
             ));
         }
     }

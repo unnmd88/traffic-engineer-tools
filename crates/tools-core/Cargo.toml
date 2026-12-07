@@ -22,6 +22,10 @@ name = "snmp_get"
 path = "examples/features/snmp_get.rs"
 
 [[example]]
+name = "snmp_phase_cycle"
+path = "examples/features/snmp_phase_cycle.rs"
+
+[[example]]
 name = "snmp_request_phase"
 path = "examples/features/snmp_request_phase.rs"
 

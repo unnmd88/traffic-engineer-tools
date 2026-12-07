@@ -419,13 +419,11 @@ mod tests {
             task::{RunLimit, TaskConfig, TaskStatus},
         },
         polling::AttemptConfig,
-        snmp::SnmpGetSpec,
+        snmp::SnmpGetRequest,
     };
 
     fn spec(name: &str) -> TaskConfig {
-        let request =
-            SnmpGetSpec::from_raw("127.0.0.1".to_string(), 161, "public".to_string(), None, vec![])
-                .unwrap();
+        let request = SnmpGetRequest::try_new("127.0.0.1", "public", std::iter::empty::<&str>()).unwrap();
         let attempt =
             AttemptConfig::try_new(Duration::from_millis(100), 0, Duration::from_millis(0))
                 .unwrap();

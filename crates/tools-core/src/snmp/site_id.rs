@@ -7,6 +7,13 @@ use crate::{
 };
 
 impl SnmpProfile {
+    /// Returns whether this profile can discover an SCN over SNMP.
+    pub fn supports_scn_discovery(self) -> bool {
+        builtin_profile(self)
+            .and_then(|profile| profile.scn)
+            .is_some_and(|support| support.discovery.is_some())
+    }
+
     /// Reads the controller's site identifier with the profile's SNMP discovery algorithm.
     ///
     /// # Errors

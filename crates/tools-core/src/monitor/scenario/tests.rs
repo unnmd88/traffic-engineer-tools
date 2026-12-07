@@ -13,8 +13,8 @@ use crate::{
     monitor::{channel::ChannelSender, task::TaskId},
     polling::{AttemptConfig, AttemptOutcome, PollDetails, PollOutcome},
     snmp::{
-        RawSnmpOidItem, RawSnmpSetItem, SnmpGetSpec, SnmpSetSpec, SwarcoSignalState,
-        business_value::BusinessValue, value::SnmpValue,
+        SnmpGetItem, SnmpGetRequest, SnmpSetItem, SnmpSetRequest, SnmpTargetInput,
+        SnmpWriteAccessInput, SwarcoSignalState, business_value::BusinessValue, value::SnmpValue,
     },
 };
 
@@ -82,48 +82,39 @@ impl Operation {
     }
 }
 
-fn request(peer: &UdpSocket, profile: Option<&str>, oid: &str) -> SnmpGetSpec {
-    SnmpGetSpec::from_raw(
-        "127.0.0.1".to_string(),
-        peer.local_addr().unwrap().port(),
-        "public".to_string(),
-        profile.map(str::to_string),
-        vec![RawSnmpOidItem {
-            name: None,
-            oid: oid.to_string(),
-            addressing: Default::default(),
-        }],
-    )
-    .unwrap()
+fn target(peer: &UdpSocket, profile: Option<&str>) -> SnmpTargetInput {
+    SnmpTargetInput {
+        profile: profile.map(str::to_owned),
+        discover_scn: profile == Some("potok_ug405") || profile == Some("peek"),
+        ..peer.local_addr().unwrap().into()
+    }
 }
 
-fn set_request(peer: &UdpSocket, profile: Option<&str>, community_r: Option<&str>) -> SnmpSetSpec {
-    let (oid, value, value_type) = match profile {
-        Some(_) => ("set_stage", "3", None),
-        None => ("1.3.6.1.4.1.999.1.0", "42", Some("integer".to_string())),
+fn request(peer: &UdpSocket, profile: Option<&str>, oid: &str) -> SnmpGetRequest {
+    SnmpGetRequest::try_new(target(peer, profile), "public", [oid]).unwrap()
+}
+
+fn set_request(
+    peer: &UdpSocket,
+    profile: Option<&str>,
+    community_r: Option<&str>,
+) -> SnmpSetRequest {
+    let item = match profile {
+        Some(_) => SnmpSetItem::profile_text("set_stage", "3"),
+        None => SnmpSetItem::typed_text("1.3.6.1.4.1.999.1.0", "integer", "42"),
     };
-    SnmpSetSpec::from_raw(
-        "127.0.0.1".to_string(),
-        peer.local_addr().unwrap().port(),
-        community_r.map(str::to_string),
-        "private".to_string(),
-        profile.map(str::to_string),
-        vec![RawSnmpSetItem {
-            name: None,
-            oid: oid.to_string(),
-            value: value.to_string(),
-            value_type,
-            addressing: Default::default(),
-        }],
-    )
-    .unwrap()
+    let access = match community_r {
+        Some(read) => SnmpWriteAccessInput::new("private").with_read_community(read),
+        None => SnmpWriteAccessInput::new("private"),
+    };
+    SnmpSetRequest::try_new(target(peer, profile), access, [item]).unwrap()
 }
 
 fn attempt(retries: u8) -> AttemptConfig {
     AttemptConfig::try_new(Duration::from_secs(1), retries, Duration::from_secs(1)).unwrap()
 }
 
-fn get_scenario(request: SnmpGetSpec, retries: u8) -> ScenarioSpec {
+fn get_scenario(request: SnmpGetRequest, retries: u8) -> ScenarioSpec {
     ScenarioSpec::SnmpGet(
         SnmpGetScenarioSpec::try_new(
             request,
@@ -136,7 +127,7 @@ fn get_scenario(request: SnmpGetSpec, retries: u8) -> ScenarioSpec {
     )
 }
 
-fn set_scenario(request: SnmpSetSpec, retries: u8) -> ScenarioSpec {
+fn set_scenario(request: SnmpSetRequest, retries: u8) -> ScenarioSpec {
     ScenarioSpec::SnmpSet(
         SnmpSetScenarioSpec::try_new(
             request,
@@ -635,16 +626,9 @@ async fn device_rejection_finishes_one_run_and_preserves_all_attempts() {
 #[tokio::test(start_paused = true)]
 async fn parser_panic_is_reported_as_execution_panic() {
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let spec = request(&peer, None, "1.3.6.1.2.1.1.1.0");
-    let mut oids = spec.oids().to_vec();
-    oids[0].parser = Some(|_| panic!("test parser panic"));
-    let spec = SnmpGetSpec::new(
-        SocketAddr::new(spec.host(), spec.port()),
-        spec.community().clone(),
-        spec.profile(),
-        oids,
-    );
-    let mut session = spawn(get_scenario(spec, 0));
+    let item = SnmpGetItem::new("1.3.6.1.2.1.1.1.0").with_parser(|_| panic!("test parser panic"));
+    let request = SnmpGetRequest::try_new(target(&peer, None), "public", [item]).unwrap();
+    let mut session = spawn(get_scenario(request, 0));
     assert!(matches!(session.next_update().await, Some(UpdateData::Built)));
     let (message, source) = receive(&peer).await;
     let response = message.pdu.standard().unwrap().to_response();
@@ -704,21 +688,7 @@ async fn set_resolves_scn_with_read_community_and_sends_with_write_community() {
 #[tokio::test(start_paused = true)]
 async fn set_preparation_with_scalar_oid_skips_scn_discovery() {
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let request = SnmpSetSpec::from_raw(
-        "127.0.0.1".into(),
-        peer.local_addr().unwrap().port(),
-        Some("public".into()),
-        "private".into(),
-        Some("swarco".into()),
-        vec![RawSnmpSetItem {
-            name: None,
-            oid: "set_stage".into(),
-            value: "3".into(),
-            value_type: None,
-            addressing: Default::default(),
-        }],
-    )
-    .unwrap();
+    let request = set_request(&peer, Some("swarco"), Some("public"));
     let mut session = spawn_with_budget(set_scenario(request, 0), RunBudget::Remaining(1));
     assert!(matches!(session.next_update().await, Some(UpdateData::Built)));
     let (message, source) = receive(&peer).await;
@@ -866,14 +836,12 @@ async fn completed_nonfinal_operation_is_sent_before_stop_without_draining_repor
 }
 
 fn scenario_with_panicking_parser(peer: &UdpSocket) -> ScenarioSpec {
-    let spec = request(peer, None, "1.3.6.1.2.1.1.1.0");
-    let mut oids = spec.oids().to_vec();
-    oids[0].parser = Some(|value| {
+    let item = SnmpGetItem::new("1.3.6.1.2.1.1.1.0").with_parser(|value| {
         assert!(!matches!(value, SnmpValue::Integer(2)), "invalid sample");
         Ok(BusinessValue::Integer32(1))
     });
-    let spec = SnmpGetSpec::new(peer.local_addr().unwrap(), spec.community().clone(), None, oids);
-    get_scenario(spec, 0)
+    let request = SnmpGetRequest::try_new(target(peer, None), "public", [item]).unwrap();
+    get_scenario(request, 0)
 }
 
 async fn reply_with_sample(peer: &UdpSocket, value: i32) {

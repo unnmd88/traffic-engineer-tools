@@ -5,26 +5,29 @@ use tools_core::{
         EventData, EventMeta, ExecutionMetrics, Generation, Monitor, MonitorCommandError,
         MonitorConfigError, MonitorError, MonitorEvent, MonitorHandle, MonitorId, MonitorSnapshot,
         MonitorSubscription, PollSchedule, RunLimit, RunningMonitor, ScenarioDescription,
-        ScenarioExecution, ScenarioSpec, SnmpGetScenarioSpec, SnmpGetSpec, SnmpSetScenarioSpec,
-        SnmpSetSpec, SpecRevision, TaskConfig, TaskConfigurationSnapshot, TaskId, TaskSnapshot,
-        TaskStatus,
+        ScenarioExecution, ScenarioSpec, SnmpGetRequest, SnmpGetScenarioSpec, SnmpSetRequest,
+        SnmpSetScenarioSpec, SpecRevision, TaskConfig, TaskConfigurationSnapshot, TaskId,
+        TaskSnapshot, TaskStatus,
     },
     polling::AttemptConfig,
-    snmp::RawSnmpOidItem,
+    snmp::SnmpTargetInput,
 };
 
 fn task(name: &str, set: bool) -> TaskConfig {
-    let target = "127.0.0.1:1161".parse().unwrap();
-    let community = "public".parse().unwrap();
+    let target = SnmpTargetInput {
+        port: Some("1161".into()),
+        ..SnmpTargetInput::new("127.0.0.1")
+    };
     let schedule = PollSchedule::FixedDelay {
         delay: Duration::from_secs(1),
     };
     let attempt = AttemptConfig::try_new(Duration::from_millis(10), 0, Duration::ZERO).unwrap();
     let scenario = if set {
-        let request = SnmpSetSpec::try_new(target, None, community, None, vec![]).unwrap();
+        let request = SnmpSetRequest::try_new(target, "public", []).unwrap();
         ScenarioSpec::SnmpSet(SnmpSetScenarioSpec::try_new(request, schedule, attempt).unwrap())
     } else {
-        let request = SnmpGetSpec::new(target, community, None, vec![]);
+        let request =
+            SnmpGetRequest::try_new(target, "public", std::iter::empty::<&str>()).unwrap();
         ScenarioSpec::SnmpGet(SnmpGetScenarioSpec::try_new(request, schedule, attempt).unwrap())
     };
     TaskConfig::try_new(name.to_string(), scenario, 3).unwrap()
@@ -149,21 +152,12 @@ async fn handle_updates_configuration_and_publishes_public_events() {
 async fn one_registered_task_can_start_again_with_a_different_limit() {
     use async_snmp::{Value, message::CommunityMessage};
     use tokio::{net::UdpSocket, time::timeout};
-    use tools_core::{monitor::TaskTransitionCause, snmp::RawSnmpOidItem};
+    use tools_core::monitor::TaskTransitionCause;
 
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let request = SnmpGetSpec::from_raw(
-        "127.0.0.1".to_string(),
-        peer.local_addr().unwrap().port(),
-        "public".to_string(),
-        None,
-        vec![RawSnmpOidItem {
-            name: None,
-            oid: "1.3.6.1.2.1.1.1.0".to_string(),
-            addressing: Default::default(),
-        }],
-    )
-    .unwrap();
+    let request =
+        SnmpGetRequest::try_new(peer.local_addr().unwrap(), "public", ["1.3.6.1.2.1.1.1.0"])
+            .unwrap();
     let scenario = ScenarioSpec::snmp_get(
         request,
         PollSchedule::fixed_delay(Duration::from_secs(1)).unwrap(),
@@ -253,18 +247,12 @@ async fn one_registered_task_can_start_again_with_a_different_limit() {
 }
 
 fn task_requiring_scn(target: SocketAddr, attempt: AttemptConfig) -> TaskConfig {
-    let request = SnmpGetSpec::from_raw(
-        target.ip().to_string(),
-        target.port(),
-        "public".to_string(),
-        Some("potok_ug405".to_string()),
-        vec![RawSnmpOidItem {
-            name: None,
-            oid: "stage".to_string(),
-            addressing: Default::default(),
-        }],
-    )
-    .unwrap();
+    let target = SnmpTargetInput {
+        profile: Some("potok_ug405".into()),
+        discover_scn: true,
+        ..target.into()
+    };
+    let request = SnmpGetRequest::try_new(target, "public", ["stage"]).unwrap();
     let scenario = ScenarioSpec::snmp_get(
         request,
         PollSchedule::FixedDelay {

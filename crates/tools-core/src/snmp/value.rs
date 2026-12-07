@@ -206,7 +206,10 @@ impl TryFrom<&SnmpValue> for async_snmp::Value {
             SnmpValue::Counter32(v) => Ok(async_snmp::Value::Counter32(*v)),
             SnmpValue::Counter64(v) => Ok(async_snmp::Value::Counter64(*v)),
             SnmpValue::OctetString(v) => Ok(async_snmp::Value::OctetString(v.clone().into())),
-            SnmpValue::Oid(v) => Ok(async_snmp::Value::ObjectIdentifier(v.inner().clone())),
+            SnmpValue::Oid(v) => {
+                v.validate()?;
+                Ok(async_snmp::Value::ObjectIdentifier(v.inner().clone()))
+            }
             SnmpValue::IpAddress(v) => Ok(async_snmp::Value::IpAddress(*v)),
             SnmpValue::Null => Ok(async_snmp::Value::Null),
             _ => Err(SnmpError::UnsupportedForSet {

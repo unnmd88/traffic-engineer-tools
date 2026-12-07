@@ -35,8 +35,7 @@ pub async fn run(args: ScanScnArgs) -> Result<()> {
         .next()
         .with_context(|| format!("No addresses found for {}", args.host))?;
     let client = SnmpClientConfig {
-        target: target.ip(),
-        port: target.port(),
+        target,
         community: args.community,
         timeout: Duration::from_secs(2),
         retries: 0,

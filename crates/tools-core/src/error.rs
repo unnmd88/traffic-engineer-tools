@@ -17,6 +17,9 @@ pub enum Error {
     /// An SNMP phase command could not be prepared or sent.
     #[error(transparent)]
     PhaseControl(#[from] crate::snmp::PhaseControlError),
+    /// An SNMP phase cycle could not be prepared or executed.
+    #[error(transparent)]
+    PhaseCycle(#[from] crate::snmp::PhaseCycleError),
     #[error(transparent)]
     Task(#[from] crate::monitor::TaskError),
     #[error(transparent)]

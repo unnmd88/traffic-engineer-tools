@@ -1,38 +1,36 @@
-use anyhow::Result;
-use async_snmp::value;
-
 use crate::{
     snmp::ParseError,
     snmp::{
         business_value::BusinessValue,
-        profiles::SnmpProfile,
         value::{SnmpValue, SnmpValueType},
     },
     stage::Stage,
 };
 
-fn parse_num(v: &SnmpValue) -> Result<u32, ParseError> {
-    v.as_u32().ok_or_else(|| ParseError::InvalidType {
+fn parse_phase_index(value: &SnmpValue) -> Result<u32, ParseError> {
+    let phase = value.as_u32().ok_or_else(|| ParseError::InvalidType {
         expected: "Unsigned32".to_string(),
-        actual: SnmpValueType::from(v).to_string(),
-    })
+        actual: SnmpValueType::from(value).to_string(),
+    })?;
+    phase
+        .checked_sub(1)
+        .ok_or_else(|| ParseError::InvalidValue {
+            value: phase.to_string(),
+            reason: "phase index starts at 1".into(),
+        })
 }
 
 pub fn parse_stcip_stage_swarco(value: &SnmpValue) -> Result<BusinessValue, ParseError> {
-    let v = parse_num(value)?;
-
-    let stage = match v {
-        1 => 8,
-        _ => v - 1,
+    let stage = match parse_phase_index(value)? {
+        0 => 8,
+        phase => phase,
     };
 
     Ok(BusinessValue::Stage(Stage::new(stage)))
 }
 
 pub fn parse_stcip_stage_potok(value: &SnmpValue) -> Result<BusinessValue, ParseError> {
-    let v = parse_num(value)?;
-
-    Ok(BusinessValue::Stage(Stage::new(v - 1)))
+    Ok(BusinessValue::Stage(Stage::new(parse_phase_index(value)?)))
 }
 
 pub(in crate::snmp) fn parse_signal_ring_stage(

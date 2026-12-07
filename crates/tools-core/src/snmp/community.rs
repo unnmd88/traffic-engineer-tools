@@ -4,8 +4,8 @@ use derive_more::{AsRef, Deref, Display, Into};
 
 use crate::snmp::ParseError;
 
-#[derive(Debug, Clone, Hash, Eq, PartialEq, Into, AsRef, Deref, Display)]
-pub struct Community(String);
+#[derive(derive_more::Debug, Clone, Hash, Eq, PartialEq, Into, AsRef, Deref, Display)]
+pub struct Community(#[debug(skip)] String);
 
 impl Community {
     pub fn parse(value: String) -> Result<Self, ParseError> {
