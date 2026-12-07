@@ -33,7 +33,7 @@ impl SnmpProfile {
 
         builtin_profile(*self)
             .and_then(|profile| profile.find(raw))
-            .map(|object| object.base_oid())
+            .and_then(|object| object.base_oid())
             .ok_or_else(|| ParseError::UnknownAlias {
                 alias: raw.to_string(),
             })
@@ -69,15 +69,14 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn site_id_parser_is_available_for_definition_and_scalar_instance() {
+    fn site_id_parser_is_available_for_the_instance() {
         for oid in [
-            "1.3.6.1.4.1.13267.3.2.5.1.1.2",
             "1.3.6.1.4.1.13267.3.2.5.1.1.2.0",
             ".1.3.6.1.4.1.13267.3.2.5.1.1.2.0",
         ] {
             let oid = SnmpOid::parse(oid).unwrap();
             let profile = builtin_profile(SnmpProfile::PotokUg405).unwrap();
-            let object = profile.match_oid(&oid).unwrap().object();
+            let object = profile.find_instance(&oid).unwrap();
             let parser = object.read.unwrap().interpret.unwrap();
             let value = parser(&SnmpValue::OctetString(b"CO101".to_vec())).unwrap();
             assert!(matches!(value, BusinessValue::SiteId { bytes } if bytes == b"CO101"));
@@ -87,6 +86,7 @@ mod tests {
     #[test]
     fn scalar_metadata_does_not_match_other_instances_or_indexed_oids() {
         for oid in [
+            "1.3.6.1.4.1.13267.3.2.5.1.1.2",
             "1.3.6.1.4.1.13267.3.2.5.1.1.2.1",
             "1.3.6.1.4.1.13267.3.2.5.1.1.2.0.0",
             "1.3.6.1.4.1.13267.3.2.5.1.1.3.0",
@@ -95,7 +95,7 @@ mod tests {
             assert!(
                 builtin_profile(SnmpProfile::PotokUg405)
                     .unwrap()
-                    .match_oid(&oid)
+                    .find_instance(&oid)
                     .is_none()
             );
         }
@@ -122,8 +122,8 @@ mod tests {
                     let key = alias.trim().to_lowercase();
                     assert!(seen.insert(key), "duplicate alias '{alias}' in profile {profile:?}");
                     assert!(
-                        matches!(profile.resolve_oid(alias), Ok(oid) if oid == object.base_oid()),
-                        "alias '{alias}' does not resolve to {} in profile {profile:?}",
+                        matches!(profile.resolve_oid(alias), Ok(oid) if Some(&oid) == object.base_oid().as_ref()),
+                        "alias '{alias}' does not resolve to {:?} in profile {profile:?}",
                         object.mib_name,
                     );
                 }

@@ -7,11 +7,8 @@ use crate::stage::Stage;
 use super::{
     Community, ParseError, SnmpClient, SnmpError, SnmpOid, SnmpProfile, SnmpRequestOptions,
     SnmpValue,
-    builders::{stage_to_bitmask, swarco_stage_value},
     prepare::{connect, read_client},
-    registry::device_profiles::{
-        SWARCO_PHASE_COMMAND, UG405_FORCE_STAGE, UG405_MODE, UG405_TAKE_OVER,
-    },
+    registry::device_profiles::{PhaseProcedure, builtin_profile},
     resolve::{resolve_object, scn_oid_suffix},
 };
 
@@ -54,22 +51,9 @@ impl SnmpPhaseControlSpec {
 pub struct PreparedPhaseControl {
     #[debug(skip)]
     writer: SnmpClient,
-    command: SnmpOid,
-    request: PhaseRequest,
-}
-
-#[derive(Debug)]
-enum PhaseRequest {
-    Swarco,
-    Ug405(Box<Ug405PhaseRequest>),
-}
-
-#[derive(derive_more::Debug)]
-struct Ug405PhaseRequest {
-    operation_mode: SnmpOid,
-    take_over: SnmpOid,
+    procedure: PhaseProcedure<SnmpOid>,
     #[debug(skip)]
-    peek_reader: Option<SnmpClient>,
+    mode_reader: Option<SnmpClient>,
 }
 
 /// An error while preparing or requesting a phase.
@@ -128,14 +112,13 @@ pub async fn prepare_phase_control(
         read_community,
     } = spec;
     tracing::info!(%target, %profile, "Preparing SNMP phase control");
-    let (writer, command, request) = match profile {
-        SnmpProfile::Swarco => {
-            let writer = connect(target.ip(), target.port(), write_community, options).await?;
-            let command = resolve_object(&SWARCO_PHASE_COMMAND, None)?;
-            (writer, command, PhaseRequest::Swarco)
-        }
-        SnmpProfile::PotokUg405 | SnmpProfile::PeekUg405 => {
-            let writer = connect(target.ip(), target.port(), write_community, options).await?;
+    let procedure = builtin_profile(profile)
+        .and_then(|device| device.phase_control)
+        .ok_or(PhaseControlError::UnsupportedProfile(profile))?;
+    let writer = connect(target.ip(), target.port(), write_community, options).await?;
+    let (suffix, mode_reader) = match procedure {
+        PhaseProcedure::Direct { .. } => (None, None),
+        PhaseProcedure::Ug405 { .. } => {
             let reader = read_client(&writer, read_community).await?;
             tracing::info!(%target, %profile, "Discovering SNMP site identifier");
             let scn = profile
@@ -143,20 +126,14 @@ pub async fn prepare_phase_control(
                 .await
                 .map_err(PhaseControlError::DiscoverScn)?;
             let suffix = scn_oid_suffix(profile, &scn)?;
-            let command = resolve_object(&UG405_FORCE_STAGE, Some(&suffix))?;
-            let request = Ug405PhaseRequest {
-                operation_mode: resolve_object(&UG405_MODE, None)?,
-                take_over: resolve_object(&UG405_TAKE_OVER, Some(&suffix))?,
-                peek_reader: (profile == SnmpProfile::PeekUg405).then_some(reader),
-            };
-            (writer, command, PhaseRequest::Ug405(Box::new(request)))
+            (Some(suffix), procedure.checks_mode().then_some(reader))
         }
-        _ => return Err(PhaseControlError::UnsupportedProfile(profile)),
     };
+    let procedure = procedure.try_map(|_, _, object| resolve_object(object, suffix.as_ref()))?;
     Ok(PreparedPhaseControl {
         writer,
-        command,
-        request,
+        procedure,
+        mode_reader,
     })
 }
 
@@ -176,33 +153,28 @@ impl PreparedPhaseControl {
     /// controller reports an unexpected mode. A failed or cancelled call may
     /// have already changed the controller's state.
     pub async fn request_phase(&mut self, stage: &Stage) -> Result<(), PhaseControlError> {
-        let stage = stage.number();
-        let result = match &self.request {
-            PhaseRequest::Swarco => {
-                if stage == 0 {
-                    return Err(PhaseControlError::InvalidStage(ParseError::InvalidValue {
-                        value: stage.to_string(),
-                        reason: "stage 0 clears the Swarco phase command".to_string(),
-                    }));
-                }
-                let value = swarco_stage_value(stage).map_err(PhaseControlError::InvalidStage)?;
-                self.writer.set_many(&[(self.command.clone(), value)]).await
+        let value = self
+            .procedure
+            .encode_stage(stage.number())
+            .map_err(PhaseControlError::InvalidStage)?;
+        let result = match &self.procedure {
+            PhaseProcedure::Direct { command, .. } => {
+                self.writer.set_many(&[(command.clone(), value)]).await
             }
-            PhaseRequest::Ug405(request) => {
-                let Ug405PhaseRequest {
-                    operation_mode,
-                    take_over,
-                    peek_reader,
-                } = request.as_ref();
-                let mask = stage_to_bitmask(stage).map_err(PhaseControlError::InvalidStage)?;
-                if let Some(reader) = peek_reader {
+            PhaseProcedure::Ug405 {
+                command,
+                operation_mode,
+                take_over,
+                ..
+            } => {
+                if let Some(reader) = &self.mode_reader {
                     check_peek_mode(reader, &self.writer, operation_mode).await?;
                 }
                 self.writer
                     .set_many(&[
                         (operation_mode.clone(), SnmpValue::Integer(UTC_CONTROL_MODE)),
                         (take_over.clone(), SnmpValue::Integer(1)),
-                        (self.command.clone(), SnmpValue::OctetString(mask)),
+                        (command.clone(), value),
                     ])
                     .await
             }

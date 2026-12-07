@@ -79,8 +79,11 @@ or discovered SCN to all OIDs that need it.
 [SCN discovery](crates/tools-core/src/snmp/site_id.rs)
 
 The device profiles provide address rules, aliases, value syntax, read parsers,
-and write encoders for GET and SET. Phase control resolves its command OIDs
-from the same object definitions.
+and write encoders for GET and SET. The registry looks up base OIDs and
+instances independently. Objects can omit a MIB name, and a pattern can select
+an instance with a single variable arc between fixed prefixes and suffixes.
+The Signal SXTP profile uses that pattern for ring phase status. Device profiles
+also specify the phase control procedure and its command OIDs.
 [Device profiles](crates/tools-core/src/snmp/registry/device_profiles/profiles.rs)
 
 Applications can send a phase command with `snmp::prepare_phase_control` and

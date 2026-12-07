@@ -10,7 +10,7 @@ use crate::{
         oid::SnmpOid,
         parsers::OidValueDisplayFn,
         profiles::SnmpProfile,
-        registry::device_profiles::{Address, ObjectMatch, ProfileObject, builtin_profile},
+        registry::device_profiles::{Address, ProfileObject, builtin_profile},
         value::{SnmpValue, SnmpValueType},
     },
 };
@@ -70,8 +70,12 @@ pub fn encode_set_value(
 
     if let Some(builder) = profile
         .and_then(|profile| builtin_profile(*profile))
-        .and_then(|profile| profile.match_oid(oid))
-        .and_then(|matched| matched.object().write.as_ref())
+        .and_then(|profile| {
+            profile
+                .find_base(oid)
+                .or_else(|| profile.find_instance(oid))
+        })
+        .and_then(|object| object.write.as_ref())
         .map(|write| write.encode_text)
     {
         return builder(value);
@@ -117,7 +121,7 @@ pub(crate) fn plan_get(
             let (oid, object) = plan_oid(profile, item.oid, item.addressing)?;
             let name = item
                 .name
-                .or_else(|| object.map(|object| object.mib_name.to_string()));
+                .or_else(|| object.and_then(|object| object.mib_name).map(str::to_owned));
             let parser = item
                 .parser
                 .or_else(|| object.and_then(|object| object.read?.interpret));
@@ -158,19 +162,19 @@ fn plan_oid(
 ) -> Result<(OidBinding, Option<&'static ProfileObject>), SnmpError> {
     oid.validate()?;
     let device = profile.and_then(builtin_profile);
-    let matched = device.and_then(|device| device.match_oid(&oid));
-    let binding = match (addressing, matched) {
-        (OidAddressing::Profile, Some(ObjectMatch::Base(object))) => {
-            plan_address(oid, object.address)
-        }
-        (OidAddressing::Profile | OidAddressing::Exact, _) => OidBinding::Instance(oid),
+    let base = device.and_then(|device| device.find_base(&oid));
+    let instance = device.and_then(|device| device.find_instance(&oid));
+    let binding = match (addressing, base, instance) {
+        (OidAddressing::Profile, Some(object), _) => plan_address(oid, object.address),
+        (OidAddressing::Profile | OidAddressing::Exact, _, _) => OidBinding::Instance(oid),
         (
             OidAddressing::WithScn,
             None
-            | Some(ObjectMatch::Base(ProfileObject {
+            | Some(ProfileObject {
                 address: Address::WithScn { .. },
                 ..
-            })),
+            }),
+            None,
         ) => {
             if device.and_then(|device| device.scn).is_none() {
                 return Err(SnmpError::ResolveOid(format!(
@@ -179,13 +183,13 @@ fn plan_oid(
             }
             OidBinding::UtcScn { base: oid }
         }
-        (OidAddressing::WithScn, Some(_)) => {
+        (OidAddressing::WithScn, _, _) => {
             return Err(SnmpError::ResolveOid(format!(
                 "with_scn requires a base OID with an SCN index, got {oid}"
             )));
         }
     };
-    Ok((binding, matched.map(ObjectMatch::object)))
+    Ok((binding, base.or(instance)))
 }
 
 fn plan_address(oid: SnmpOid, address: Address) -> OidBinding {
@@ -193,6 +197,7 @@ fn plan_address(oid: SnmpOid, address: Address) -> OidBinding {
         Address::Scalar { .. } => OidBinding::Instance(oid.child(0)),
         Address::Fixed { index, .. } => OidBinding::Instance(oid.child(index)),
         Address::WithScn { .. } => OidBinding::UtcScn { base: oid },
+        Address::SingleArc { .. } => OidBinding::Instance(oid),
     }
 }
 
@@ -200,7 +205,10 @@ pub(super) fn resolve_object(
     object: &ProfileObject,
     scn_suffix: Option<&SnmpOid>,
 ) -> Result<SnmpOid, SnmpError> {
-    plan_address(object.base_oid(), object.address).bind(scn_suffix)
+    let base = object
+        .base_oid()
+        .ok_or_else(|| SnmpError::ResolveOid("object requires an explicit instance OID".into()))?;
+    plan_address(base, object.address).bind(scn_suffix)
 }
 
 pub(super) fn scn_oid_suffix(profile: SnmpProfile, scn: &Scn) -> Result<SnmpOid, SnmpError> {

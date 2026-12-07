@@ -39,13 +39,19 @@ fn profiles_expose_their_configured_objects() {
         let names: Vec<_> = device
             .objects
             .iter()
-            .map(|object| object.mib_name)
+            .filter_map(|object| object.mib_name)
             .collect();
         assert_eq!(names, expected, "{profile}");
     }
 
     assert!(builtin_profile(SnmpProfile::PotokUtmc).is_none());
-    assert!(builtin_profile(SnmpProfile::SignalSxtp).is_none());
+    let signal = builtin_profile(SnmpProfile::SignalSxtp).unwrap();
+    assert!(
+        signal
+            .objects
+            .iter()
+            .all(|object| object.mib_name.is_none())
+    );
 }
 
 #[test]
@@ -53,7 +59,7 @@ fn ug405_profiles_share_objects_and_discover_scn_differently() {
     let peek = builtin_profile(SnmpProfile::PeekUg405).unwrap();
     let potok = builtin_profile(SnmpProfile::PotokUg405).unwrap();
     for object in peek.objects {
-        assert!(ptr::eq(*object, potok.find(object.mib_name).unwrap()));
+        assert!(ptr::eq(*object, potok.find(object.mib_name.unwrap()).unwrap()));
     }
 
     assert!(matches!(

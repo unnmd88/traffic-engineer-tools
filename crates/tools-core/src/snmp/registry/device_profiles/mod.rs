@@ -1,14 +1,12 @@
-//! Built-in profiles for SNMP object lookup and SCN discovery.
+//! Built-in profiles for object lookup, SCN discovery, and phase control.
 
 mod model;
+mod phase;
 mod profiles;
 
-pub(in crate::snmp) use model::{
-    Address, ObjectMatch, ProfileObject, ScnDiscovery, ScnIndex, oid_from_arcs,
-};
-pub(in crate::snmp) use profiles::{
-    SWARCO_PHASE_COMMAND, UG405_FORCE_STAGE, UG405_MODE, UG405_TAKE_OVER, builtin_profile,
-};
+pub(in crate::snmp) use model::{Address, ProfileObject, ScnDiscovery, ScnIndex, oid_from_arcs};
+pub(in crate::snmp) use phase::PhaseProcedure;
+pub(in crate::snmp) use profiles::{UG405_FORCE_STAGE, builtin_profile};
 
 #[cfg(test)]
 mod tests;

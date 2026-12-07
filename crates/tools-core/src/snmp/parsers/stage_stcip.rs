@@ -34,3 +34,17 @@ pub fn parse_stcip_stage_potok(value: &SnmpValue) -> Result<BusinessValue, Parse
 
     Ok(BusinessValue::Stage(Stage::new(v - 1)))
 }
+
+pub(in crate::snmp) fn parse_signal_ring_stage(
+    value: &SnmpValue,
+) -> Result<BusinessValue, ParseError> {
+    let phase = value.as_i32().ok_or_else(|| ParseError::InvalidType {
+        expected: "Integer".to_string(),
+        actual: SnmpValueType::from(value).to_string(),
+    })?;
+    let phase = u32::try_from(phase).map_err(|error| ParseError::InvalidValue {
+        value: phase.to_string(),
+        reason: error.to_string(),
+    })?;
+    Ok(BusinessValue::Stage(Stage::new(phase)))
+}
