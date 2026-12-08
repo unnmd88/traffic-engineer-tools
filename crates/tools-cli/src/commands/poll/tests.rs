@@ -5,7 +5,7 @@ use tools_core::{
     monitor::{Monitor, PollSchedule, RunLimit, ScenarioSpec, TaskConfig},
     polling::AttemptConfig,
     snmp::{
-        SnmpGetItem, SnmpGetRequest, SnmpSetItem, SnmpSetRequest, SnmpTargetInput, SnmpValue,
+        ItemSpec, SnmpGetRequest, SnmpSetItem, SnmpSetRequest, SnmpTargetInput, SnmpValue,
         SnmpWriteAccess,
     },
 };
@@ -17,16 +17,15 @@ async fn both_renderers_display_task_configuration_and_run_limits() {
     let attempt =
         AttemptConfig::try_new(Duration::from_millis(750), 2, Duration::from_millis(100)).unwrap();
     let schedule = PollSchedule::fixed_delay(Duration::from_secs(2)).unwrap();
-    let get = SnmpGetRequest::try_new(
-        SnmpTargetInput {
-            port: Some("1161".into()),
-            profile: Some("potok_ug405".into()),
-            ..SnmpTargetInput::new("2001:db8::7")
-        },
+    let mut get = SnmpGetRequest::new(
+        "[2001:db8::7]:1161",
         "get-secret-sentinel",
-        [SnmpGetItem::new("1.3.6.1.4.1.999.123.0").with_name("phase-read")],
-    )
-    .unwrap();
+        [ItemSpec {
+            label: Some("phase-read".into()),
+            ..ItemSpec::new("1.3.6.1.4.1.999.123.0")
+        }],
+    );
+    get.profile = Some("potok_ug405".into());
     let set = SnmpSetRequest::try_new(
         SnmpTargetInput {
             port: Some("1162".into()),

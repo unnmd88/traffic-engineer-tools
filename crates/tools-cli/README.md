@@ -50,10 +50,12 @@ Set the IP address and optional profile under `query.target`. A GET takes
 - `with_scn: true` appends an SCN index to a numeric base using the profile.
   The base can be outside the catalog.
 
-Choose `query.target.scn` for a known SCN or `query.target.discover_scn: true`
-to read it when an item needs an index. The profile decoder for the final
-instance is used when available. Set `raw_value: true` on a GET item for
-the raw SNMP value.
+Use `query.target.scn` to supply a known SCN. GET discovers a missing SCN
+when an item requires it. For GET, omit the former `discover_scn` setting.
+Replace `discover_scn: false` with `scn` if you want to supply a known SCN.
+For SET, enable discovery with `query.target.discover_scn: true`.
+The profile decoder for the final instance is used when available. Set
+`raw_value: true` on a GET item for the raw SNMP value.
 
 For SET, set `value_type` to encode the supplied text as an explicit SNMP type.
 Omit it to use the profile encoder for the final instance OID. For a numeric

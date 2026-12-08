@@ -1,8 +1,8 @@
 use std::{net::SocketAddr, time::Duration};
 
 use super::{
-    Community, PreparedGet, PreparedSet, SnmpClient, SnmpClientConfig, SnmpError, SnmpGetRequest,
-    SnmpSetRequest, SnmpWriteAccess,
+    Community, GetItemsPlan, PreparedGet, PreparedSet, SnmpClient, SnmpClientConfig, SnmpError,
+    SnmpGetRequest, SnmpGetSample, SnmpSetRequest, SnmpWriteAccess,
 };
 
 /// Transport settings for preparing and executing an SNMP request.
@@ -20,7 +20,18 @@ impl Default for SnmpRequestOptions {
     }
 }
 
-/// Opens the client and resolves the remaining instance OIDs for a validated GET.
+/// Executes one GET from its declarative request.
+///
+/// # Errors
+///
+/// Returns an error if validation, preparation, or the GET exchange fails.
+pub async fn get(request: SnmpGetRequest) -> Result<Vec<SnmpGetSample>, SnmpError> {
+    let (address, plan) = request.plan()?;
+    let prepared = prepare_get(address, request.community, plan, request.options).await?;
+    prepared.execute().await
+}
+
+/// Opens the client and resolves the remaining instance OIDs for a GET item plan.
 ///
 /// Call [PreparedGet::execute] to read the selected OIDs.
 ///
@@ -29,13 +40,22 @@ impl Default for SnmpRequestOptions {
 /// Returns an error if the client cannot be created or SCN discovery or address
 /// resolution fails.
 pub async fn prepare_get(
-    request: SnmpGetRequest,
+    address: SocketAddr,
+    community: impl Into<Community>,
+    plan: GetItemsPlan,
     options: SnmpRequestOptions,
 ) -> Result<PreparedGet, SnmpError> {
+    let discovery = plan.discovery_profile()?;
     tracing::info!("Creating SNMP read client");
-    let client = connect(request.target.address(), request.community, options).await?;
-    let items = request.plan.finish(&client).await?;
-    Ok(PreparedGet::new(client, request.target.profile(), items))
+    let client = connect(address, community.into(), options).await?;
+    let plan = if let Some(profile) = discovery {
+        tracing::info!(profile = profile.name(), "Discovering SNMP site identifier");
+        let scn = profile.discover_scn(&client).await?;
+        plan.with_scn(&scn)?
+    } else {
+        plan
+    };
+    Ok(PreparedGet::new(client, plan))
 }
 
 /// Opens the client and resolves any remaining OIDs and values for a validated SET.

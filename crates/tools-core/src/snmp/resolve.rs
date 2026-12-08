@@ -1,7 +1,10 @@
+use crate::Scn;
+
 use super::{
     DeviceProfile, ScnSource, SnmpClient, SnmpError, SnmpInputError, SnmpOid, SnmpTarget,
-    item::OidTarget,
-    registry::device_profiles::{Address, ProfileObject, ScnIndex, oid_from_arcs},
+    item::{GetDecoder, ItemSpec, OidTarget},
+    registry::device_profiles::{Address, ProfileObject, ScnIndex, UtcTimestamp, oid_from_arcs},
+    target::{parse_scn, resolve_profile},
 };
 
 #[derive(Debug, Clone)]
@@ -95,7 +98,7 @@ fn object_oid(object: &ProfileObject, label: &str) -> Result<(SnmpOid, bool), Sn
     Ok((oid, indexed))
 }
 
-fn plan_oid(
+pub(super) fn plan_oid(
     profile: Option<&DeviceProfile>,
     target: &OidTarget,
 ) -> Result<(SnmpOid, bool), SnmpInputError> {
@@ -129,18 +132,203 @@ fn plan_oid(
                         "OID requires a profile with SCN indexing",
                     )
                 })?;
-            let object = profile.find_base(base);
-            if object.is_some_and(|object| !matches!(object.address, Address::WithScn { .. }))
-                || profile.find_instance(base).is_some()
-            {
-                return Err(SnmpInputError::oid(
-                    base.to_string(),
-                    "with_scn requires a base OID that accepts an SCN index",
-                ));
-            }
+            validate_utc_base(Some(profile), base)?;
             Ok((base.clone(), true))
         }
     }
+}
+
+fn validate_utc_base(
+    profile: Option<&DeviceProfile>,
+    base: &SnmpOid,
+) -> Result<(), SnmpInputError> {
+    if let Some(profile) = profile
+        && (profile
+            .find_base(base)
+            .is_some_and(|object| !matches!(object.address, Address::WithScn { .. }))
+            || profile.find_instance(base).is_some())
+    {
+        return Err(SnmpInputError::oid(
+            base.to_string(),
+            "expected a base OID that accepts an SCN index",
+        ));
+    }
+    Ok(())
+}
+
+/// One GET item resolved as far as the supplied parameters allow.
+#[derive(Debug, Clone)]
+pub struct PlannedGetItem {
+    oid: PlannedOid,
+    timestamp: UtcTimestamp,
+    label: Option<String>,
+    decoder: GetDecoder,
+}
+
+impl PlannedGetItem {
+    /// Returns the final instance OID when all required inputs are available.
+    pub fn instance_oid(&self) -> Option<&SnmpOid> {
+        self.oid.scn_input.is_none().then_some(&self.oid.oid)
+    }
+
+    /// Returns the base OID and wire timestamp if this item still needs an SCN.
+    pub fn pending_scn(&self) -> Option<(&SnmpOid, u32)> {
+        self.oid
+            .scn_input
+            .as_ref()
+            .map(|_| (&self.oid.oid, self.timestamp.index()))
+    }
+
+    /// Returns the caller-supplied result label, if any.
+    pub fn label(&self) -> Option<&str> {
+        self.label.as_deref()
+    }
+
+    pub(super) fn into_parts(self) -> (SnmpOid, Option<String>, GetDecoder) {
+        (self.oid.into_oid(), self.label, self.decoder)
+    }
+}
+
+/// The result of resolving the items of a GET without network access.
+#[derive(Debug, Clone)]
+pub struct GetItemsPlan {
+    profile: Option<&'static DeviceProfile>,
+    items: Vec<PlannedGetItem>,
+}
+
+impl GetItemsPlan {
+    /// Returns the selected profile, if any.
+    pub const fn profile(&self) -> Option<&'static DeviceProfile> {
+        self.profile
+    }
+
+    /// Returns the items in input order.
+    pub fn items(&self) -> &[PlannedGetItem] {
+        &self.items
+    }
+
+    /// Whether any item still depends on an SCN.
+    pub fn needs_scn(&self) -> bool {
+        self.first_pending().is_some()
+    }
+
+    /// Completes all pending OIDs with a known SCN, without network access.
+    ///
+    /// # Errors
+    ///
+    /// Returns an item error if the resulting instance OID is invalid.
+    pub fn with_scn(mut self, scn: &Scn) -> Result<Self, SnmpInputError> {
+        for item in &mut self.items {
+            if let Some(input) = &item.oid.scn_input {
+                let suffix = item
+                    .timestamp
+                    .encode(scn)
+                    .map_err(|reason| input.invalid_oid(reason))?;
+                item.oid.bind_scn(&suffix)?;
+            }
+        }
+        Ok(self)
+    }
+
+    fn first_pending(&self) -> Option<&ItemInput> {
+        self.items
+            .iter()
+            .find_map(|item| item.oid.scn_input.as_ref())
+    }
+
+    pub(super) fn discovery_profile(
+        &self,
+    ) -> Result<Option<&'static DeviceProfile>, SnmpInputError> {
+        let Some(input) = self.first_pending() else {
+            return Ok(None);
+        };
+        match self.profile {
+            Some(profile) if profile.supports_scn_discovery() => Ok(Some(profile)),
+            Some(profile) => Err(input.invalid_oid(format!(
+                "SCN discovery is unavailable with profile '{}'",
+                profile.name()
+            ))),
+            None => {
+                Err(input.invalid_oid("OID requires a known SCN or a profile that can discover it"))
+            }
+        }
+    }
+
+    pub(super) fn into_items(self) -> Vec<PlannedGetItem> {
+        self.items
+    }
+}
+
+/// Resolves GET items independently of any endpoint, credentials, or network access.
+///
+/// Numeric OIDs are used as supplied unless an explicit UTC index is requested.
+/// Names and aliases use the selected profile. If an item needs an SCN and none
+/// is supplied, use [`GetItemsPlan::with_scn`] or [`super::prepare_get`] to finish it.
+///
+/// # Errors
+///
+/// Returns an error if the profile, SCN, or any of the items is invalid.
+pub fn plan_get_items(
+    items: impl IntoIterator<Item: Into<ItemSpec>>,
+    profile: Option<&str>,
+    scn: Option<&str>,
+) -> Result<GetItemsPlan, SnmpInputError> {
+    let profile = resolve_profile(profile)?;
+    let scn = scn.map(parse_scn).transpose()?;
+    let items = items
+        .into_iter()
+        .enumerate()
+        .map(|(pos, item)| plan_get_item(profile, pos, item.into()))
+        .collect::<Result<_, _>>()?;
+    let plan = GetItemsPlan { profile, items };
+    match scn {
+        Some(scn) => plan.with_scn(&scn),
+        None => Ok(plan),
+    }
+}
+
+fn plan_get_item(
+    profile: Option<&DeviceProfile>,
+    pos: usize,
+    item: ItemSpec,
+) -> Result<PlannedGetItem, SnmpInputError> {
+    let text = item.oid.trim();
+    let invalid = |reason| SnmpInputError::oid(&item.oid, reason).at_item(pos, &item.oid);
+    let address = if SnmpOid::looks_numeric(text) {
+        SnmpOid::parse(text).and_then(|oid| {
+            if item.utc_index.is_some() {
+                validate_utc_base(profile, &oid)?;
+            }
+            Ok((oid, item.utc_index.is_some()))
+        })
+    } else {
+        let profile =
+            profile.ok_or_else(|| invalid("a profile is required for catalog addressing"))?;
+        profile
+            .find_object(text)
+            .and_then(|object| object_oid(object, text))
+    };
+    let oid = PlannedOid::new(
+        ItemInput {
+            pos,
+            oid: item.oid.clone(),
+        },
+        address,
+    )?;
+    if item.utc_index.is_some() && oid.scn_input.is_none() {
+        return Err(invalid("object does not accept a UTC SCN index"));
+    }
+    let timestamp = match item.utc_index.and_then(|index| index.timestamp) {
+        Some(value) => UtcTimestamp::parse(&value)
+            .ok_or_else(|| invalid("expected a UTC timestamp index in 1..=86401"))?,
+        None => UtcTimestamp::NOW,
+    };
+    Ok(PlannedGetItem {
+        oid,
+        timestamp,
+        label: item.label,
+        decoder: item.decoder,
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -260,6 +448,52 @@ impl<T> RequestPlan<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::snmp::UtcIndexSpec;
+
+    #[test]
+    fn plans_literal_and_utc_oids_together_without_a_profile() {
+        let base = "1.3.6.1.4.1.13267.3.2.5.1.1.3";
+        let indexed = ItemSpec {
+            label: Some("phase".into()),
+            utc_index: Some(UtcIndexSpec::default()),
+            ..ItemSpec::new(base)
+        };
+        let direct = plan_get_items([indexed.clone()], None, Some("CO101")).unwrap();
+        let plan = plan_get_items([ItemSpec::new(base), indexed], None, None).unwrap();
+        let base = SnmpOid::parse(base).unwrap();
+        assert_eq!(plan.items()[0].instance_oid(), Some(&base));
+        assert_eq!(plan.items()[1].pending_scn(), Some((&base, 1)));
+        assert_eq!(plan.items()[1].label(), Some("phase"));
+        let plan = plan.with_scn(&"CO101".parse().unwrap()).unwrap();
+        assert!(!plan.needs_scn());
+        assert_eq!(plan.items()[1].instance_oid(), direct.items()[0].instance_oid());
+        assert_eq!(
+            plan.items()[1].instance_oid().unwrap().to_string(),
+            "1.3.6.1.4.1.13267.3.2.5.1.1.3.1.5.67.79.49.48.49",
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_utc_timestamps_and_conflicting_addresses_at_the_item() {
+        let profile = Some("potok_ug405");
+        for (oid, timestamp) in [
+            ("stage", "0"),
+            ("stage", "86402"),
+            ("operation_mode", "2"),
+            ("1.3.6.1.4.1.13267.3.2.5.1.1.3.2.1.65", "1"),
+        ] {
+            let item = ItemSpec {
+                utc_index: Some(UtcIndexSpec {
+                    timestamp: Some(timestamp.into()),
+                }),
+                ..ItemSpec::new(oid)
+            };
+            assert!(matches!(
+                plan_get_items([ItemSpec::new("operation_mode"), item], profile, Some("A")),
+                Err(SnmpInputError::Oid { oid: input, pos: Some(1), .. }) if input == oid
+            ));
+        }
+    }
 
     #[test]
     fn profile_object_address_can_be_planned_without_a_mib_name() {

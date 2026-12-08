@@ -1,6 +1,8 @@
+use std::net::SocketAddr;
+
 use crate::{
     polling::AttemptConfig,
-    snmp::{SnmpGetRequest, SnmpSetRequest},
+    snmp::{GetItemsPlan, SnmpGetRequest, SnmpSetRequest},
 };
 
 use super::{PollSchedule, ScenarioSpecError};
@@ -36,7 +38,7 @@ impl ScenarioSpec {
 
     pub fn target(&self) -> String {
         match self {
-            Self::SnmpGet(spec) => spec.request.target().address().to_string(),
+            Self::SnmpGet(spec) => spec.address.to_string(),
             Self::SnmpSet(spec) => spec.request.target().address().to_string(),
         }
     }
@@ -45,6 +47,8 @@ impl ScenarioSpec {
 #[derive(Clone, Debug)]
 pub struct SnmpGetScenarioSpec {
     pub(super) request: SnmpGetRequest,
+    pub(super) address: SocketAddr,
+    pub(super) plan: GetItemsPlan,
     pub(super) schedule: PollSchedule,
     pub(super) attempt: AttemptConfig,
 }
@@ -56,8 +60,11 @@ impl SnmpGetScenarioSpec {
         attempt: AttemptConfig,
     ) -> Result<Self, ScenarioSpecError> {
         schedule.validate()?;
+        let (address, plan) = request.plan().map_err(Box::new)?;
         Ok(Self {
             request,
+            address,
+            plan,
             schedule,
             attempt,
         })
@@ -109,8 +116,7 @@ mod tests {
 
     #[test]
     fn get_and_set_specs_validate_schedules_independently_of_attempt_budget() {
-        let get =
-            SnmpGetRequest::try_new("127.0.0.1", "public", std::iter::empty::<&str>()).unwrap();
+        let get = SnmpGetRequest::new("127.0.0.1", "public", std::iter::empty::<&str>());
         let set = SnmpSetRequest::try_new("127.0.0.1", "private", []).unwrap();
         for duration in [
             Duration::ZERO,

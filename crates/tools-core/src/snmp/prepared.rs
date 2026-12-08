@@ -1,6 +1,5 @@
 use super::{
-    DeviceProfile, OidValueDisplayFn, SnmpClient, SnmpError, SnmpGetSample, SnmpOid,
-    item::{GetBinding, GetDecoder},
+    GetDecoder, GetItemsPlan, OidValueDisplayFn, SnmpClient, SnmpError, SnmpGetSample, SnmpOid,
 };
 
 /// An SNMP GET with its client, instance OIDs, and response parsers prepared.
@@ -19,21 +18,20 @@ struct PreparedGetFields {
 }
 
 impl PreparedGet {
-    pub(super) fn new(
-        client: SnmpClient,
-        profile: Option<&DeviceProfile>,
-        items: Vec<(SnmpOid, GetBinding)>,
-    ) -> Self {
-        let (oids, fields) = items
+    pub(super) fn new(client: SnmpClient, plan: GetItemsPlan) -> Self {
+        let profile = plan.profile();
+        let (oids, fields) = plan
+            .into_items()
             .into_iter()
-            .map(|(oid, item)| {
+            .map(|item| {
+                let (oid, label, decoding) = item.into_parts();
                 let object = profile.and_then(|profile| profile.find_instance(&oid));
-                let decoder = match item.decoder {
+                let decoder = match decoding {
                     GetDecoder::Raw => None,
                     GetDecoder::Profile => object.and_then(|object| object.read?.interpret),
                     GetDecoder::Custom(decoder) => Some(decoder),
                 };
-                let name = item.name.or_else(|| object?.mib_name.map(str::to_owned));
+                let name = label.or_else(|| object?.mib_name.map(str::to_owned));
                 (oid.inner().clone(), PreparedGetFields { name, decoder })
             })
             .unzip();

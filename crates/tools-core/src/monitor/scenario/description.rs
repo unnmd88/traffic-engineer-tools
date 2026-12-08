@@ -20,6 +20,9 @@ pub struct SnmpGetItemDescription {
     /// Whether to append an SCN index to a numeric base.
     #[serde(default, skip_serializing_if = "is_false")]
     pub with_scn: bool,
+    /// The explicitly supplied UTC timestamp index, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub utc_timestamp: Option<String>,
 }
 
 /// A configured SET item, before scenario preparation resolves its final instance.
@@ -54,7 +57,7 @@ pub enum ScenarioDescription {
         /// The SCN supplied with the request, if any.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scn: Option<String>,
-        /// Whether preparation can discover the SCN when required.
+        /// Whether a pending GET item requires SCN discovery during preparation.
         #[serde(default, skip_serializing_if = "is_false")]
         discover_scn: bool,
         /// Requested OID definitions in configuration order.
@@ -103,19 +106,22 @@ impl From<&ScenarioSpec> for ScenarioDescription {
         match spec {
             ScenarioSpec::SnmpGet(spec) => {
                 let request = &spec.request;
-                let target = request.target();
-                let (scn, discover_scn) = scn_description(target);
                 Self::SnmpGet {
-                    target: target.address(),
-                    profile: target.profile().map(|profile| profile.name().to_owned()),
-                    scn,
-                    discover_scn,
+                    target: spec.address,
+                    profile: spec.plan.profile().map(|profile| profile.name().to_owned()),
+                    scn: request.scn.clone(),
+                    discover_scn: spec.plan.needs_scn(),
                     oids: request
-                        .oids()
+                        .items
+                        .iter()
                         .map(|item| SnmpGetItemDescription {
-                            name: item.name.clone(),
-                            oid: item.target.input(),
-                            with_scn: item.target.requires_scn_index(),
+                            name: item.label.clone(),
+                            oid: item.oid.clone(),
+                            with_scn: item.utc_index.is_some(),
+                            utc_timestamp: item
+                                .utc_index
+                                .as_ref()
+                                .and_then(|index| index.timestamp.clone()),
                         })
                         .collect(),
                     schedule: spec.schedule(),

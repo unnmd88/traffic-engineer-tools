@@ -2,6 +2,51 @@ use serde::{Deserialize, Serialize};
 
 use super::{OidValueDisplayFn, SnmpOid, SnmpValue};
 
+/// One item in a declarative GET request.
+#[derive(Debug, Clone)]
+pub struct ItemSpec {
+    /// A numeric OID, MIB name, or profile alias.
+    pub oid: String,
+    /// An optional label for the result.
+    pub label: Option<String>,
+    /// Explicit UTC indexing for a numeric base or a UTC profile object.
+    pub utc_index: Option<UtcIndexSpec>,
+    /// How to decode the returned SNMP value.
+    pub decoder: GetDecoder,
+}
+
+impl ItemSpec {
+    /// Supplies an OID, MIB name, or alias for the planner to interpret.
+    pub fn new(oid: impl Into<String>) -> Self {
+        Self {
+            oid: oid.into(),
+            label: None,
+            utc_index: None,
+            decoder: GetDecoder::Profile,
+        }
+    }
+}
+
+impl From<&str> for ItemSpec {
+    fn from(oid: &str) -> Self {
+        Self::new(oid)
+    }
+}
+
+impl From<String> for ItemSpec {
+    fn from(oid: String) -> Self {
+        Self::new(oid)
+    }
+}
+
+/// Parameters of an explicit UTC SCN index.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UtcIndexSpec {
+    /// The decimal UTC timestamp index in `1..=86401`.
+    /// Omit it for the current state (index `1`).
+    pub timestamp: Option<String>,
+}
+
 /// The address requested by a GET or SET item, before preparation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum OidTarget {
@@ -24,17 +69,14 @@ impl OidTarget {
     }
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct GetBinding {
-    pub(crate) target: OidTarget,
-    pub(crate) name: Option<String>,
-    pub(super) decoder: GetDecoder,
-}
-
+/// How a GET item decodes its wire value.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum GetDecoder {
+pub enum GetDecoder {
+    /// Retain the raw value.
     Raw,
+    /// Use the profile's decoder for the final instance, when available.
     Profile,
+    /// Use the consumer's decoder.
     Custom(OidValueDisplayFn),
 }
 

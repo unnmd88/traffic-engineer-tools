@@ -24,8 +24,7 @@ tasks:
         host: 192.0.2.10
         port: 161
         profile: "potok_ug405"
-        discover_scn: true
-        # Для известного SCN замените discover_scn на scn: CO101.
+        # scn: CO101  # Укажите известный SCN, чтобы использовать его при чтении.
       community: COMMUNITY
       # oid задаёт объект через числовой OID, имя или алиас. name — подпись в консоли.
       oids:

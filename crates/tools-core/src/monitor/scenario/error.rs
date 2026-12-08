@@ -30,4 +30,7 @@ pub enum ScenarioBuildError {
 pub enum ScenarioSpecError {
     #[error("poll schedule duration must be greater than zero")]
     ScheduleDurationMustBePositive,
+    /// The request could not be planned without network access.
+    #[error(transparent)]
+    SnmpInput(#[from] Box<crate::snmp::SnmpInputError>),
 }

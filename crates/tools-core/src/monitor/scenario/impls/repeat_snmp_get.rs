@@ -41,13 +41,16 @@ pub(in crate::monitor::scenario) async fn run<M: From<ScenarioUpdate> + Send>(
     } = context;
     let SnmpGetScenarioSpec {
         request,
+        address,
+        plan,
         schedule,
         attempt,
     } = spec;
     let options = SnmpRequestOptions {
         timeout: transport_timeout(&attempt),
     };
-    let request = match prepare::run(context, &attempt, prepare_get(request, options)).await {
+    let preparation = prepare_get(address, request.community, plan, options);
+    let request = match prepare::run(context, &attempt, preparation).await {
         Ok(request) => GetOperation(request),
         Err(error) => return ScenarioExit::build_failed(error),
     };

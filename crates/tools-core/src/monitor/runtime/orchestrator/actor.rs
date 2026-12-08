@@ -616,7 +616,7 @@ mod tests {
     };
 
     fn config() -> TaskConfig {
-        let request = SnmpGetRequest::try_new("127.0.0.1", "public", std::iter::empty::<&str>()).unwrap();
+        let request = SnmpGetRequest::new("127.0.0.1", "public", std::iter::empty::<&str>());
         let scenario = ScenarioSpec::snmp_get(
             request,
             PollSchedule::fixed_delay(Duration::from_secs(1)).unwrap(),

@@ -8,8 +8,8 @@ use tools_core::{
     },
     polling::AttemptConfig,
     snmp::{
-        BusinessValue, SnmpGetItem, SnmpGetRequest, SnmpSetItem, SnmpSetRequest, SnmpTargetInput,
-        SnmpValue, SnmpWriteAccess,
+        BusinessValue, GetDecoder, ItemSpec, SnmpGetRequest, SnmpSetItem, SnmpSetRequest,
+        SnmpTargetInput, SnmpValue, SnmpWriteAccess,
     },
 };
 
@@ -18,18 +18,16 @@ const SET_READ_COMMUNITY: &str = "set-read-secret-sentinel";
 const SET_WRITE_COMMUNITY: &str = "set-write-secret-sentinel";
 
 fn get_task(name: &str) -> TaskConfig {
-    let target = SnmpTargetInput {
-        port: Some("1161".into()),
-        profile: Some("potok_ug405".into()),
-        scn: Some("CO101".into()),
-        ..SnmpTargetInput::new("2001:db8::7")
-    };
-    let request = SnmpGetRequest::try_new(
-        target,
+    let mut request = SnmpGetRequest::new(
+        "[2001:db8::7]:1161",
         GET_COMMUNITY,
-        [SnmpGetItem::new("stage").with_name("phase")],
-    )
-    .unwrap();
+        [ItemSpec {
+            label: Some("phase".into()),
+            ..ItemSpec::new("stage")
+        }],
+    );
+    request.profile = Some("potok_ug405".into());
+    request.scn = Some("CO101".into());
     let scenario = ScenarioSpec::snmp_get(
         request,
         PollSchedule::fixed_delay(Duration::from_secs(2)).unwrap(),
@@ -222,17 +220,15 @@ async fn queued_descriptions_keep_each_revision_after_consecutive_updates_and_re
 
 #[test]
 fn task_snapshot_describes_custom_requests_and_owns_its_configuration() {
-    let request = SnmpGetRequest::try_new(
-        SnmpTargetInput {
-            port: Some("1161".into()),
-            ..SnmpTargetInput::new("2001:db8::7")
-        },
+    let request = SnmpGetRequest::new(
+        "[2001:db8::7]:1161",
         GET_COMMUNITY,
-        [SnmpGetItem::new("1.3.6.1.4.1.999.123.0")
-            .with_name("custom")
-            .with_parser(|_| Ok(BusinessValue::Text("parsed".to_string())))],
-    )
-    .unwrap();
+        [ItemSpec {
+            label: Some("custom".into()),
+            decoder: GetDecoder::Custom(|_| Ok(BusinessValue::Text("parsed".to_string()))),
+            ..ItemSpec::new("1.3.6.1.4.1.999.123.0")
+        }],
+    );
     let config = TaskConfig::try_new(
         "custom GET".to_string(),
         ScenarioSpec::snmp_get(

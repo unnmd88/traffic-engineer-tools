@@ -53,7 +53,7 @@ mod tests {
         let attempt =
             AttemptConfig::try_new(Duration::from_millis(100), 0, Duration::from_millis(0))
                 .unwrap();
-        let request = SnmpGetRequest::try_new("127.0.0.1", "public", std::iter::empty::<&str>()).unwrap();
+        let request = SnmpGetRequest::new("127.0.0.1", "public", std::iter::empty::<&str>());
         ScenarioSpec::SnmpGet(
             SnmpGetScenarioSpec::try_new(
                 request,

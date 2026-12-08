@@ -33,14 +33,13 @@ cargo run -p tools-core --example scn -- str CO101
 
 ### Direct SNMP requests
 
-Import the request types from `tools_core::snmp` and supply the agent address,
-community, and OIDs as text. Use
-[`SnmpGetRequest::try_new`](crate::snmp::SnmpGetRequest::try_new) or
-[`SnmpSetRequest::try_new`](crate::snmp::SnmpSetRequest::try_new) to validate
-the request without network access. Pass it to
-[`prepare_get`](crate::snmp::prepare_get),
-[`prepare_set`](crate::snmp::prepare_set), or a Monitor scenario. For a direct
-request, call `execute().await` on the prepared request to send it.
+Use [`SnmpGetRequest::new`](crate::snmp::SnmpGetRequest::new) to describe a GET
+with an agent address, community, and items. [`get`](crate::snmp::get) validates,
+prepares, and executes the request. To control the stages, call
+[`parse_target`](crate::snmp::parse_target), [`plan_get_items`](crate::snmp::plan_get_items),
+and [`prepare_get`](crate::snmp::prepare_get), then execute the prepared request.
+For SET, validate with [`SnmpSetRequest::try_new`](crate::snmp::SnmpSetRequest::try_new)
+and call [`prepare_set`](crate::snmp::prepare_set).
 See the [complete GET and SET examples in the SNMP
 module guide](mod@crate::snmp).
 

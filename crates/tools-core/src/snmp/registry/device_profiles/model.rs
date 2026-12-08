@@ -65,6 +65,9 @@ pub(in crate::snmp) enum ScnIndex {
     UtcNow,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(in crate::snmp) struct UtcTimestamp(u32);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::snmp) enum ScnDiscovery {
     GetValue { base: &'static [u32], index: u32 },
@@ -97,7 +100,7 @@ impl DeviceProfile {
 
     /// Returns the supplied numeric OID or resolves an object name to its base OID.
     ///
-    /// To request an instance by name, supply the name to [`crate::snmp::SnmpGetItem::new`]
+    /// To request an instance by name, supply the name to [`crate::snmp::ItemSpec::new`]
     /// or [`crate::snmp::SnmpSetItem::new`].
     ///
     /// # Errors
@@ -195,19 +198,48 @@ impl Address {
 impl ScnIndex {
     pub(in crate::snmp) fn encode(self, scn: &Scn) -> Result<SnmpOid, &'static str> {
         match self {
-            Self::UtcNow => {
-                let len = u32::try_from(scn.as_bytes().len())
-                    .map_err(|_| "SCN is too long to encode as an OID index")?;
-                let arcs = [1, len].into_iter().chain(scn.iter_bytes().map(u32::from));
-                Ok(SnmpOid::new(Oid::new(arcs)))
-            }
+            Self::UtcNow => UtcTimestamp::NOW.encode(scn),
         }
     }
 
     pub(in crate::snmp) fn decode(self, index: &SnmpOid) -> Result<Scn, crate::scn::ScnError> {
         match self {
-            Self::UtcNow => Scn::from_utc_index(&index.to_string()),
+            Self::UtcNow => {
+                let Some((&timestamp, suffix)) = index.inner().arcs().split_first() else {
+                    return Err(crate::scn::ScnError::InvalidFormat);
+                };
+                if UtcTimestamp::new(timestamp).is_none() {
+                    return Err(crate::scn::ScnError::InvalidFormat);
+                }
+                Scn::from_scn_index(&oid_from_arcs(suffix).to_string())
+            }
         }
+    }
+}
+
+impl UtcTimestamp {
+    pub(in crate::snmp) const NOW: Self = Self(1);
+
+    fn new(index: u32) -> Option<Self> {
+        // UTMC-TS004.006 defines UTCType2TimeStamp as seconds of day plus two.
+        (1..=86401).contains(&index).then_some(Self(index))
+    }
+
+    pub(in crate::snmp) fn parse(text: &str) -> Option<Self> {
+        Self::new(text.trim().parse().ok()?)
+    }
+
+    pub(in crate::snmp) const fn index(self) -> u32 {
+        self.0
+    }
+
+    pub(in crate::snmp) fn encode(self, scn: &Scn) -> Result<SnmpOid, &'static str> {
+        let len = u32::try_from(scn.as_bytes().len())
+            .map_err(|_| "SCN is too long to encode as an OID index")?;
+        let arcs = [self.0, len]
+            .into_iter()
+            .chain(scn.iter_bytes().map(u32::from));
+        Ok(SnmpOid::new(Oid::new(arcs)))
     }
 }
 

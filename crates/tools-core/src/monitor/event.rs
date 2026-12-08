@@ -212,12 +212,7 @@ mod tests {
         let config = TaskConfig::try_new(
             "request".to_string(),
             ScenarioSpec::snmp_get(
-                crate::snmp::SnmpGetRequest::try_new(
-                    "127.0.0.1",
-                    "public",
-                    std::iter::empty::<&str>(),
-                )
-                .unwrap(),
+                crate::snmp::SnmpGetRequest::new("127.0.0.1", "public", std::iter::empty::<&str>()),
                 PollSchedule::fixed_delay(elapsed).unwrap(),
                 AttemptConfig::try_new(elapsed, 1, Duration::ZERO).unwrap(),
             )

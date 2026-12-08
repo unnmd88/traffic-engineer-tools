@@ -30,7 +30,7 @@ color, for example `GREEN restGreen`.
 [OID definitions](crates/tools-core/src/snmp/registry/device_profiles/profiles.rs) ·
 [Swarco group states](crates/tools-core/src/snmp/group_state_swarco.rs)
 
-GET, SET, and phase control share `SnmpTarget`, which holds a socket address,
+SET and phase control use `SnmpTarget`, which holds a socket address,
 an optional reference to a `DeviceProfile` entry, and an optional SCN source.
 `SnmpTargetInput` resolves the configured profile name during validation. Rust
 callers can also use `DeviceProfile::by_name` and `SnmpTarget::with_profile`.
@@ -46,40 +46,46 @@ message size constrains the length, and the agent controls access.
 [RFC 3584](https://www.rfc-editor.org/rfc/rfc3584.html#section-5.3) ·
 [Community type](crates/tools-core/src/snmp/community.rs)
 
-An `OidTarget` selects an exact numeric OID, profile-based addressing, or a
-numeric base that needs the profile's SCN index. Names and aliases use the
-instance rule of the catalog object. Profile-based addressing also applies
-that rule to known numeric bases. An exact numeric OID is sent as supplied,
-including a known base. Explicit SCN indexing requires a profile with an SCN
-rule and accepts bases outside the catalog. A known instance or a base with
-another index rule is rejected.
+A declarative `SnmpGetRequest` holds the endpoint, community, profile name,
+known SCN, item specs, and transport options. `snmp::get`
+validates, prepares, and executes that request. Callers can also use its stages
+independently. `parse_target` validates an IP endpoint and defaults to port 161.
+`plan_get_items` takes items, profile name, and known SCN without an endpoint or
+credentials. It returns a `GetItemsPlan` in input order.
 
-`SnmpGetRequest::try_new` and `SnmpSetRequest::try_new` validate the target
-and items without opening a socket. Target validation parses
-the host, port, profile, and SCN, and defaults an omitted port to 161.
-`SnmpOidInput` accepts a numeric OID or profile name and provides an explicit
-SCN-indexed base. A SET value can be supplied as a typed value, as text for
-an explicit SNMP type, or as text for the profile encoder. A known SCN is
-bound during validation. An SCN obtained from the device is bound during
-preparation. Both paths build the index directly from the SCN bytes and
-validate the complete instance OID. `SnmpInputError` distinguishes a target
-field, an OID, and a SET value. It records the field or address and, for
-request items, the zero-based position. Preparation returns input errors
-through `SnmpError::Input` when they depend on a discovered SCN.
-[Target and access](crates/tools-core/src/snmp/target.rs) ·
-[Request validation](crates/tools-core/src/snmp/request.rs) ·
-[OID resolution](crates/tools-core/src/snmp/resolve.rs)
+Names and aliases use the profile object's addressing rule. A numeric OID
+without an explicit UTC index is used as supplied, including a known base.
+The optional `ItemSpec::utc_index` identifies a numeric UTC base or overrides
+the timestamp of a UTC profile object. Omitting the timestamp selects index
+`1` for current state. An explicit timestamp is the decimal MIB index
+`1..=86401`. Values from `2` encode UTC seconds since midnight plus two.
+`ItemSpec::label` overrides the catalog name in the response.
+[UTMC Objects Registry, UTCType2TimeStamp](https://img1.wsimg.com/blobby/go/95c7434a-9932-4705-a27f-9ee92d8138be/downloads/UTMC-TS004.006%20Objects%20-%20Main%20Mar10.pdf?ver=1603730512041#page=103)
 
-Applications call `snmp::prepare_get` or `snmp::prepare_set` with a
-validated request. The resulting `PreparedGet`
-or `PreparedSet` owns the client and instance OIDs for repeated `execute()`
-calls. Preparation selects the GET decoder from the profile using the final
-instance OID. Catalog entries can have an exact instance rule or an indexed
-pattern, and their MIB names and aliases are optional. GET retains the raw
-SNMP value. Callers can request raw values only or supply a Rust parser.
-A parser failure is available in the item's `decode_error` alongside the raw
-value, and the GET exchange remains successful. Custom value parsers use
-`ParseError::new` to report a diagnostic.
+Each planned GET item has a complete OID or a base and timestamp awaiting an
+SCN. A supplied SCN completes the OID during planning, even for an explicit
+UTC base without a profile. Callers can apply a known SCN later with
+`GetItemsPlan::with_scn`. `prepare_get` takes the socket address, community,
+plan, and options. When a pending element needs discovery, preparation gets
+one SCN using the selected profile and completes all pending OIDs. Missing
+discovery support and invalid final OIDs produce item errors.
+[GET and SET request inputs](crates/tools-core/src/snmp/request.rs) ·
+[OID resolution](crates/tools-core/src/snmp/resolve.rs) ·
+[Preparation](crates/tools-core/src/snmp/prepare.rs)
+
+`SnmpSetRequest::try_new` validates the target and items without opening a
+socket. `SnmpOidInput` supports exact numeric OIDs, profile-based addressing,
+and an explicit SCN-indexed base. A SET value can be supplied as a typed
+value, text for an explicit SNMP type, or text for the profile encoder.
+`prepare_set` completes any addressing or value encoding that depends on
+discovery. `SnmpInputError` records the affected field or address and, for
+request items, the zero-based position.
+
+`PreparedGet` and `PreparedSet` own a client and instance OIDs for repeated
+`execute()` calls. GET selects the catalog decoder using the final instance
+OID, retains the raw value, and supports a caller-supplied decoder. Decoder
+errors are available in the item's `decode_error` alongside the raw value.
+Custom value parsers use `ParseError::new` to report a diagnostic.
 
 Monitor scenario specs contain validated requests. Monitor uses the same
 preparation and execution, applies one deadline to preparation, and reports
@@ -95,15 +101,17 @@ client for discovery if it needs reads with a different community.
 Peek UG405 and Potok UG405 share the OID definitions for `utcReplyGn`,
 `utcType2OperationMode`, `utcControlTO`, and `utcControlFn`. GET and SET
 preparation applies the same instance rules to these OIDs in both profiles.
-With discovery selected, preparation makes at most one discovery exchange
-and only when an OID needs an SCN. Potok UG405 reads `utcReplySiteID.0`. Peek
+Preparation makes at most one discovery exchange for a request with pending
+SCN-indexed OIDs. Potok UG405 reads `utcReplySiteID.0`. Peek
 UG405 sends `GETNEXT` for the base `utcReplyGn` OID and decodes the index of the
 returned instance. One SCN applies to all OIDs the operation builds. An
 already formed exact OID is used as supplied, including its index.
 
-The CLI owns the YAML schema and forwards SNMP parameters to the library's
-request constructors. The target selects a known SCN with `query.target.scn`
-or enables discovery with `query.target.discover_scn`. YAML items use
+The CLI owns the YAML schema. For GET, it converts explicit YAML addressing
+choices through `SnmpOidInput::into_item_spec` and constructs the same
+declarative request used by other integrations. GET discovers a missing SCN
+when an item requires it. Set `query.target.scn` to use a known SCN. SET uses
+`query.target.discover_scn` to select discovery. YAML items use
 `with_scn: true` to request SCN indexing for a numeric base.
 For flat queries with target fields directly under `query`, the CLI selects
 profile-based addressing and SCN discovery by default. Flat SET queries

@@ -1,64 +1,58 @@
+use std::net::SocketAddr;
+
 use super::{
-    Community, DeviceProfile, OidValueDisplayFn, SnmpInputError, SnmpOid, SnmpSetValue, SnmpTarget,
-    SnmpTargetInput, SnmpValue, SnmpWriteAccess,
+    Community, DeviceProfile, GetItemsPlan, ItemSpec, SnmpInputError, SnmpOid, SnmpRequestOptions,
+    SnmpSetValue, SnmpTarget, SnmpTargetInput, SnmpValue, SnmpWriteAccess, Target, UtcIndexSpec,
     builders::{encode_profile_value, encode_typed_value},
-    item::{GetBinding, GetDecoder, OidTarget, SetValueBinding},
-    resolve::{RequestPlan, plan_item_oid},
+    item::{OidTarget, SetValueBinding},
+    parse_target, plan_get_items,
+    resolve::{RequestPlan, plan_item_oid, plan_oid},
 };
 
-/// An SNMP GET declaration validated without network access.
+/// A declarative SNMP GET for one agent.
 #[derive(Debug, Clone)]
 pub struct SnmpGetRequest {
-    pub(super) target: SnmpTarget,
-    pub(super) community: Community,
-    pub(super) plan: RequestPlan<GetBinding>,
+    /// The agent endpoint.
+    pub target: Target,
+    /// The community to send.
+    pub community: Community,
+    /// The name of the selected device profile.
+    pub profile: Option<String>,
+    /// A known SCN for all indexed items in this request.
+    pub scn: Option<String>,
+    /// The requested items, in order.
+    pub items: Vec<ItemSpec>,
+    /// Transport settings for this request.
+    pub options: SnmpRequestOptions,
 }
 
 impl SnmpGetRequest {
-    /// Validates a GET for one agent, preserving item order.
+    /// Describes a GET. Use [`super::get`] to validate and execute it.
     ///
-    /// A string item denotes an exact numeric OID or an object name or alias.
-    /// The community is sent as supplied.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the target or an item is invalid.
-    /// Addresses that depend on a discovered SCN are completed during preparation.
-    pub fn try_new(
-        target: impl Into<SnmpTargetInput>,
-        community: impl Into<String>,
-        oids: impl IntoIterator<Item: Into<SnmpGetItem>>,
-    ) -> Result<Self, SnmpInputError> {
-        let target: SnmpTarget = target.into().try_into()?;
-        let items = oids
-            .into_iter()
-            .enumerate()
-            .map(|(pos, item)| {
-                let item = item.into();
-                let address = item.oid.parse(pos)?;
-                let oid = plan_item_oid(target.profile(), &address, pos, item.oid.text())?;
-                let binding = GetBinding {
-                    target: address,
-                    name: item.name,
-                    decoder: item.decoder,
-                };
-                Ok((oid, binding))
-            })
-            .collect::<Result<Vec<_>, SnmpInputError>>()?;
-        Ok(Self {
-            plan: RequestPlan::new(&target, items)?,
-            target,
-            community: Community::new(community),
-        })
+    /// Preparation discovers a missing SCN when an item requires it.
+    pub fn new(
+        target: impl Into<Target>,
+        community: impl Into<Community>,
+        items: impl IntoIterator<Item: Into<ItemSpec>>,
+    ) -> Self {
+        Self {
+            target: target.into(),
+            community: community.into(),
+            profile: None,
+            scn: None,
+            items: items.into_iter().map(Into::into).collect(),
+            options: SnmpRequestOptions::default(),
+        }
     }
 
-    /// The validated target for this GET.
-    pub const fn target(&self) -> &SnmpTarget {
-        &self.target
-    }
-
-    pub(crate) fn oids(&self) -> impl ExactSizeIterator<Item = &GetBinding> {
-        self.plan.inputs()
+    pub(crate) fn plan(&self) -> Result<(SocketAddr, GetItemsPlan), SnmpInputError> {
+        let address = parse_target(&self.target)?;
+        let plan = plan_get_items(
+            self.items.iter().cloned(),
+            self.profile.as_deref(),
+            self.scn.as_deref(),
+        )?;
+        Ok((address, plan))
     }
 }
 
@@ -141,6 +135,31 @@ impl SnmpOidInput {
         Self::WithScn(base.into())
     }
 
+    /// Converts an explicit addressing choice to a declarative GET item.
+    ///
+    /// Profile addressing resolves known numeric bases using the catalog.
+    /// The position is zero-based and is used in error diagnostics.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the address or profile addressing rule is invalid.
+    pub fn into_item_spec(
+        self,
+        profile: Option<&DeviceProfile>,
+        position: usize,
+    ) -> Result<ItemSpec, SnmpInputError> {
+        let target = self.parse(position)?;
+        let (oid, indexed) =
+            plan_oid(profile, &target).map_err(|error| error.at_item(position, self.text()))?;
+        if let OidTarget::Object(name) = target {
+            return Ok(ItemSpec::new(name));
+        }
+        Ok(ItemSpec {
+            utc_index: indexed.then(UtcIndexSpec::default),
+            ..ItemSpec::new(oid.to_string())
+        })
+    }
+
     fn text(&self) -> &str {
         match self {
             Self::Reference(text)
@@ -173,64 +192,6 @@ impl From<&str> for SnmpOidInput {
 impl From<String> for SnmpOidInput {
     fn from(oid: String) -> Self {
         Self::Reference(oid)
-    }
-}
-
-/// An object to read and its optional result metadata.
-#[derive(Debug, Clone)]
-pub struct SnmpGetItem {
-    oid: SnmpOidInput,
-    name: Option<String>,
-    decoder: GetDecoder,
-}
-
-impl SnmpGetItem {
-    /// Reads an item using the selected profile when available.
-    pub fn new(oid: impl Into<SnmpOidInput>) -> Self {
-        Self {
-            oid: oid.into(),
-            name: None,
-            decoder: GetDecoder::Profile,
-        }
-    }
-
-    /// Sets the result label.
-    #[must_use]
-    pub fn with_name(mut self, name: impl Into<String>) -> Self {
-        self.name = Some(name.into());
-        self
-    }
-
-    /// Returns the raw value without profile or custom decoding.
-    #[must_use]
-    pub fn raw(mut self) -> Self {
-        self.decoder = GetDecoder::Raw;
-        self
-    }
-
-    /// Uses the supplied decoder for this item.
-    #[must_use]
-    pub fn with_parser(mut self, parser: OidValueDisplayFn) -> Self {
-        self.decoder = GetDecoder::Custom(parser);
-        self
-    }
-}
-
-impl From<&str> for SnmpGetItem {
-    fn from(oid: &str) -> Self {
-        Self::new(oid)
-    }
-}
-
-impl From<String> for SnmpGetItem {
-    fn from(oid: String) -> Self {
-        Self::new(oid)
-    }
-}
-
-impl From<SnmpOidInput> for SnmpGetItem {
-    fn from(oid: SnmpOidInput) -> Self {
-        Self::new(oid)
     }
 }
 
@@ -401,11 +362,10 @@ mod tests {
         }
     }
 
-    fn raw_get(oid: &str, with_scn: bool) -> SnmpGetItem {
-        if with_scn {
-            SnmpGetItem::new(SnmpOidInput::with_scn(oid))
-        } else {
-            SnmpGetItem::new(oid)
+    fn utc_item(oid: impl Into<String>) -> ItemSpec {
+        ItemSpec {
+            utc_index: Some(UtcIndexSpec::default()),
+            ..ItemSpec::new(oid)
         }
     }
 
@@ -414,13 +374,6 @@ mod tests {
             Some(syntax) => SnmpSetItem::typed_text(oid, syntax, value),
             None => SnmpSetItem::profile_text(oid, value),
         }
-    }
-
-    fn get_from_raw(
-        target: SnmpTargetInput,
-        oids: Vec<SnmpGetItem>,
-    ) -> Result<SnmpGetRequest, SnmpInputError> {
-        SnmpGetRequest::try_new(target, "read", oids)
     }
 
     fn set_from_raw(
@@ -434,26 +387,14 @@ mod tests {
     fn specs_keep_scoped_addresses_and_allow_empty_items() {
         let address: std::net::SocketAddr =
             SocketAddrV6::new(Ipv6Addr::LOCALHOST, 1161, 0, 3).into();
-        let get = SnmpGetRequest::try_new(address, "read", std::iter::empty::<&str>()).unwrap();
+        let get = SnmpGetRequest::new(address, "read", std::iter::empty::<&str>());
         let set = SnmpSetRequest::try_new(address, "write", []).unwrap();
-        assert_eq!(get.target().address(), address);
+        assert_eq!(parse_target(&get.target).unwrap(), address);
         assert_eq!(set.target().address(), address);
     }
 
     #[test]
-    fn requires_scn_source_at_the_indexed_item() {
-        let oids = || {
-            [
-                SnmpGetItem::new("operation_mode"),
-                SnmpGetItem::new("stage"),
-            ]
-        };
-        assert!(matches!(
-            SnmpGetRequest::try_new(profiled(), "read", oids()),
-            Err(SnmpInputError::Oid {
-                pos: Some(1), oid, reason,
-            }) if oid == "stage" && reason.contains("requires a known SCN")
-        ));
+    fn set_requires_scn_source_at_the_indexed_item() {
         assert!(matches!(
             set_from_raw(raw_target(Some("potok_ug405")), vec![raw_set("set_stage", "3", None)]),
             Err(SnmpInputError::Oid {
@@ -464,22 +405,25 @@ mod tests {
 
     #[test]
     fn profile_addressing_indexes_known_bases_and_preserves_instances() {
-        let target = profiled().discover_scn();
+        let profile = DeviceProfile::by_name("potok_ug405");
         let scalar = "1.3.6.1.4.1.13267.3.2.4.1";
         let instance = "1.3.6.1.4.1.13267.3.2.4.1.0";
         let indexed = "1.3.6.1.4.1.13267.3.2.5.1.1.3";
         let unknown = "1.3.6.1.4.1.32473.42";
-        let mut request = SnmpGetRequest::try_new(
-            target,
-            "read",
-            [scalar, instance, indexed, unknown].map(|oid| SnmpOidInput::Profile(oid.into())),
-        )
-        .unwrap();
-        assert!(request.plan.needs_discovery());
-        let addresses: Vec<_> = request
-            .plan
-            .items_mut()
-            .map(|(oid, _)| oid.map(ToString::to_string))
+        let items = [scalar, instance, indexed, unknown]
+            .into_iter()
+            .enumerate()
+            .map(|(position, oid)| {
+                SnmpOidInput::Profile(oid.into())
+                    .into_item_spec(profile, position)
+                    .unwrap()
+            });
+        let plan = plan_get_items(items, profile.map(DeviceProfile::name), None).unwrap();
+        assert!(plan.needs_scn());
+        let addresses: Vec<_> = plan
+            .items()
+            .iter()
+            .map(|item| item.instance_oid().map(ToString::to_string))
             .collect();
         assert_eq!(
             addresses,
@@ -492,51 +436,34 @@ mod tests {
         );
     }
 
-    #[test]
-    fn discovery_requires_profile_support_only_for_indexed_oids() {
+    #[tokio::test]
+    async fn discovery_requires_profile_support_only_for_indexed_oids() {
         let base = "1.3.6.1.4.1.32473.42";
-        let unprofiled = SnmpTargetInput {
-            scn: Some("CO1".into()),
-            ..raw_target(None)
-        };
+        let mut request = SnmpGetRequest::new("127.0.0.1", "read", [utc_item(base)]);
+        request.scn = Some("CO1".into());
+        assert!(!request.plan().unwrap().1.needs_scn());
+
+        request.scn = None;
+        request.profile = Some("swarco".into());
+        assert!(request.plan().unwrap().1.needs_scn());
         assert!(matches!(
-            SnmpGetRequest::try_new(unprofiled, "read", [SnmpOidInput::with_scn(base)]),
-            Err(SnmpInputError::Oid {
-                pos: Some(0),
-                reason,
-                ..
-            }) if reason.contains("profile with SCN indexing")
-        ));
-        let target = SnmpTargetInput {
-            discover_scn: true,
-            ..raw_target(Some("swarco"))
-        };
-        assert!(matches!(
-            SnmpGetRequest::try_new(target.clone(), "read", [SnmpOidInput::with_scn(base)]),
-            Err(SnmpInputError::Oid {
+            crate::snmp::get(request.clone()).await,
+            Err(crate::snmp::SnmpError::Input(SnmpInputError::Oid {
                 pos: Some(0), oid, reason,
-            }) if oid == base && reason.contains("profile with SCN indexing")
+            })) if oid == base && reason.contains("SCN discovery is unavailable")
         ));
-        assert!(
-            !SnmpGetRequest::try_new(target, "read", [SnmpGetItem::new(base)])
-                .unwrap()
-                .plan
-                .needs_discovery()
-        );
+        request.items = vec![ItemSpec::new(base)];
+        assert!(!request.plan().unwrap().1.needs_scn());
     }
 
     #[test]
-    fn invalid_explicit_scn_binding_reports_the_item_during_construction() {
+    fn invalid_explicit_scn_binding_reports_the_item_during_planning() {
         let base = SnmpOid::parse("1.3.6.1.4.1.32473.42").unwrap();
         let size = async_snmp::oid::MAX_OID_LEN - base.inner().len() - 2;
-        let item = SnmpOidInput::with_scn(base.to_string());
-        let target = |length| SnmpTargetInput {
-            scn: Some("A".repeat(length)),
-            ..profiled()
-        };
-        assert!(SnmpGetRequest::try_new(target(size), "read", [item.clone()]).is_ok());
+        let item = utc_item(base.to_string());
+        assert!(plan_get_items([item.clone()], None, Some(&"A".repeat(size))).is_ok());
         assert!(matches!(
-            SnmpGetRequest::try_new(target(size + 1), "read", [item]),
+            plan_get_items([item], None, Some(&"A".repeat(size + 1))),
             Err(SnmpInputError::Oid {
                 pos: Some(0), oid, ..
             }) if oid == base.to_string()
@@ -546,18 +473,14 @@ mod tests {
     #[test]
     fn scn_addressing_rejects_conflicting_catalog_addresses() {
         let profile = DeviceProfile::by_name("potok_ug405").unwrap();
-        let target = SnmpTargetInput {
-            scn: Some("CO1".into()),
-            ..profiled()
-        };
         for invalid in [
             profile.resolve_oid("operation_mode").unwrap(),
             profile.resolve_oid("scn").unwrap(),
             SnmpOid::parse("1.3.6.1.4.1.13267.3.2.5.1.1.3.1.1.65").unwrap(),
         ] {
-            let item = SnmpOidInput::with_scn(invalid.to_string());
+            let item = utc_item(invalid.to_string());
             assert!(matches!(
-                SnmpGetRequest::try_new(target.clone(), "read", [item]),
+                plan_get_items([item], Some(profile.name()), Some("CO1")),
                 Err(SnmpInputError::Oid {
                     pos: Some(0),
                     reason,
@@ -572,10 +495,8 @@ mod tests {
         let too_long = format!("1.3{}", ".0".repeat(async_snmp::oid::MAX_OID_LEN - 1));
         for target in [raw_target(None), raw_target(Some("potok_ug405"))] {
             for oid in ["", ".", "1", "3.0", "1.40", "1.3..6", &too_long] {
-                let get = get_from_raw(
-                    target.clone(),
-                    vec![raw_get("1.3.6.1.2.1.1.1.0", false), raw_get(oid, false)],
-                );
+                let get =
+                    plan_get_items(["1.3.6.1.2.1.1.1.0", oid], target.profile.as_deref(), None);
                 let set = set_from_raw(
                     target.clone(),
                     vec![
@@ -590,7 +511,8 @@ mod tests {
                 }
             }
         }
-        let get = get_from_raw(raw_target(Some("potok_ug405")), vec![raw_get("stage", true)]);
+        let get = SnmpOidInput::with_scn("stage")
+            .into_item_spec(DeviceProfile::by_name("potok_ug405"), 0);
         assert!(matches!(get, Err(SnmpInputError::Oid { pos: Some(0), .. })));
     }
 
@@ -601,7 +523,7 @@ mod tests {
             (Some("potok_ug405"), " unknown_alias ", "unknown profile object or alias"),
         ] {
             let target = raw_target(profile);
-            let get = get_from_raw(target.clone(), vec![raw_get(key, false)]);
+            let get = plan_get_items([key], profile, None);
             let set = set_from_raw(target, vec![raw_set(key, "42", Some("integer"))]);
             for error in [get.unwrap_err(), set.unwrap_err()] {
                 assert!(matches!(error, SnmpInputError::Oid {
@@ -619,44 +541,34 @@ mod tests {
             ..raw_target(Some("potok_ug405"))
         };
         assert!(matches!(
-            get_from_raw(target, vec![]),
+            set_from_raw(target, vec![]),
             Err(SnmpInputError::Target { field, value: None, reason })
                 if field == "scn" && reason.contains("scn or discover_scn")
         ));
         assert!(matches!(
-            get_from_raw(SnmpTargetInput::new("invalid"), vec![]),
+            SnmpGetRequest::new("invalid", "read", std::iter::empty::<&str>()).plan(),
             Err(SnmpInputError::Target { field, .. }) if field == "host"
         ));
+        let mut request = SnmpGetRequest::new("127.0.0.1", "read", std::iter::empty::<&str>());
+        request.profile = Some("unknown".into());
         assert!(matches!(
-            get_from_raw(raw_target(Some("unknown")), vec![]),
+            request.plan(),
             Err(SnmpInputError::Target { field, .. }) if field == "profile"
         ));
     }
 
     #[test]
-    fn validates_text_ports_for_get_and_set() {
+    fn validates_set_text_ports_and_get_default_port() {
         for port in ["", "snmp", "-1", "0", "65536"] {
             let target = SnmpTargetInput::new("127.0.0.1").with_port(port);
-            for error in [
-                get_from_raw(target.clone(), vec![]).unwrap_err(),
-                set_from_raw(target, vec![]).unwrap_err(),
-            ] {
-                assert!(matches!(
-                    error,
-                    SnmpInputError::Target { field, value: Some(input), .. }
-                        if field == "port" && input == port
-                ));
-            }
+            assert!(matches!(
+                set_from_raw(target, vec![]),
+                Err(SnmpInputError::Target { field, value: Some(input), .. })
+                    if field == "port" && input == port
+            ));
         }
 
-        assert_eq!(
-            get_from_raw(SnmpTargetInput::new("127.0.0.1"), vec![])
-                .unwrap()
-                .target()
-                .address()
-                .port(),
-            161
-        );
+        assert_eq!(parse_target(&"127.0.0.1".into()).unwrap().port(), 161);
         assert_eq!(
             set_from_raw(SnmpTargetInput::new("::1").with_port("65535"), vec![])
                 .unwrap()

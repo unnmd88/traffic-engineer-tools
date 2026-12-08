@@ -22,7 +22,7 @@ tasks:
         profile: potok_ug405            # Профиль для алиасов stage и group_state.
         host: 127.0.0.1                 # Замените на IP-адрес контроллера.
         port: 1162                      # Порт симулятора UG405. По умолчанию 161.
-        discover_scn: true              # Прочитать SCN, если он нужен для индекса.
+        # scn: CO101                    # Укажите известный SCN, чтобы использовать его при чтении.
       community: public                # SNMP community для чтения
       oids:
         - oid: stage                    # Текущая фаза

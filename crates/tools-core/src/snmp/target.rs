@@ -4,6 +4,79 @@ use crate::Scn;
 
 use super::{Community, DeviceProfile, SnmpInputError};
 
+/// An SNMP endpoint before validation.
+#[derive(Debug, Clone)]
+pub enum Target {
+    /// An IP address with an optional port. IPv6 with a port uses brackets.
+    Address(String),
+    /// A separate IP address and port.
+    HostPort(String, u16),
+    /// An address supplied by the caller, including any IPv6 scope ID.
+    Socket(SocketAddr),
+}
+
+impl From<&str> for Target {
+    fn from(address: &str) -> Self {
+        Self::Address(address.to_owned())
+    }
+}
+
+impl From<String> for Target {
+    fn from(address: String) -> Self {
+        Self::Address(address)
+    }
+}
+
+impl From<SocketAddr> for Target {
+    fn from(address: SocketAddr) -> Self {
+        Self::Socket(address)
+    }
+}
+
+/// Validates an SNMP endpoint without opening a socket. The default port is 161.
+///
+/// # Errors
+///
+/// Returns an input error if the IP address or port is invalid.
+pub fn parse_target(target: &Target) -> Result<SocketAddr, SnmpInputError> {
+    let (address, value) = match target {
+        Target::Socket(address) => (Ok(*address), None),
+        Target::HostPort(host, port) => (parse_host(host.trim(), *port), Some(host)),
+        Target::Address(raw) => {
+            let text = raw.trim();
+            let address = text.parse().or_else(|_| {
+                let host = text
+                    .strip_prefix('[')
+                    .and_then(|host| host.strip_suffix(']'))
+                    .unwrap_or(text);
+                parse_host(host, 161)
+            });
+            (address, Some(raw))
+        }
+    };
+    let address = address.map_err(|source| SnmpInputError::Target {
+        field: "host".into(),
+        value: value.cloned(),
+        reason: source.to_string(),
+    })?;
+    if address.port() == 0 {
+        return Err(SnmpInputError::Target {
+            field: "port".into(),
+            value: Some("0".into()),
+            reason: "expected an integer in 1..=65535".into(),
+        });
+    }
+    Ok(address)
+}
+
+fn parse_host(host: &str, port: u16) -> Result<SocketAddr, std::net::AddrParseError> {
+    if host.contains(':') {
+        format!("[{host}]:{port}").parse()
+    } else {
+        host.parse().map(|ip| SocketAddr::new(ip, port))
+    }
+}
+
 /// Unvalidated endpoint and addressing settings for an SNMP request.
 #[derive(Debug, Clone)]
 pub struct SnmpTargetInput {
@@ -94,12 +167,7 @@ impl TryFrom<SnmpTargetInput> for SnmpTarget {
                 })?,
             None => 161,
         };
-        let address = if host.contains(':') {
-            format!("[{host}]:{port}").parse()
-        } else {
-            host.parse().map(|ip| SocketAddr::new(ip, port))
-        }
-        .map_err(|source: std::net::AddrParseError| SnmpInputError::Target {
+        let address = parse_host(host, port).map_err(|source| SnmpInputError::Target {
             field: "host".into(),
             value: Some(raw.host),
             reason: source.to_string(),
@@ -113,16 +181,7 @@ impl TryFrom<SnmpTargetInput> for SnmpTarget {
                     reason: "set either scn or discover_scn".into(),
                 });
             }
-            (Some(scn), false) => {
-                let parsed = scn
-                    .parse::<Scn>()
-                    .map_err(|source| SnmpInputError::Target {
-                        field: "scn".into(),
-                        value: Some(scn),
-                        reason: source.to_string(),
-                    })?;
-                Some(ScnSource::Known(parsed))
-            }
+            (Some(scn), false) => Some(ScnSource::Known(parse_scn(&scn)?)),
             (None, true) => Some(ScnSource::Discover),
             (None, false) => None,
         };
@@ -134,7 +193,9 @@ impl TryFrom<SnmpTargetInput> for SnmpTarget {
     }
 }
 
-fn resolve_profile(name: Option<&str>) -> Result<Option<&'static DeviceProfile>, SnmpInputError> {
+pub(super) fn resolve_profile(
+    name: Option<&str>,
+) -> Result<Option<&'static DeviceProfile>, SnmpInputError> {
     name.map(|name| {
         DeviceProfile::by_name(name).ok_or_else(|| SnmpInputError::Target {
             field: "profile".into(),
@@ -143,6 +204,15 @@ fn resolve_profile(name: Option<&str>) -> Result<Option<&'static DeviceProfile>,
         })
     })
     .transpose()
+}
+
+pub(super) fn parse_scn(raw: &str) -> Result<Scn, SnmpInputError> {
+    raw.parse()
+        .map_err(|source: crate::scn::ScnError| SnmpInputError::Target {
+            field: "scn".into(),
+            value: Some(raw.to_owned()),
+            reason: source.to_string(),
+        })
 }
 
 /// The source of the site identifier for all SCN-indexed OIDs in an operation.

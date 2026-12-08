@@ -13,9 +13,9 @@ use crate::{
     monitor::{channel::ChannelSender, task::TaskId},
     polling::{AttemptConfig, AttemptOutcome, PollDetails, PollOutcome},
     snmp::{
-        SnmpError, SnmpGetItem, SnmpGetRequest, SnmpSetItem, SnmpSetRequest,
-        SnmpTargetInput, SnmpWriteAccess, SwarcoSignalState,
-        business_value::BusinessValue, value::SnmpValue,
+        GetDecoder, ItemSpec, SnmpError, SnmpGetRequest, SnmpSetItem, SnmpSetRequest,
+        SnmpTargetInput, SnmpWriteAccess, SwarcoSignalState, business_value::BusinessValue,
+        value::SnmpValue,
     },
 };
 
@@ -92,7 +92,9 @@ fn target(peer: &UdpSocket, profile: Option<&str>) -> SnmpTargetInput {
 }
 
 fn request(peer: &UdpSocket, profile: Option<&str>, oid: &str) -> SnmpGetRequest {
-    SnmpGetRequest::try_new(target(peer, profile), "public", [oid]).unwrap()
+    let mut request = SnmpGetRequest::new(peer.local_addr().unwrap(), "public", [oid]);
+    request.profile = profile.map(str::to_owned);
+    request
 }
 
 fn set_request(
@@ -630,8 +632,11 @@ async fn device_rejection_finishes_one_run_and_preserves_all_attempts() {
 #[tokio::test(start_paused = true)]
 async fn parser_panic_is_reported_as_execution_panic() {
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let item = SnmpGetItem::new("1.3.6.1.2.1.1.1.0").with_parser(|_| panic!("test parser panic"));
-    let request = SnmpGetRequest::try_new(target(&peer, None), "public", [item]).unwrap();
+    let item = ItemSpec {
+        decoder: GetDecoder::Custom(|_| panic!("test parser panic")),
+        ..ItemSpec::new("1.3.6.1.2.1.1.1.0")
+    };
+    let request = SnmpGetRequest::new(peer.local_addr().unwrap(), "public", [item]);
     let mut session = spawn(get_scenario(request, 0));
     assert!(matches!(session.next_update().await, Some(UpdateData::Built)));
     let (message, source) = receive(&peer).await;
@@ -840,11 +845,14 @@ async fn completed_nonfinal_operation_is_sent_before_stop_without_draining_repor
 }
 
 fn scenario_with_panicking_parser(peer: &UdpSocket) -> ScenarioSpec {
-    let item = SnmpGetItem::new("1.3.6.1.2.1.1.1.0").with_parser(|value| {
-        assert!(!matches!(value, SnmpValue::Integer(2)), "invalid sample");
-        Ok(BusinessValue::Integer32(1))
-    });
-    let request = SnmpGetRequest::try_new(target(peer, None), "public", [item]).unwrap();
+    let item = ItemSpec {
+        decoder: GetDecoder::Custom(|value| {
+            assert!(!matches!(value, SnmpValue::Integer(2)), "invalid sample");
+            Ok(BusinessValue::Integer32(1))
+        }),
+        ..ItemSpec::new("1.3.6.1.2.1.1.1.0")
+    };
+    let request = SnmpGetRequest::new(peer.local_addr().unwrap(), "public", [item]);
     get_scenario(request, 0)
 }
 
