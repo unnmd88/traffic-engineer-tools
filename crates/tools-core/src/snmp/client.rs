@@ -27,9 +27,9 @@ impl SnmpClientConfig {
             })
             .connect()
             .await
-            .map_err(|e| {
-                tracing::warn!(target: "create snmp client", "{e}");
-                SnmpError::Internal(format!("create snmp client: {e}"))
+            .map_err(|error| SnmpError::OpenTransport {
+                target: self.target,
+                reason: error.to_string(),
             })
     }
 }
@@ -51,11 +51,16 @@ impl SnmpClient {
     }
 
     pub async fn get(&self, oid: &SnmpOid) -> Result<SnmpVarbind, SnmpError> {
-        self.get_many(&[oid.clone()])
-            .await?
-            .into_iter()
-            .next()
-            .ok_or_else(|| SnmpError::Internal("Ошибка выполнения запроса".to_string()))
+        oid.validate()?;
+        let reply = self
+            .client
+            .get(oid.inner())
+            .await
+            .map_err(|error| map_snmp_error(self.socket_addr(), *error))?;
+        Ok(SnmpVarbind {
+            oid: SnmpOid::new(reply.oid),
+            value: SnmpValue::from(&reply.value),
+        })
     }
 
     pub(crate) async fn get_next(&self, oid: &SnmpOid) -> Result<SnmpVarbind, SnmpError> {
@@ -63,7 +68,7 @@ impl SnmpClient {
             .client
             .get_next(oid.inner())
             .await
-            .map_err(|error| map_snmp_error(*error))?;
+            .map_err(|error| map_snmp_error(self.socket_addr(), *error))?;
         Ok(SnmpVarbind {
             oid: SnmpOid::new(reply.oid),
             value: SnmpValue::from(&reply.value),
@@ -71,7 +76,14 @@ impl SnmpClient {
     }
 
     pub async fn get_many(&self, oids: &[SnmpOid]) -> Result<Vec<SnmpVarbind>, SnmpError> {
-        let lib_oids: Vec<async_snmp::Oid> = oids.iter().map(|oid| oid.inner().clone()).collect();
+        let lib_oids = oids
+            .iter()
+            .enumerate()
+            .map(|(pos, oid)| {
+                oid.validate().map_err(|error| error.at_item(pos, oid))?;
+                Ok(oid.inner().clone())
+            })
+            .collect::<Result<Vec<_>, SnmpError>>()?;
         self.get_wire_oids(&lib_oids).await
     }
 
@@ -83,7 +95,7 @@ impl SnmpClient {
             .client
             .get_many(oids)
             .await
-            .map_err(|e| map_snmp_error(*e))?;
+            .map_err(|error| map_snmp_error(self.socket_addr(), *error))?;
 
         Ok(varbinds
             .into_iter()
@@ -97,7 +109,13 @@ impl SnmpClient {
     pub async fn set_many(&self, sets: &[(SnmpOid, SnmpValue)]) -> Result<(), SnmpError> {
         let varbinds: Vec<(async_snmp::Oid, async_snmp::Value)> = sets
             .iter()
-            .map(|(oid, value)| Ok((oid.inner().clone(), async_snmp::Value::try_from(value)?)))
+            .enumerate()
+            .map(|(pos, (oid, value))| {
+                oid.validate().map_err(|error| error.at_item(pos, oid))?;
+                let value =
+                    async_snmp::Value::try_from(value).map_err(|error| error.at_item(pos, oid))?;
+                Ok((oid.inner().clone(), value))
+            })
             .collect::<Result<Vec<_>, SnmpError>>()?;
 
         self.set_wire_values(&varbinds).await
@@ -111,7 +129,7 @@ impl SnmpClient {
             .set_many(varbinds)
             .await
             .map(|_| ())
-            .map_err(|e| map_snmp_error(*e))
+            .map_err(|error| map_snmp_error(self.socket_addr(), *error))
     }
 
     pub fn socket_addr(&self) -> SocketAddr {
@@ -119,8 +137,8 @@ impl SnmpClient {
     }
 }
 
-fn map_snmp_error(e: async_snmp::Error) -> SnmpError {
-    match e {
+fn map_snmp_error(peer: SocketAddr, error: async_snmp::Error) -> SnmpError {
+    match error {
         async_snmp::Error::Network { target, source } => {
             tracing::warn!(target: "snmp network error", "{source}");
             SnmpError::Network {
@@ -131,7 +149,6 @@ fn map_snmp_error(e: async_snmp::Error) -> SnmpError {
         async_snmp::Error::Timeout {
             target, retries, ..
         } => SnmpError::Timeout { target, retries },
-        async_snmp::Error::Auth { target } => SnmpError::Auth { target },
         async_snmp::Error::Snmp {
             target,
             status,
@@ -140,10 +157,17 @@ fn map_snmp_error(e: async_snmp::Error) -> SnmpError {
         } => SnmpError::Protocol {
             target,
             status: status.to_string(),
+            status_code: status.as_i32(),
             index,
             oid: oid.map(|o| o.to_string()),
         },
-        async_snmp::Error::InvalidOid(msg) => SnmpError::InvalidOid(msg.to_string()),
-        _ => SnmpError::Internal(e.to_string()),
+        async_snmp::Error::MalformedResponse { target } => SnmpError::InvalidResponse {
+            target,
+            reason: "malformed response".into(),
+        },
+        _ => SnmpError::Client {
+            target: peer,
+            reason: error.to_string(),
+        },
     }
 }

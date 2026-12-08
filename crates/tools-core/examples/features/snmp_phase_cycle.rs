@@ -7,15 +7,18 @@
 use std::{env, time::Duration};
 
 use tools_core::{
-    snmp::{PhaseCycle, PhaseStep, SnmpProfile, SnmpTarget, SnmpWriteAccess, prepare_phase_cycle},
+    snmp::{
+        DeviceProfile, PhaseCycle, PhaseStep, SnmpTarget, SnmpWriteAccess, prepare_phase_cycle,
+    },
     stage::Stage,
 };
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let community = env::var("SNMP_WRITE_COMMUNITY")?;
+    let profile = DeviceProfile::by_name("swarco").expect("Swarco is a built-in profile");
     let cycle = PhaseCycle {
-        target: SnmpTarget::new(([127, 0, 0, 1], 1161).into()).with_profile(SnmpProfile::Swarco),
+        target: SnmpTarget::new(([127, 0, 0, 1], 1161).into()).with_profile(profile),
         access: SnmpWriteAccess::new(community),
         steps: vec![
             PhaseStep {

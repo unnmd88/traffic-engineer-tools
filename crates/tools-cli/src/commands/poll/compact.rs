@@ -58,10 +58,10 @@ fn format_task(out: &mut String, task: &TaskSnapshot, now: DateTime<Local>, widt
     let (scenario, target, profile) = match &description.scenario {
         ScenarioDescription::SnmpGet {
             target, profile, ..
-        } => ("SNMP GET", target.to_string(), *profile),
+        } => ("SNMP GET", target.to_string(), profile.as_deref()),
         ScenarioDescription::SnmpSet {
             target, profile, ..
-        } => ("SNMP SET", target.to_string(), *profile),
+        } => ("SNMP SET", target.to_string(), profile.as_deref()),
         _ => ("Scenario", "-".to_string(), None),
     };
     push_line(
@@ -69,7 +69,7 @@ fn format_task(out: &mut String, task: &TaskSnapshot, now: DateTime<Local>, widt
         &format!("[{}] {} | {target} | {scenario}", task.id, description.name),
         width,
     );
-    let profile = profile.map_or_else(|| "none".to_string(), |profile| profile.to_string());
+    let profile = profile.unwrap_or("none");
     push_line(out, &format!("State: {} | Profile: {profile}", task.status), width);
     if let Some(error) = &task.last_failure {
         push_line(out, &format!("Error: {error}"), width);
@@ -204,9 +204,12 @@ fn format_samples(out: &mut String, samples: &[SnmpGetSample], width: usize) {
             value => {
                 let name = sample_name(sample);
                 let padding = " ".repeat(name_width.saturating_sub(name.width()));
-                let value = value
-                    .as_ref()
-                    .map_or_else(|| "-".to_string(), ToString::to_string);
+                let value = match &sample.decode_error {
+                    Some(error) => format!("decode error: {error}"),
+                    None => value
+                        .as_ref()
+                        .map_or_else(|| "-".to_string(), ToString::to_string),
+                };
                 push_line(
                     out,
                     &format!(
@@ -342,6 +345,7 @@ mod tests {
                 ],
             }),
             raw_value: SnmpValue::OctetString(vec![7, 0, 255, 10, 11, 6]),
+            decode_error: None,
         };
         let mut output = String::new();
         format_samples(&mut output, &[sample], 120);

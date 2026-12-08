@@ -7,7 +7,7 @@ use tools_core::{
         ScenarioFailure, ScenarioOutcome, SpecRevision, TaskStatus, TaskTransitionCause,
     },
     polling::{AttemptOutcome, PollOutcome},
-    snmp::{SnmpError, SnmpValue},
+    snmp::{SnmpError, SnmpInputError, SnmpValue},
 };
 
 fn fixture() -> Value {
@@ -113,7 +113,9 @@ fn normal_failure_remains_an_operation_result_with_its_original_error() {
     let report = &mut record["data"]["report"]["completion"]["detail"]["report"];
     report["outcome"] = json!("NonRetryableFailure");
     report["attempts"][1]["outcome"] = json!({ "Failed": {
-        "error": { "InvalidOid": "invalid request" },
+        "error": { "Input": { "Oid": {
+            "oid": "1.3..6", "pos": 1, "reason": "empty arc"
+        } } },
         "retryable": false
     } });
     let event = round_trip(record);
@@ -129,8 +131,11 @@ fn normal_failure_remains_an_operation_result_with_its_original_error() {
         panic!("expected GET details");
     };
     assert_eq!(report.attempt_count(), 2);
-    assert!(matches!(report.non_retryable_error(),
-        Some(SnmpError::InvalidOid(value)) if value == "invalid request"));
+    assert!(matches!(
+        report.non_retryable_error(),
+        Some(SnmpError::Input(SnmpInputError::Oid { oid, pos: Some(1), reason }))
+            if oid == "1.3..6" && reason == "empty arc"
+    ));
 }
 
 #[test]
@@ -228,8 +233,9 @@ fn transition_retains_typed_failure_and_scheduled_restart() {
         "at": "2026-11-18T09:00:01.150Z",
         "previous": "Preparing",
         "current": "Restarting",
-        "cause": { "Failure": { "Preparation": { "Snmp": { "UnexpectedValueType": {
-            "expected": "OctetString", "actual": "Integer"
+        "cause": { "Failure": { "Preparation": { "Snmp": { "ScnDiscovery": {
+            "profile": "potok_ug405", "oid": "1.3.6.1.4.1.13267.3.2.5.1.1.2.0",
+            "reason": "expected OctetString or Opaque, got Integer"
         } } } } },
         "restart": { "attempt": 2, "scheduled_at": "2026-11-18T09:00:03Z" }
     });

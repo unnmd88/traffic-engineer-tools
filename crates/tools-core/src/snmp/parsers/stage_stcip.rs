@@ -8,16 +8,12 @@ use crate::{
 };
 
 fn parse_phase_index(value: &SnmpValue) -> Result<u32, ParseError> {
-    let phase = value.as_u32().ok_or_else(|| ParseError::InvalidType {
-        expected: "Unsigned32".to_string(),
-        actual: SnmpValueType::from(value).to_string(),
-    })?;
+    let phase = value
+        .as_u32()
+        .ok_or_else(|| ParseError::invalid_type("Unsigned32", SnmpValueType::from(value)))?;
     phase
         .checked_sub(1)
-        .ok_or_else(|| ParseError::InvalidValue {
-            value: phase.to_string(),
-            reason: "phase index starts at 1".into(),
-        })
+        .ok_or_else(|| ParseError::invalid_value(phase, "phase index starts at 1"))
 }
 
 pub fn parse_stcip_stage_swarco(value: &SnmpValue) -> Result<BusinessValue, ParseError> {
@@ -36,13 +32,9 @@ pub fn parse_stcip_stage_potok(value: &SnmpValue) -> Result<BusinessValue, Parse
 pub(in crate::snmp) fn parse_signal_ring_stage(
     value: &SnmpValue,
 ) -> Result<BusinessValue, ParseError> {
-    let phase = value.as_i32().ok_or_else(|| ParseError::InvalidType {
-        expected: "Integer".to_string(),
-        actual: SnmpValueType::from(value).to_string(),
-    })?;
-    let phase = u32::try_from(phase).map_err(|error| ParseError::InvalidValue {
-        value: phase.to_string(),
-        reason: error.to_string(),
-    })?;
+    let phase = value
+        .as_i32()
+        .ok_or_else(|| ParseError::invalid_type("Integer", SnmpValueType::from(value)))?;
+    let phase = u32::try_from(phase).map_err(|error| ParseError::invalid_value(phase, error))?;
     Ok(BusinessValue::Stage(Stage::new(phase)))
 }

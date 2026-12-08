@@ -7,10 +7,10 @@
 
 use std::{env, net::SocketAddr};
 
-use anyhow::{Context, Error, Result, bail};
+use anyhow::{Context, Result, bail};
 use tools_core::{
     snmp::{
-        ScnSource, SnmpPhaseControlSpec, SnmpProfile, SnmpTarget, SnmpWriteAccess,
+        DeviceProfile, ScnSource, SnmpPhaseControlSpec, SnmpTarget, SnmpWriteAccess,
         prepare_phase_control,
     },
     stage::Stage,
@@ -24,7 +24,8 @@ async fn main() -> Result<()> {
             "usage: snmp_request_phase <peek|potok_ug405|swarco> <controller-ip:port> <phase-number>"
         );
     };
-    let profile: SnmpProfile = profile.parse().map_err(Error::msg)?;
+    let profile = DeviceProfile::by_name(profile)
+        .with_context(|| format!("unknown SNMP profile '{profile}'"))?;
     let target: SocketAddr = target.parse().context("invalid controller address")?;
     let stage: Stage = stage.parse().context("invalid phase number")?;
     let write_community = env::var("SNMP_WRITE_COMMUNITY")

@@ -13,8 +13,9 @@ use crate::{
     monitor::{channel::ChannelSender, task::TaskId},
     polling::{AttemptConfig, AttemptOutcome, PollDetails, PollOutcome},
     snmp::{
-        SnmpGetItem, SnmpGetRequest, SnmpSetItem, SnmpSetRequest, SnmpTargetInput, SnmpWriteAccess,
-        SwarcoSignalState, business_value::BusinessValue, value::SnmpValue,
+        SnmpError, SnmpGetItem, SnmpGetRequest, SnmpSetItem, SnmpSetRequest,
+        SnmpTargetInput, SnmpWriteAccess, SwarcoSignalState,
+        business_value::BusinessValue, value::SnmpValue,
     },
 };
 
@@ -461,9 +462,9 @@ async fn peek_discovers_scn_from_getnext_oid_before_polling_stage() {
 
 #[tokio::test(start_paused = true)]
 async fn peek_rejects_getnext_outside_the_column_or_with_a_malformed_index() {
-    for (instance, reason) in [
-        ("1.3.6.1.4.1.13267.3.2.5.1.1.30.1.1.65", "outside the column"),
-        ("1.3.6.1.4.1.13267.3.2.5.1.1.3.1.2.65", "Invalid UTC index"),
+    for (instance, expected_reason) in [
+        ("1.3.6.1.4.1.13267.3.2.5.1.1.30.1.1.65", "outside the SCN column"),
+        ("1.3.6.1.4.1.13267.3.2.5.1.1.3.1.2.65", "invalid SCN index"),
     ] {
         let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let mut session = spawn(get_scenario(request(&peer, Some("peek"), "stage"), 0));
@@ -472,13 +473,14 @@ async fn peek_rejects_getnext_outside_the_column_or_with_a_malformed_index() {
         response.varbinds[0].oid = instance.parse().unwrap();
         response.varbinds[0].value = Value::OctetString(vec![1].into());
         reply(&peer, message, source, response).await;
+        let ScenarioExit::PreparationFailed(error) = session.exit().await else {
+            panic!("expected SCN discovery to fail");
+        };
         assert!(matches!(
-            session.exit().await,
-            ScenarioExit::PreparationFailed(error)
-                if matches!(*error, ScenarioBuildError::Snmp(
-                    crate::snmp::SnmpError::ScnError { ref message, .. }
-                ) if message.contains(reason))
-        ));
+            error.as_ref(),
+            ScenarioBuildError::Snmp(SnmpError::ScnDiscovery { profile, oid: Some(oid), reason })
+                if profile == "peek" && oid == instance && reason.contains(expected_reason)
+        ), "{error}");
     }
 }
 
@@ -563,9 +565,9 @@ async fn failed_scn_resolution_ends_scenario_without_built() {
         assert!(matches!(
             session.exit().await,
             ScenarioExit::PreparationFailed(error)
-                if matches!(*error, ScenarioBuildError::Snmp(
-                    crate::snmp::SnmpError::UnexpectedValueType { .. }
-                ))
+                if matches!(error.as_ref(), ScenarioBuildError::Snmp(
+                    SnmpError::ScnDiscovery { profile, reason, .. }
+                ) if profile == "potok_ug405" && reason.contains("got Integer"))
         ));
     }
 }
@@ -576,11 +578,9 @@ async fn device_rejection_finishes_one_run_and_preserves_all_attempts() {
         let (mut session, peer) = start(operation, 1).await;
         receive(&peer).await;
         let (message, source) = receive(&peer).await;
-        let response = message
-            .pdu
-            .standard()
-            .unwrap()
-            .to_error_response(ErrorStatus::GenErr, 1);
+        let request = message.pdu.standard().unwrap();
+        let oid = request.varbinds[0].oid.to_string();
+        let response = request.to_error_response(ErrorStatus::GenErr, 1);
         reply(&peer, message, source, response).await;
         let Some(UpdateData::RunFinished(execution)) = session.next_update().await else {
             panic!("expected a completed run with the rejected operation");
@@ -605,13 +605,17 @@ async fn device_rejection_finishes_one_run_and_preserves_all_attempts() {
                     retryable: true
                 }
         ));
-        assert!(matches!(
-            &attempts[1].outcome,
-            AttemptOutcome::Failed {
-                error: crate::snmp::SnmpError::Protocol { index: 1, .. },
-                retryable: false
-            }
-        ));
+        let AttemptOutcome::Failed {
+            error,
+            retryable: false,
+        } = &attempts[1].outcome
+        else {
+            panic!("expected an agent rejection");
+        };
+        assert!(matches!(error, SnmpError::Protocol {
+            index: 1, status_code: 5, oid: Some(rejected), ..
+        } if rejected == &oid));
+        assert!(error.to_string().contains(&oid));
         assert!(attempts[1].started_after >= attempts[0].elapsed + Duration::from_secs(1));
         let finished_at = Instant::now();
         let (message, source) = receive(&peer).await;

@@ -3,8 +3,6 @@ use crate::{
     snmp::{business_value::BusinessValue, value::SnmpValue},
 };
 
-mod base;
-
 pub mod bit_mask_ug405;
 mod common;
 pub mod stage_ug405;

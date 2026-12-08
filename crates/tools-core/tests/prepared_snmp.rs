@@ -8,11 +8,11 @@ use tokio::{
 use tools_core::{
     Scn,
     snmp::{
-        BusinessValue, PhaseControlError, PhaseCycle, PhaseCycleError, PhaseStep, ScnSource,
-        SnmpError, SnmpGetItem, SnmpGetRequest, SnmpOid, SnmpOidInput, SnmpPhaseControlSpec,
-        SnmpProfile, SnmpQueryError, SnmpSetItem, SnmpSetRequest, SnmpTarget, SnmpTargetInput,
-        SnmpValue, SnmpWriteAccess, prepare_get, prepare_phase_control, prepare_phase_cycle,
-        prepare_set,
+        BusinessValue, Community, DeviceProfile, PhaseControlError, PhaseCycle, PhaseCycleError,
+        PhaseStep, ScnSource, SnmpClient, SnmpClientConfig, SnmpError, SnmpGetItem, SnmpGetRequest,
+        SnmpInputError, SnmpOid, SnmpOidInput, SnmpPhaseControlSpec,
+        SnmpSetItem, SnmpSetRequest, SnmpTarget, SnmpTargetInput, SnmpValue, SnmpWriteAccess,
+        prepare_get, prepare_phase_control, prepare_phase_cycle, prepare_set,
     },
     stage::Stage,
 };
@@ -32,7 +32,7 @@ fn request_declarations_are_validated_when_constructed() {
     let get = SnmpGetRequest::try_new("127.0.0.1", "read", ["1.3..6"]);
     assert!(matches!(
         get,
-        Err(SnmpQueryError::InvalidSnmpOid { pos: 0, oid }) if oid == "1.3..6"
+        Err(SnmpInputError::Oid { pos: Some(0), oid, .. }) if oid == "1.3..6"
     ));
 
     let set = SnmpSetRequest::try_new(
@@ -46,14 +46,44 @@ fn request_declarations_are_validated_when_constructed() {
     );
     assert!(matches!(
         set,
-        Err(SnmpQueryError::InvalidSetValue(
-            SnmpError::SetValueEncoding { pos: 0, oid, .. }
-        )) if oid == OPERATION_MODE
+        Err(SnmpInputError::SetValue { pos: Some(0), oid: Some(oid), reason })
+            if oid == OPERATION_MODE && reason.contains("invalid i32 for Integer")
     ));
 }
 
-fn target(peer: &UdpSocket, profile: SnmpProfile) -> SnmpTarget {
-    SnmpTarget::new(peer.local_addr().unwrap()).with_profile(profile)
+#[tokio::test]
+async fn direct_client_reports_invalid_request_oids_with_item_positions() {
+    let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let client = SnmpClient::new(SnmpClientConfig {
+        target: peer.local_addr().unwrap(),
+        community: Community::new("public"),
+        timeout: Duration::from_secs(1),
+        retries: 0,
+        retry_delay: Duration::ZERO,
+    })
+    .await
+    .unwrap();
+    let valid = SnmpOid::parse(OPERATION_MODE).unwrap();
+    let invalid = SnmpOid::new(async_snmp::Oid::new([1]));
+    assert!(matches!(
+        client.get(&invalid).await,
+        Err(SnmpError::Input(SnmpInputError::Oid { oid, pos: None, .. })) if oid == "1"
+    ));
+    let get = client.get_many(&[valid.clone(), invalid.clone()]).await;
+    let set = client
+        .set_many(&[(valid, SnmpValue::Integer(1)), (invalid, SnmpValue::Integer(2))])
+        .await;
+    for error in [get.unwrap_err(), set.unwrap_err()] {
+        assert!(matches!(
+            error,
+            SnmpError::Input(SnmpInputError::Oid { oid, pos: Some(1), .. }) if oid == "1"
+        ));
+    }
+}
+
+fn target(peer: &UdpSocket, profile: &str) -> SnmpTarget {
+    SnmpTarget::new(peer.local_addr().unwrap())
+        .with_profile(DeviceProfile::by_name(profile).unwrap())
 }
 
 fn request_target(peer: &UdpSocket, profile: &str) -> SnmpTargetInput {
@@ -276,10 +306,9 @@ async fn check_prepared_get_with_scn(scn: Option<Scn>) {
                 assert_eq!(samples[1].oid.to_string(), UNKNOWN_CO1);
                 assert!(samples[1].value.is_none());
                 assert!(matches!(&samples[2].raw_value, SnmpValue::Integer(3)));
-                assert!(matches!(
-                    &samples[2].value,
-                    Some(BusinessValue::Text(message)) if message == "parse error"
-                ));
+                assert!(samples[2].value.is_none());
+                assert!(samples[2].decode_error.is_some());
+                assert!(samples[1].decode_error.is_none());
                 assert_eq!(samples[3].oid.to_string(), OPERATION_MODE);
                 assert_eq!(samples[4].oid.to_string(), UNKNOWN_BASE);
                 assert_eq!(samples[5].oid.to_string(), REPLY_STAGE);
@@ -462,7 +491,8 @@ async fn set_preparation_reports_the_resolved_instance_when_profile_encoding_fai
     .unwrap();
     assert!(matches!(
         result,
-        Err(SnmpError::SetValueEncoding { pos: 1, oid, .. }) if oid == FORCE_CO1
+        Err(SnmpError::Input(SnmpInputError::SetValue { pos: Some(1), oid: Some(oid), reason }))
+            if oid == FORCE_CO1 && reason.contains("stage must be in range 1..64")
     ));
 }
 
@@ -523,7 +553,7 @@ async fn check_prepared_peek_set_with_scn(scn: Option<Scn>) {
 async fn peek_phase_requests_reuse_scn_and_check_mode_before_each_write() {
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let spec = SnmpPhaseControlSpec::try_new(
-        target(&peer, SnmpProfile::PeekUg405).with_scn_source(ScnSource::Discover),
+        target(&peer, "peek").with_scn_source(ScnSource::Discover),
         write_access(),
     )
     .unwrap();
@@ -581,8 +611,7 @@ async fn peek_phase_requests_reuse_scn_and_check_mode_before_each_write() {
 async fn peek_with_known_scn_skips_discovery_but_still_verifies_monitor_mode() {
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let spec = SnmpPhaseControlSpec::try_new(
-        target(&peer, SnmpProfile::PeekUg405)
-            .with_scn_source(ScnSource::Known("CO1".parse().unwrap())),
+        target(&peer, "peek").with_scn_source(ScnSource::Known("CO1".parse().unwrap())),
         write_access(),
     )
     .unwrap();
@@ -630,7 +659,7 @@ async fn peek_with_known_scn_skips_discovery_but_still_verifies_monitor_mode() {
 async fn potok_phase_requests_send_one_set_each_after_discovering_scn() {
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let spec = SnmpPhaseControlSpec::try_new(
-        target(&peer, SnmpProfile::PotokUg405).with_scn_source(ScnSource::Discover),
+        target(&peer, "potok_ug405").with_scn_source(ScnSource::Discover),
         write_access(),
     )
     .unwrap();
@@ -680,8 +709,7 @@ async fn potok_phase_requests_send_one_set_each_after_discovering_scn() {
 #[tokio::test]
 async fn swarco_phase_requests_use_only_the_scalar_command() {
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let spec =
-        SnmpPhaseControlSpec::try_new(target(&peer, SnmpProfile::Swarco), write_access()).unwrap();
+    let spec = SnmpPhaseControlSpec::try_new(target(&peer, "swarco"), write_access()).unwrap();
 
     timeout(Duration::from_secs(3), async {
         tokio::join!(
@@ -722,7 +750,7 @@ async fn phase_cycle_waits_from_each_acknowledgement_and_includes_the_final_wait
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let hold = Duration::from_millis(40);
     let cycle = PhaseCycle {
-        target: target(&peer, SnmpProfile::Swarco),
+        target: target(&peer, "swarco"),
         access: write_access(),
         steps: [2, 4]
             .map(|stage| PhaseStep {
@@ -775,7 +803,7 @@ async fn phase_cycle_waits_from_each_acknowledgement_and_includes_the_final_wait
 #[tokio::test]
 async fn phase_cycle_validates_every_step_before_discovering_scn() {
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let target = target(&peer, SnmpProfile::PotokUg405).with_scn_source(ScnSource::Discover);
+    let target = target(&peer, "potok_ug405").with_scn_source(ScnSource::Discover);
     let step = |stage, duration| PhaseStep {
         stage: Stage::new(stage),
         duration,
@@ -809,10 +837,11 @@ async fn phase_cycle_validates_every_step_before_discovering_scn() {
 
 #[test]
 fn phase_control_rejects_an_unsupported_profile() {
-    let target = SnmpTarget::new(([127, 0, 0, 1], 161).into()).with_profile(SnmpProfile::PotokS);
+    let profile = DeviceProfile::by_name("potok_s").unwrap();
+    let target = SnmpTarget::new(([127, 0, 0, 1], 161).into()).with_profile(profile);
     assert!(matches!(
         SnmpPhaseControlSpec::try_new(target, write_access()),
-        Err(PhaseControlError::UnsupportedProfile(SnmpProfile::PotokS))
+        Err(PhaseControlError::UnsupportedProfile("potok_s"))
     ));
 }
 

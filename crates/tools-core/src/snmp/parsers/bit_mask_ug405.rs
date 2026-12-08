@@ -12,9 +12,7 @@ use crate::snmp::ParseError;
 pub fn parse_utc_bitmask(bytes: &[u8]) -> Result<u32, ParseError> {
     if bytes.is_empty() {
         tracing::warn!(target: "parse_utc_bitmask", "bytes is empty");
-        return Err(ParseError::CantBeEmpty {
-            name: "UTCType2BitMask".to_string(),
-        });
+        return Err(ParseError::new("UTCType2BitMask cannot be empty"));
     }
 
     let mut found_pos: Option<usize> = None;
@@ -38,7 +36,7 @@ pub fn parse_utc_bitmask(bytes: &[u8]) -> Result<u32, ParseError> {
 
             tracing::error!(target: "Parse UtcReplyGn", bytes = ?bytes, "{}", &err_msg);
 
-            return Err(ParseError::Common { message: err_msg });
+            return Err(ParseError::new(err_msg));
         }
 
         if let Some(first) = found_pos {
@@ -49,7 +47,7 @@ pub fn parse_utc_bitmask(bytes: &[u8]) -> Result<u32, ParseError> {
 
             tracing::error!(target: "parse_utc_bitmask", bytes = ?bytes, "{}", &err_msg);
 
-            return Err(ParseError::Common { message: err_msg });
+            return Err(ParseError::new(err_msg));
         }
 
         found_pos = Some(pos);
@@ -59,7 +57,7 @@ pub fn parse_utc_bitmask(bytes: &[u8]) -> Result<u32, ParseError> {
     if found_pos.is_none() {
         let err_msg = "No active bits found (all bytes are zero)".to_string();
         tracing::warn!(target: "parse_utc_bitmask", bytes = ?bytes, "{}", &err_msg);
-        return Err(ParseError::Common { message: err_msg });
+        return Err(ParseError::new(err_msg));
     }
 
     Ok(stage)

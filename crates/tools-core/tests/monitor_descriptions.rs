@@ -3,13 +3,13 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tools_core::{
     monitor::{
-        EventData, Monitor, PollSchedule, RunLimit, ScenarioDescription, ScenarioSpec,
-        SpecRevision, TaskConfig, TaskConfigurationSnapshot, TaskDescription,
+        EventData, Monitor, MonitorEvent, PollSchedule, RunLimit, ScenarioDescription,
+        ScenarioSpec, SpecRevision, TaskConfig, TaskConfigurationSnapshot, TaskDescription,
     },
     polling::AttemptConfig,
     snmp::{
-        BusinessValue, SnmpGetItem, SnmpGetRequest, SnmpProfile, SnmpSetItem, SnmpSetRequest,
-        SnmpTargetInput, SnmpValue, SnmpWriteAccess,
+        BusinessValue, SnmpGetItem, SnmpGetRequest, SnmpSetItem, SnmpSetRequest, SnmpTargetInput,
+        SnmpValue, SnmpWriteAccess,
     },
 };
 
@@ -84,7 +84,7 @@ fn get_description_retains_object_ipv6_target_profile_and_execution_settings() {
             "deep_history": 4,
             "scenario": { "SnmpGet": {
                 "target": "[2001:db8::7]:1161",
-                "profile": "PotokUg405",
+                "profile": "potok_ug405",
                 "scn": "CO101",
                 "oids": [{ "name": "phase", "oid": "stage" }],
                 "schedule": { "FixedDelay": { "delay": { "secs": 2, "nanos": 0 } } },
@@ -145,7 +145,7 @@ fn set_description_retains_explicit_and_profile_values_without_credentials() {
         panic!("expected SET description");
     };
     assert_eq!(target, "127.0.0.2:1162".parse().unwrap());
-    assert_eq!(profile, Some(SnmpProfile::PotokUg405));
+    assert_eq!(profile.as_deref(), Some("potok_ug405"));
     assert_eq!(sets[0].oid, "1.3.6.1.2.1.1.5.0");
     assert!(!sets[0].with_scn);
     assert_eq!(schedule, PollSchedule::fixed_rate(Duration::from_millis(250)).unwrap());
@@ -202,6 +202,11 @@ async fn queued_descriptions_keep_each_revision_after_consecutive_updates_and_re
         assert_no_credentials(&json);
         observed.push(json);
     }
+    let mut legacy_event = observed[0].clone();
+    legacy_event["data"]["scenario"]["SnmpGet"]["profile"] = json!("PotokUg405");
+    let restored: MonitorEvent = serde_json::from_value(legacy_event.clone()).unwrap();
+    assert_eq!(serde_json::to_value(restored).unwrap(), legacy_event);
+
     let removed = subscription.events.try_recv().unwrap();
     assert!(matches!(removed.data, EventData::TaskRemoved));
     assert_eq!(removed.metadata.revision, SpecRevision::new(3));

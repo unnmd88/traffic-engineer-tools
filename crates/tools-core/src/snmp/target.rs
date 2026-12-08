@@ -2,7 +2,7 @@ use std::{net::SocketAddr, num::NonZeroU16};
 
 use crate::Scn;
 
-use super::{Community, SnmpProfile, SnmpQueryError};
+use super::{Community, DeviceProfile, SnmpInputError};
 
 /// Unvalidated endpoint and addressing settings for an SNMP request.
 #[derive(Debug, Clone)]
@@ -78,7 +78,7 @@ impl From<SocketAddr> for SnmpTargetInput {
 }
 
 impl TryFrom<SnmpTargetInput> for SnmpTarget {
-    type Error = SnmpQueryError;
+    type Error = SnmpInputError;
 
     fn try_from(raw: SnmpTargetInput) -> Result<Self, Self::Error> {
         let host = raw.host.trim();
@@ -87,7 +87,11 @@ impl TryFrom<SnmpTargetInput> for SnmpTarget {
                 .trim()
                 .parse::<NonZeroU16>()
                 .map(NonZeroU16::get)
-                .map_err(|source| SnmpQueryError::InvalidPort { port, source })?,
+                .map_err(|_| SnmpInputError::Target {
+                    field: "port".into(),
+                    value: Some(port),
+                    reason: "expected an integer in 1..=65535".into(),
+                })?,
             None => 161,
         };
         let address = if host.contains(':') {
@@ -95,18 +99,29 @@ impl TryFrom<SnmpTargetInput> for SnmpTarget {
         } else {
             host.parse().map(|ip| SocketAddr::new(ip, port))
         }
-        .map_err(|source| SnmpQueryError::InvalidHost {
-            host: raw.host,
-            source,
+        .map_err(|source: std::net::AddrParseError| SnmpInputError::Target {
+            field: "host".into(),
+            value: Some(raw.host),
+            reason: source.to_string(),
         })?;
-        let profile = raw
-            .profile
-            .map(|name| name.parse().map_err(SnmpQueryError::InvalidProfile))
-            .transpose()?;
+        let profile = resolve_profile(raw.profile.as_deref())?;
         let scn_source = match (raw.scn, raw.discover_scn) {
-            (Some(_), true) => return Err(SnmpQueryError::ConflictingScnSources),
+            (Some(_), true) => {
+                return Err(SnmpInputError::Target {
+                    field: "scn".into(),
+                    value: None,
+                    reason: "set either scn or discover_scn".into(),
+                });
+            }
             (Some(scn), false) => {
-                Some(ScnSource::Known(scn.parse().map_err(SnmpQueryError::InvalidScn)?))
+                let parsed = scn
+                    .parse::<Scn>()
+                    .map_err(|source| SnmpInputError::Target {
+                        field: "scn".into(),
+                        value: Some(scn),
+                        reason: source.to_string(),
+                    })?;
+                Some(ScnSource::Known(parsed))
             }
             (None, true) => Some(ScnSource::Discover),
             (None, false) => None,
@@ -117,6 +132,17 @@ impl TryFrom<SnmpTargetInput> for SnmpTarget {
             scn_source,
         })
     }
+}
+
+fn resolve_profile(name: Option<&str>) -> Result<Option<&'static DeviceProfile>, SnmpInputError> {
+    name.map(|name| {
+        DeviceProfile::by_name(name).ok_or_else(|| SnmpInputError::Target {
+            field: "profile".into(),
+            value: Some(name.to_owned()),
+            reason: "unknown SNMP profile".into(),
+        })
+    })
+    .transpose()
 }
 
 /// The source of the site identifier for all SCN-indexed OIDs in an operation.
@@ -136,7 +162,7 @@ pub enum ScnSource {
 #[derive(Debug, Clone)]
 pub struct SnmpTarget {
     address: SocketAddr,
-    profile: Option<SnmpProfile>,
+    profile: Option<&'static DeviceProfile>,
     scn_source: Option<ScnSource>,
 }
 
@@ -152,7 +178,7 @@ impl SnmpTarget {
 
     /// Selects the device profile used for catalog lookup and discovery.
     #[must_use]
-    pub const fn with_profile(mut self, profile: SnmpProfile) -> Self {
+    pub const fn with_profile(mut self, profile: &'static DeviceProfile) -> Self {
         self.profile = Some(profile);
         self
     }
@@ -170,7 +196,7 @@ impl SnmpTarget {
     }
 
     /// Returns the selected profile.
-    pub const fn profile(&self) -> Option<SnmpProfile> {
+    pub const fn profile(&self) -> Option<&'static DeviceProfile> {
         self.profile
     }
 

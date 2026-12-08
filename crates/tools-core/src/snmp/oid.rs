@@ -1,7 +1,7 @@
 use derive_more::{Constructor, Display};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::snmp::SnmpError;
+use crate::snmp::SnmpInputError;
 
 #[derive(Debug, Clone, Hash, Eq, PartialEq, Display, Constructor)]
 pub struct SnmpOid(async_snmp::Oid);
@@ -24,12 +24,13 @@ impl SnmpOid {
     ///
     /// # Errors
     ///
-    /// Returns [`SnmpError::InvalidOid`] if the syntax, arc values, or length are invalid.
-    pub fn parse(s: &str) -> Result<Self, SnmpError> {
-        let inner = async_snmp::Oid::parse(s).map_err(|_| SnmpError::InvalidOid(s.to_string()))?;
+    /// Returns [`SnmpInputError::Oid`] if the syntax, arc values, or length are invalid.
+    pub fn parse(s: &str) -> Result<Self, SnmpInputError> {
+        let inner =
+            async_snmp::Oid::parse(s).map_err(|error| SnmpInputError::oid(s, error.to_string()))?;
         let oid = Self(inner);
-        oid.validate()
-            .map_err(|_| SnmpError::InvalidOid(s.to_string()))?;
+        oid.validate_arcs()
+            .map_err(|reason| SnmpInputError::oid(s, reason))?;
         Ok(oid)
     }
 
@@ -37,11 +38,16 @@ impl SnmpOid {
         s.is_empty() || s.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '+' | '-'))
     }
 
-    pub(super) fn validate(&self) -> Result<(), SnmpError> {
-        if self.0.len() < 2 || self.0.validate_all().is_err() {
-            return Err(SnmpError::InvalidOid(self.to_string()));
+    pub(super) fn validate(&self) -> Result<(), SnmpInputError> {
+        self.validate_arcs()
+            .map_err(|reason| SnmpInputError::oid(self.to_string(), reason))
+    }
+
+    fn validate_arcs(&self) -> Result<(), String> {
+        if self.0.len() < 2 {
+            return Err("a numeric OID must have at least two arcs".into());
         }
-        Ok(())
+        self.0.validate_all().map_err(|error| error.to_string())
     }
 
     pub fn inner(&self) -> &async_snmp::Oid {

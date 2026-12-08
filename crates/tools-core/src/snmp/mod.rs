@@ -86,7 +86,6 @@ mod phase_control;
 mod phase_cycle;
 mod prepare;
 mod prepared;
-pub(crate) mod profiles;
 pub(crate) mod registry;
 mod request;
 pub(crate) mod resolve;
@@ -97,10 +96,11 @@ pub(crate) mod ug405_stage;
 pub(crate) mod value;
 pub(crate) mod varbind;
 
+pub use builders::encode_set_value;
 pub use business_value::BusinessValue;
 pub use client::{SnmpClient, SnmpClientConfig};
 pub use community::Community;
-pub use error::{ParseError, SnmpError, SnmpQueryError};
+pub use error::{ParseError, SnmpError, SnmpInputError};
 pub use group_state_potok_ug405::{GroupStateDefinition, GroupStatePotokUg405};
 pub use group_state_swarco::{GroupStateSwarco, SwarcoSignalState};
 pub use item::SnmpSetValue;
@@ -114,11 +114,10 @@ pub use phase_cycle::{
 };
 pub use prepare::{SnmpRequestOptions, prepare_get, prepare_set};
 pub use prepared::{PreparedGet, PreparedSet};
-pub use profiles::SnmpProfile;
+pub use registry::device_profiles::DeviceProfile;
 pub use request::{
     SnmpGetItem, SnmpGetRequest, SnmpOidInput, SnmpSetItem, SnmpSetRequest, SnmpSetValueInput,
 };
-pub use resolve::encode_set_value;
 pub use response::SnmpGetSample;
 pub use target::{ScnSource, SnmpTarget, SnmpTargetInput, SnmpWriteAccess};
 pub use value::{SnmpValue, SnmpValueType};

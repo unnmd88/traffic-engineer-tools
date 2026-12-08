@@ -107,7 +107,7 @@ mod tests {
         },
         polling::{AttemptConfig, AttemptOutcome, AttemptReport, PollOutcome, PollReport},
         snmp::{
-            SnmpError, SnmpGetSample, business_value::BusinessValue,
+            ParseError, SnmpError, SnmpGetSample, SnmpInputError, business_value::BusinessValue,
             group_state_potok_ug405::GroupStatePotokUg405, oid::SnmpOid, value::SnmpValue,
         },
         stage::Stage,
@@ -159,6 +159,7 @@ mod tests {
                 oid: SnmpOid::parse("1.3.6.1.2.1.1.1.0").unwrap(),
                 value: Some(BusinessValue::Stage(Stage::new(3))),
                 raw_value: SnmpValue::OctetString(vec![0, 128, 255]),
+                decode_error: None,
             },
             SnmpGetSample {
                 oid_name: None,
@@ -166,6 +167,14 @@ mod tests {
                 value: Some(BusinessValue::GroupStatePotokUg405 {
                     groups: vec![GroupStatePotokUg405::from_byte(1, 9)],
                 }),
+                raw_value: SnmpValue::OctetString(vec![9]),
+                decode_error: None,
+            },
+            SnmpGetSample {
+                oid_name: None,
+                oid: SnmpOid::parse("1.3.6.1.2.1.1.3.0").unwrap(),
+                value: None,
+                decode_error: Some(Box::new(ParseError::new("expected OctetString, but got Counter64"))),
                 raw_value: SnmpValue::Counter64(u64::MAX),
             },
         ];
@@ -203,7 +212,12 @@ mod tests {
         let config = TaskConfig::try_new(
             "request".to_string(),
             ScenarioSpec::snmp_get(
-                crate::snmp::SnmpGetRequest::try_new("127.0.0.1", "public", std::iter::empty::<&str>()).unwrap(),
+                crate::snmp::SnmpGetRequest::try_new(
+                    "127.0.0.1",
+                    "public",
+                    std::iter::empty::<&str>(),
+                )
+                .unwrap(),
                 PollSchedule::fixed_delay(elapsed).unwrap(),
                 AttemptConfig::try_new(elapsed, 1, Duration::ZERO).unwrap(),
             )
@@ -234,9 +248,11 @@ mod tests {
                         vec![
                             AttemptOutcome::TimedOut,
                             AttemptOutcome::Failed {
-                                error: SnmpError::UnsupportedForSet {
-                                    value: "unsupported value".to_string(),
-                                },
+                                error: SnmpError::Input(SnmpInputError::SetValue {
+                                    pos: Some(0),
+                                    oid: Some("1.3.6.1.2.1.1.2.0".to_owned()),
+                                    reason: "unsupported SNMP type for SET: TimeTicks".to_owned(),
+                                }),
                                 retryable: false,
                             },
                         ],

@@ -3,7 +3,7 @@ use super::model::{
 };
 use super::phase::PhaseProcedure;
 use crate::snmp::{
-    ParseError, SnmpProfile, SnmpValue, SnmpValueType,
+    ParseError, SnmpValue, SnmpValueType,
     builders::{swarco_stage_value, to_i32, to_stage_u405, to_stage_val_swarco_8stages},
     parsers::{
         group_state_potok::group_state_from1_to66_potok_ug405,
@@ -207,6 +207,7 @@ static SWARCO_GROUP_STATE: ProfileObject = ProfileObject {
 };
 
 static PEEK_UG405: DeviceProfile = DeviceProfile {
+    name: "peek",
     objects: &[
         &UG405_STAGE,
         &UG405_MODE,
@@ -223,6 +224,7 @@ static PEEK_UG405: DeviceProfile = DeviceProfile {
 };
 
 static POTOK_UG405: DeviceProfile = DeviceProfile {
+    name: "potok_ug405",
     objects: &[
         &UG405_STAGE,
         &UG405_MODE,
@@ -252,6 +254,7 @@ const fn ug405_phase_control(check_operation_mode: bool) -> PhaseProcedure<&'sta
 }
 
 static SWARCO: DeviceProfile = DeviceProfile {
+    name: "swarco",
     objects: &[&SWARCO_STAGE, &SWARCO_PHASE_COMMAND, &SWARCO_GROUP_STATE],
     scn: None,
     phase_control: Some(PhaseProcedure::Direct {
@@ -262,15 +265,13 @@ static SWARCO: DeviceProfile = DeviceProfile {
 
 fn encode_swarco_phase(stage: u32) -> Result<SnmpValue, ParseError> {
     if stage == 0 {
-        return Err(ParseError::InvalidValue {
-            value: stage.to_string(),
-            reason: "stage 0 clears the Swarco phase command".to_string(),
-        });
+        return Err(ParseError::invalid_value(stage, "stage 0 clears the Swarco phase command"));
     }
     swarco_stage_value(stage)
 }
 
 static POTOK_S: DeviceProfile = DeviceProfile {
+    name: "potok_s",
     objects: &[&POTOK_S_STAGE],
     scn: None,
     phase_control: None,
@@ -305,19 +306,25 @@ static SIGNAL_INTERFACE_VERSION: ProfileObject = ProfileObject {
     write: None,
 };
 
+static POTOK_UTMC: DeviceProfile = DeviceProfile {
+    name: "potok_utmc",
+    objects: &[],
+    scn: None,
+    phase_control: None,
+};
+
 static SIGNAL_SXTP: DeviceProfile = DeviceProfile {
+    name: "signal_sxtp",
     objects: &[&SIGNAL_RING_STAGE, &SIGNAL_INTERFACE_VERSION],
     scn: None,
     phase_control: None,
 };
 
-pub(in crate::snmp) fn builtin_profile(id: SnmpProfile) -> Option<&'static DeviceProfile> {
-    match id {
-        SnmpProfile::PeekUg405 => Some(&PEEK_UG405),
-        SnmpProfile::PotokUg405 => Some(&POTOK_UG405),
-        SnmpProfile::Swarco => Some(&SWARCO),
-        SnmpProfile::PotokS => Some(&POTOK_S),
-        SnmpProfile::SignalSxtp => Some(&SIGNAL_SXTP),
-        SnmpProfile::PotokUtmc => None,
-    }
-}
+pub(super) static DEVICE_PROFILES: &[&DeviceProfile] = &[
+    &SWARCO,
+    &POTOK_S,
+    &POTOK_UG405,
+    &POTOK_UTMC,
+    &PEEK_UG405,
+    &SIGNAL_SXTP,
+];

@@ -3,16 +3,23 @@ use async_snmp::Oid;
 use crate::{
     Scn,
     snmp::{
-        SnmpError, SnmpOid, SnmpValueType, builders::OidValueBuilderFn, parsers::OidValueDisplayFn,
+        SnmpInputError, SnmpOid, SnmpValueType, builders::OidValueBuilderFn,
+        parsers::OidValueDisplayFn,
     },
 };
 
-use super::PhaseProcedure;
+use super::{PhaseProcedure, profiles::DEVICE_PROFILES};
 
-pub(in crate::snmp) struct DeviceProfile {
-    pub objects: &'static [&'static ProfileObject],
-    pub scn: Option<&'static ScnSupport>,
-    pub phase_control: Option<PhaseProcedure<&'static ProfileObject>>,
+/// A built-in device's SNMP object catalog and supported operations.
+#[derive(derive_more::Debug)]
+pub struct DeviceProfile {
+    pub(super) name: &'static str,
+    #[debug(skip)]
+    pub(in crate::snmp) objects: &'static [&'static ProfileObject],
+    #[debug(skip)]
+    pub(in crate::snmp) scn: Option<&'static ScnSupport>,
+    #[debug(skip)]
+    pub(in crate::snmp) phase_control: Option<PhaseProcedure<&'static ProfileObject>>,
 }
 
 pub(in crate::snmp) struct ProfileObject {
@@ -74,6 +81,47 @@ pub(in crate::snmp) struct WriteSpec {
 }
 
 impl DeviceProfile {
+    /// Looks up a built-in profile by name, ignoring case and surrounding whitespace.
+    pub fn by_name(name: &str) -> Option<&'static Self> {
+        let name = name.trim();
+        DEVICE_PROFILES
+            .iter()
+            .copied()
+            .find(|profile| profile.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Returns the canonical name used in configuration and scenario descriptions.
+    pub const fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// Returns the supplied numeric OID or resolves an object name to its base OID.
+    ///
+    /// To request an instance by name, supply the name to [`crate::snmp::SnmpGetItem::new`]
+    /// or [`crate::snmp::SnmpSetItem::new`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a numeric OID is invalid or the profile has no matching name.
+    pub fn resolve_oid(&self, raw: &str) -> Result<SnmpOid, SnmpInputError> {
+        let raw = raw.trim();
+        if SnmpOid::looks_numeric(raw) {
+            return SnmpOid::parse(raw);
+        }
+
+        self.find_object(raw)?
+            .base_oid()
+            .ok_or_else(|| SnmpInputError::oid(raw, "object requires an explicit instance OID"))
+    }
+
+    pub(in crate::snmp) fn find_object(
+        &self,
+        name: &str,
+    ) -> Result<&'static ProfileObject, SnmpInputError> {
+        self.find(name)
+            .ok_or_else(|| SnmpInputError::oid(name, "unknown profile object or alias"))
+    }
+
     pub(in crate::snmp) fn find(&self, name: &str) -> Option<&'static ProfileObject> {
         let name = name.trim();
         let alias = name.to_lowercase().replace([' ', '-'], "_");
@@ -145,12 +193,14 @@ impl Address {
 }
 
 impl ScnIndex {
-    pub(in crate::snmp) fn encode(self, scn: &Scn) -> Result<SnmpOid, SnmpError> {
+    pub(in crate::snmp) fn encode(self, scn: &Scn) -> Result<SnmpOid, &'static str> {
         match self {
-            // These arcs form an index relative to the object OID.
-            Self::UtcNow => Oid::parse(&scn.to_utc_index())
-                .map(SnmpOid::new)
-                .map_err(|error| SnmpError::ResolveOid(error.to_string())),
+            Self::UtcNow => {
+                let len = u32::try_from(scn.as_bytes().len())
+                    .map_err(|_| "SCN is too long to encode as an OID index")?;
+                let arcs = [1, len].into_iter().chain(scn.iter_bytes().map(u32::from));
+                Ok(SnmpOid::new(Oid::new(arcs)))
+            }
         }
     }
 

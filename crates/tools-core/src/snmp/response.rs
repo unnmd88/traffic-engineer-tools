@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::snmp::{business_value::BusinessValue, oid::SnmpOid, value::SnmpValue};
+use crate::snmp::{ParseError, business_value::BusinessValue, oid::SnmpOid, value::SnmpValue};
 
 /// The raw value and optional decoded value for one GET item.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -9,8 +9,11 @@ pub struct SnmpGetSample {
     pub oid_name: Option<String>,
     /// Instance OID returned by the agent.
     pub oid: SnmpOid,
-    /// Value decoded by the item's parser, when a parser is available.
+    /// Value successfully decoded by the item's parser.
     pub value: Option<BusinessValue>,
+    /// Why the item's parser failed. Both fields are empty when no parser ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decode_error: Option<Box<ParseError>>,
     /// SNMP value returned by the agent.
     pub raw_value: SnmpValue,
 }

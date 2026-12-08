@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     polling::AttemptConfig,
-    snmp::{ScnSource, SnmpProfile, SnmpSetValue, SnmpTarget},
+    snmp::{ScnSource, SnmpSetValue, SnmpTarget},
 };
 
 use super::{PollSchedule, ScenarioSpec};
@@ -49,8 +49,8 @@ pub enum ScenarioDescription {
     SnmpGet {
         /// The configured remote address.
         target: SocketAddr,
-        /// The selected device profile, if any.
-        profile: Option<SnmpProfile>,
+        /// The name of the selected device profile, if any.
+        profile: Option<String>,
         /// The SCN supplied with the request, if any.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scn: Option<String>,
@@ -69,8 +69,8 @@ pub enum ScenarioDescription {
     SnmpSet {
         /// The configured remote address.
         target: SocketAddr,
-        /// The selected device profile, if any.
-        profile: Option<SnmpProfile>,
+        /// The name of the selected device profile, if any.
+        profile: Option<String>,
         /// The SCN supplied with the request, if any.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scn: Option<String>,
@@ -107,7 +107,7 @@ impl From<&ScenarioSpec> for ScenarioDescription {
                 let (scn, discover_scn) = scn_description(target);
                 Self::SnmpGet {
                     target: target.address(),
-                    profile: target.profile(),
+                    profile: target.profile().map(|profile| profile.name().to_owned()),
                     scn,
                     discover_scn,
                     oids: request
@@ -128,7 +128,7 @@ impl From<&ScenarioSpec> for ScenarioDescription {
                 let (scn, discover_scn) = scn_description(target);
                 Self::SnmpSet {
                     target: target.address(),
-                    profile: target.profile(),
+                    profile: target.profile().map(|profile| profile.name().to_owned()),
                     scn,
                     discover_scn,
                     sets: request

@@ -1,8 +1,9 @@
 use super::{
-    Community, OidValueDisplayFn, SnmpError, SnmpOid, SnmpProfile, SnmpQueryError, SnmpSetValue,
-    SnmpTarget, SnmpTargetInput, SnmpValue, SnmpWriteAccess,
+    Community, DeviceProfile, OidValueDisplayFn, SnmpInputError, SnmpOid, SnmpSetValue, SnmpTarget,
+    SnmpTargetInput, SnmpValue, SnmpWriteAccess,
+    builders::{encode_profile_value, encode_typed_value},
     item::{GetBinding, GetDecoder, OidTarget, SetValueBinding},
-    resolve::{RequestPlan, encode_profile_value, encode_typed_value, plan_item_oid},
+    resolve::{RequestPlan, plan_item_oid},
 };
 
 /// An SNMP GET declaration validated without network access.
@@ -27,17 +28,23 @@ impl SnmpGetRequest {
         target: impl Into<SnmpTargetInput>,
         community: impl Into<String>,
         oids: impl IntoIterator<Item: Into<SnmpGetItem>>,
-    ) -> Result<Self, SnmpQueryError> {
+    ) -> Result<Self, SnmpInputError> {
         let target: SnmpTarget = target.into().try_into()?;
         let items = oids
             .into_iter()
             .enumerate()
             .map(|(pos, item)| {
-                let binding = item.into().parse(pos)?;
-                let oid = plan_item_oid(target.profile(), &binding.target, pos)?;
+                let item = item.into();
+                let address = item.oid.parse(pos)?;
+                let oid = plan_item_oid(target.profile(), &address, pos, item.oid.text())?;
+                let binding = GetBinding {
+                    target: address,
+                    name: item.name,
+                    decoder: item.decoder,
+                };
                 Ok((oid, binding))
             })
-            .collect::<Result<Vec<_>, SnmpQueryError>>()?;
+            .collect::<Result<Vec<_>, SnmpInputError>>()?;
         Ok(Self {
             plan: RequestPlan::new(&target, items)?,
             target,
@@ -77,26 +84,26 @@ impl SnmpSetRequest {
         target: impl Into<SnmpTargetInput>,
         access: impl Into<SnmpWriteAccess>,
         oids: impl IntoIterator<Item = SnmpSetItem>,
-    ) -> Result<Self, SnmpQueryError> {
+    ) -> Result<Self, SnmpInputError> {
         let target: SnmpTarget = target.into().try_into()?;
         let items = oids
             .into_iter()
             .enumerate()
             .map(|(pos, item)| {
+                let raw_oid = item.oid.text().to_owned();
                 let input = item.parse(pos)?;
-                let oid = plan_item_oid(target.profile(), &input.target, pos)?;
+                let oid = plan_item_oid(target.profile(), &input.target, pos, &raw_oid)?;
                 let binding = SetBinding {
                     input,
+                    raw_oid,
                     wire_value: None,
                 };
                 Ok((oid, binding))
             })
-            .collect::<Result<Vec<_>, SnmpQueryError>>()?;
+            .collect::<Result<Vec<_>, SnmpInputError>>()?;
         let mut plan = RequestPlan::new(&target, items)?;
         for (pos, (oid, binding)) in plan.items_mut().enumerate() {
-            binding
-                .encode_available(pos, oid, target.profile())
-                .map_err(SnmpQueryError::InvalidSetValue)?;
+            binding.encode_available(pos, oid, target.profile())?;
         }
         Ok(Self {
             target,
@@ -143,15 +150,12 @@ impl SnmpOidInput {
         }
     }
 
-    fn parse(&self, pos: usize) -> Result<OidTarget, SnmpQueryError> {
+    fn parse(&self, pos: usize) -> Result<OidTarget, SnmpInputError> {
         let raw = self.text().trim();
         if matches!(self, Self::Reference(_) | Self::Profile(_)) && !SnmpOid::looks_numeric(raw) {
             return Ok(OidTarget::Object(raw.to_owned()));
         }
-        let oid = SnmpOid::parse(raw).map_err(|_| SnmpQueryError::InvalidSnmpOid {
-            pos,
-            oid: raw.to_string(),
-        })?;
+        let oid = SnmpOid::parse(raw).map_err(|source| source.at_item(pos, self.text()))?;
         Ok(match self {
             Self::Reference(_) | Self::Exact(_) => OidTarget::Exact(oid),
             Self::Profile(_) => OidTarget::Profile(oid),
@@ -209,14 +213,6 @@ impl SnmpGetItem {
     pub fn with_parser(mut self, parser: OidValueDisplayFn) -> Self {
         self.decoder = GetDecoder::Custom(parser);
         self
-    }
-
-    fn parse(self, pos: usize) -> Result<GetBinding, SnmpQueryError> {
-        Ok(GetBinding {
-            target: self.oid.parse(pos)?,
-            name: self.name,
-            decoder: self.decoder,
-        })
     }
 }
 
@@ -306,7 +302,7 @@ impl SnmpSetItem {
         self
     }
 
-    fn parse(self, pos: usize) -> Result<SetValueBinding, SnmpQueryError> {
+    fn parse(self, pos: usize) -> Result<SetValueBinding, SnmpInputError> {
         let target = self.oid.parse(pos)?;
         let value = match self.value {
             SnmpSetValueInput::Explicit(value) => SnmpSetValue::Explicit(value),
@@ -314,13 +310,8 @@ impl SnmpSetItem {
                 SnmpSetValue::ProfileText { profile_text }
             }
             SnmpSetValueInput::TypedText { syntax, text } => {
-                let value = encode_typed_value(&syntax, &text).map_err(|source| {
-                    SnmpQueryError::InvalidSetValue(SnmpError::SetValueEncoding {
-                        pos,
-                        oid: self.oid.text().to_owned(),
-                        source,
-                    })
-                })?;
+                let value = encode_typed_value(&syntax, &text)
+                    .map_err(|source| SnmpInputError::set_value_at(pos, self.oid.text(), source))?;
                 SnmpSetValue::Explicit(value)
             }
         };
@@ -335,6 +326,7 @@ impl SnmpSetItem {
 #[derive(Debug, Clone)]
 pub(super) struct SetBinding {
     input: SetValueBinding,
+    raw_oid: String,
     wire_value: Option<async_snmp::Value>,
 }
 
@@ -343,10 +335,10 @@ impl SetBinding {
         &mut self,
         pos: usize,
         instance: Option<&SnmpOid>,
-        profile: Option<SnmpProfile>,
-    ) -> Result<(), SnmpError> {
+        profile: Option<&DeviceProfile>,
+    ) -> Result<(), SnmpInputError> {
         self.wire_value = match &self.input.value {
-            SnmpSetValue::Explicit(value) => Some(wire_value(pos, value)?),
+            SnmpSetValue::Explicit(value) => Some(wire_value(pos, &self.raw_oid, value)?),
             SnmpSetValue::ProfileText { .. } => instance
                 .map(|oid| self.encode_at(pos, oid, profile))
                 .transpose()?,
@@ -358,19 +350,14 @@ impl SetBinding {
         &self,
         pos: usize,
         oid: &SnmpOid,
-        profile: Option<SnmpProfile>,
-    ) -> Result<async_snmp::Value, SnmpError> {
+        profile: Option<&DeviceProfile>,
+    ) -> Result<async_snmp::Value, SnmpInputError> {
         match &self.input.value {
-            SnmpSetValue::Explicit(value) => wire_value(pos, value),
+            SnmpSetValue::Explicit(value) => wire_value(pos, &self.raw_oid, value),
             SnmpSetValue::ProfileText { profile_text } => {
-                let value = encode_profile_value(oid, profile_text, profile).map_err(|source| {
-                    SnmpError::SetValueEncoding {
-                        pos,
-                        oid: oid.to_string(),
-                        source,
-                    }
-                })?;
-                wire_value(pos, &value)
+                let value = encode_profile_value(oid, profile_text, profile)
+                    .map_err(|source| SnmpInputError::set_value_at(pos, oid, source))?;
+                async_snmp::Value::try_from(&value).map_err(|error| error.at_item(pos, oid))
             }
         }
     }
@@ -379,8 +366,8 @@ impl SetBinding {
         self,
         pos: usize,
         oid: &SnmpOid,
-        profile: Option<SnmpProfile>,
-    ) -> Result<async_snmp::Value, SnmpError> {
+        profile: Option<&DeviceProfile>,
+    ) -> Result<async_snmp::Value, SnmpInputError> {
         match self.wire_value {
             Some(value) => Ok(value),
             None => self.encode_at(pos, oid, profile),
@@ -388,11 +375,12 @@ impl SetBinding {
     }
 }
 
-fn wire_value(pos: usize, value: &SnmpValue) -> Result<async_snmp::Value, SnmpError> {
-    async_snmp::Value::try_from(value).map_err(|source| SnmpError::InvalidSetValue {
-        pos,
-        source: Box::new(source),
-    })
+fn wire_value(
+    pos: usize,
+    oid: &str,
+    value: &SnmpValue,
+) -> Result<async_snmp::Value, SnmpInputError> {
+    async_snmp::Value::try_from(value).map_err(|error| error.at_item(pos, oid))
 }
 
 #[cfg(test)]
@@ -400,6 +388,7 @@ mod tests {
     use std::net::{Ipv6Addr, SocketAddrV6};
 
     use super::*;
+    use crate::snmp::SnmpValueType;
 
     fn profiled() -> SnmpTargetInput {
         raw_target(Some("potok_ug405"))
@@ -430,14 +419,14 @@ mod tests {
     fn get_from_raw(
         target: SnmpTargetInput,
         oids: Vec<SnmpGetItem>,
-    ) -> Result<SnmpGetRequest, SnmpQueryError> {
+    ) -> Result<SnmpGetRequest, SnmpInputError> {
         SnmpGetRequest::try_new(target, "read", oids)
     }
 
     fn set_from_raw(
         target: SnmpTargetInput,
         oids: Vec<SnmpSetItem>,
-    ) -> Result<SnmpSetRequest, SnmpQueryError> {
+    ) -> Result<SnmpSetRequest, SnmpInputError> {
         SnmpSetRequest::try_new(target, "write", oids)
     }
 
@@ -461,11 +450,15 @@ mod tests {
         };
         assert!(matches!(
             SnmpGetRequest::try_new(profiled(), "read", oids()),
-            Err(SnmpQueryError::MissingScn { pos: 1, oid }) if oid == "stage"
+            Err(SnmpInputError::Oid {
+                pos: Some(1), oid, reason,
+            }) if oid == "stage" && reason.contains("requires a known SCN")
         ));
         assert!(matches!(
             set_from_raw(raw_target(Some("potok_ug405")), vec![raw_set("set_stage", "3", None)]),
-            Err(SnmpQueryError::MissingScn { pos: 0, oid }) if oid == "set_stage"
+            Err(SnmpInputError::Oid {
+                pos: Some(0), oid, reason,
+            }) if oid == "set_stage" && reason.contains("requires a known SCN")
         ));
     }
 
@@ -508,7 +501,11 @@ mod tests {
         };
         assert!(matches!(
             SnmpGetRequest::try_new(unprofiled, "read", [SnmpOidInput::with_scn(base)]),
-            Err(SnmpQueryError::InvalidOidTarget(SnmpError::InvalidItemOid { pos: 0, .. }))
+            Err(SnmpInputError::Oid {
+                pos: Some(0),
+                reason,
+                ..
+            }) if reason.contains("profile with SCN indexing")
         ));
         let target = SnmpTargetInput {
             discover_scn: true,
@@ -516,8 +513,9 @@ mod tests {
         };
         assert!(matches!(
             SnmpGetRequest::try_new(target.clone(), "read", [SnmpOidInput::with_scn(base)]),
-            Err(SnmpQueryError::InvalidOidTarget(SnmpError::InvalidItemOid { pos: 0, oid, .. }))
-              if oid == base
+            Err(SnmpInputError::Oid {
+                pos: Some(0), oid, reason,
+            }) if oid == base && reason.contains("profile with SCN indexing")
         ));
         assert!(
             !SnmpGetRequest::try_new(target, "read", [SnmpGetItem::new(base)])
@@ -539,28 +537,32 @@ mod tests {
         assert!(SnmpGetRequest::try_new(target(size), "read", [item.clone()]).is_ok());
         assert!(matches!(
             SnmpGetRequest::try_new(target(size + 1), "read", [item]),
-            Err(SnmpQueryError::InvalidOidTarget(SnmpError::InvalidItemOid { pos: 0, oid, source }))
-              if oid == base.to_string() && matches!(*source, SnmpError::InvalidOid(_))
+            Err(SnmpInputError::Oid {
+                pos: Some(0), oid, ..
+            }) if oid == base.to_string()
         ));
     }
 
     #[test]
     fn scn_addressing_rejects_conflicting_catalog_addresses() {
+        let profile = DeviceProfile::by_name("potok_ug405").unwrap();
         let target = SnmpTargetInput {
             scn: Some("CO1".into()),
             ..profiled()
         };
         for invalid in [
-            SnmpProfile::PotokUg405
-                .resolve_oid("operation_mode")
-                .unwrap(),
-            SnmpProfile::PotokUg405.resolve_oid("scn").unwrap(),
+            profile.resolve_oid("operation_mode").unwrap(),
+            profile.resolve_oid("scn").unwrap(),
             SnmpOid::parse("1.3.6.1.4.1.13267.3.2.5.1.1.3.1.1.65").unwrap(),
         ] {
             let item = SnmpOidInput::with_scn(invalid.to_string());
             assert!(matches!(
                 SnmpGetRequest::try_new(target.clone(), "read", [item]),
-                Err(SnmpQueryError::InvalidOidTarget(SnmpError::InvalidItemOid { pos: 0, .. }))
+                Err(SnmpInputError::Oid {
+                    pos: Some(0),
+                    reason,
+                    ..
+                }) if reason.contains("base OID that accepts an SCN index")
             ));
         }
     }
@@ -582,26 +584,29 @@ mod tests {
                     ],
                 );
                 for error in [get.unwrap_err(), set.unwrap_err()] {
-                    assert!(
-                        matches!(error, SnmpQueryError::InvalidSnmpOid { pos: 1, oid: input } if input == oid)
-                    );
+                    assert!(matches!(error, SnmpInputError::Oid {
+                            pos: Some(1), oid: input, ..
+                        } if input == oid));
                 }
             }
         }
         let get = get_from_raw(raw_target(Some("potok_ug405")), vec![raw_get("stage", true)]);
-        assert!(matches!(get, Err(SnmpQueryError::InvalidSnmpOid { pos: 0, .. })));
+        assert!(matches!(get, Err(SnmpInputError::Oid { pos: Some(0), .. })));
     }
 
     #[test]
     fn named_addressing_requires_a_known_name_in_the_selected_profile() {
-        for (profile, key) in [(None, "stage"), (Some("potok_ug405"), "unknown_alias")] {
+        for (profile, key, expected_reason) in [
+            (None, "stage", "a profile is required for catalog addressing"),
+            (Some("potok_ug405"), " unknown_alias ", "unknown profile object or alias"),
+        ] {
             let target = raw_target(profile);
             let get = get_from_raw(target.clone(), vec![raw_get(key, false)]);
             let set = set_from_raw(target, vec![raw_set(key, "42", Some("integer"))]);
             for error in [get.unwrap_err(), set.unwrap_err()] {
-                assert!(matches!(error, SnmpQueryError::InvalidOidTarget(
-                    SnmpError::InvalidItemOid { pos: 0, oid, .. }
-                ) if oid == key));
+                assert!(matches!(error, SnmpInputError::Oid {
+                    pos: Some(0), oid, reason,
+                } if oid == key && reason == expected_reason));
             }
         }
     }
@@ -615,15 +620,16 @@ mod tests {
         };
         assert!(matches!(
             get_from_raw(target, vec![]),
-            Err(SnmpQueryError::ConflictingScnSources)
+            Err(SnmpInputError::Target { field, value: None, reason })
+                if field == "scn" && reason.contains("scn or discover_scn")
         ));
         assert!(matches!(
             get_from_raw(SnmpTargetInput::new("invalid"), vec![]),
-            Err(SnmpQueryError::InvalidHost { .. })
+            Err(SnmpInputError::Target { field, .. }) if field == "host"
         ));
         assert!(matches!(
             get_from_raw(raw_target(Some("unknown")), vec![]),
-            Err(SnmpQueryError::InvalidProfile(_))
+            Err(SnmpInputError::Target { field, .. }) if field == "profile"
         ));
     }
 
@@ -637,7 +643,8 @@ mod tests {
             ] {
                 assert!(matches!(
                     error,
-                    SnmpQueryError::InvalidPort { port: input, .. } if input == port
+                    SnmpInputError::Target { field, value: Some(input), .. }
+                        if field == "port" && input == port
                 ));
             }
         }
@@ -674,13 +681,21 @@ mod tests {
             .unwrap_err();
         assert!(matches!(
             error,
-            SnmpQueryError::InvalidSetValue(SnmpError::InvalidSetValue { pos: 0, .. })
+            SnmpInputError::SetValue {
+                pos: Some(0),
+                reason,
+                ..
+            } if reason.contains("unsupported SNMP type for SET: TimeTicks")
         ));
 
         let error = set_from_raw(raw_target(None), vec![raw_set(oid, "3", None)]).unwrap_err();
         assert!(matches!(
             error,
-            SnmpQueryError::InvalidSetValue(SnmpError::SetValueEncoding { pos: 0, .. })
+            SnmpInputError::SetValue {
+                pos: Some(0),
+                oid: Some(input),
+                reason,
+            } if input == oid && reason.contains("no profile encoder")
         ));
     }
 
@@ -691,12 +706,12 @@ mod tests {
         let profile_value = SnmpSetItem::profile_text(base, "3");
         assert!(matches!(
             SnmpSetRequest::try_new(profiled(), "write", [profile_value]),
-            Err(SnmpQueryError::InvalidSetValue(SnmpError::SetValueEncoding { pos: 0, oid, .. }))
-                if oid == base
+            Err(SnmpInputError::SetValue {
+                pos: Some(0), oid: Some(oid), reason,
+            }) if oid == base && reason.contains("no profile encoder")
         ));
-        assert!(
-            crate::snmp::encode_set_value(&oid, "3", None, Some(&SnmpProfile::PotokUg405)).is_err()
-        );
+        let profile = DeviceProfile::by_name("potok_ug405").unwrap();
+        assert!(crate::snmp::encode_set_value(&oid, "3", None, Some(profile)).is_err());
         assert!(
             set_from_raw(
                 raw_target(Some("potok_ug405")),
@@ -721,13 +736,16 @@ mod tests {
                 data: vec![1],
             },
         ] {
+            let value_type = SnmpValueType::from(&value);
             assert!(matches!(
                 SnmpSetRequest::try_new("127.0.0.1", "write", [
                     SnmpSetItem::new(oid, SnmpValue::Integer(1)),
                     SnmpSetItem::new(oid, value),
                 ]),
-                Err(SnmpQueryError::InvalidSetValue(SnmpError::InvalidSetValue { pos: 1, source }))
-                    if matches!(*source, SnmpError::UnsupportedForSet { .. })
+                Err(SnmpInputError::SetValue {
+                    pos: Some(1), oid: Some(input),
+                    reason,
+                }) if input == oid && reason == format!("unsupported SNMP type for SET: {value_type}")
             ));
         }
     }
@@ -745,8 +763,11 @@ mod tests {
         );
         assert!(matches!(
             result,
-            Err(SnmpQueryError::InvalidSetValue(SnmpError::InvalidSetValue { pos: 0, source }))
-                if matches!(*source, SnmpError::InvalidOid(_))
+            Err(SnmpInputError::SetValue {
+                pos: Some(0),
+                reason,
+                ..
+            }) if reason.contains("must have at least two arcs")
         ));
     }
 }

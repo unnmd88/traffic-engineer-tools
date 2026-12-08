@@ -109,7 +109,10 @@ mod tests {
                                         "started_after": { "secs": 1, "nanos": 100000000 },
                                         "elapsed": { "secs": 0, "nanos": 100000000 },
                                         "outcome": { "Failed": {
-                                            "error": { "InvalidOid": "first line\nsecond line" },
+                                            "error": { "Client": {
+                                                "target": "127.0.0.1:161",
+                                                "reason": "first line\nsecond line"
+                                            } },
                                             "retryable": false
                                         } }
                                     }

@@ -324,9 +324,10 @@ mod tests {
             },
             Step {
                 elapsed: Duration::from_millis(1),
-                result: Err(AttemptError::NonRetryable(SnmpError::InvalidOid(
-                    "bad oid".to_string(),
-                ))),
+                result: Err(AttemptError::NonRetryable(SnmpError::Client {
+                    target: "127.0.0.1:161".parse().unwrap(),
+                    reason: "client error".to_owned(),
+                })),
             },
         ])));
         let running = tokio::spawn(async move {
@@ -375,7 +376,7 @@ mod tests {
         assert_eq!(second.started_at, second_start.started_at);
         assert_eq!(second.outcome, PollOutcome::NonRetryableFailure);
         assert!(
-            matches!(second.non_retryable_error(), Some(SnmpError::InvalidOid(value)) if value == "bad oid")
+            matches!(second.non_retryable_error(), Some(SnmpError::Client { reason, .. }) if reason == "client error")
         );
         assert!(rx.recv().await.is_none());
     }

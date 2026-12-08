@@ -31,6 +31,9 @@ async fn main() -> Result<(), tools_core::Error> {
         if let Some(value) = sample.value {
             println!("Decoded value: {value}");
         }
+        if let Some(error) = sample.decode_error {
+            println!("Decode error: {error}");
+        }
     }
     Ok(())
 }

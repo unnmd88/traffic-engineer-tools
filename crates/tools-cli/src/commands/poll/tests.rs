@@ -5,8 +5,8 @@ use tools_core::{
     monitor::{Monitor, PollSchedule, RunLimit, ScenarioSpec, TaskConfig},
     polling::AttemptConfig,
     snmp::{
-        SnmpGetItem, SnmpGetRequest, SnmpProfile, SnmpSetItem, SnmpSetRequest, SnmpTargetInput,
-        SnmpValue, SnmpWriteAccess,
+        SnmpGetItem, SnmpGetRequest, SnmpSetItem, SnmpSetRequest, SnmpTargetInput, SnmpValue,
+        SnmpWriteAccess,
     },
 };
 
@@ -96,7 +96,7 @@ async fn both_renderers_display_task_configuration_and_run_limits() {
         "SNMP SET",
         "Runs: 0/10",
         "Runs: 0/20",
-        &format!("Profile: {}", SnmpProfile::PotokUg405),
+        "Profile: potok_ug405",
     ] {
         assert!(compact.contains(expected), "missing {expected} in {compact}");
     }

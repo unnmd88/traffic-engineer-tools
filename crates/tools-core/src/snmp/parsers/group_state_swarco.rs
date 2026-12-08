@@ -2,10 +2,10 @@ use crate::snmp::{BusinessValue, GroupStateSwarco, ParseError, SnmpValue, SnmpVa
 
 pub(crate) fn parse_swarco_group_state(value: &SnmpValue) -> Result<BusinessValue, ParseError> {
     let SnmpValue::OctetString(bytes) = value else {
-        return Err(ParseError::InvalidType {
-            expected: SnmpValueType::OctetString.to_string(),
-            actual: SnmpValueType::from(value).to_string(),
-        });
+        return Err(ParseError::invalid_type(
+            SnmpValueType::OctetString,
+            SnmpValueType::from(value),
+        ));
     };
 
     let groups = bytes
@@ -23,10 +23,6 @@ mod tests {
     #[test]
     fn rejects_opaque_values() {
         let error = parse_swarco_group_state(&SnmpValue::Opaque(vec![1])).unwrap_err();
-        assert!(matches!(
-            error,
-            ParseError::InvalidType { expected, actual }
-                if expected == "OctetString" && actual == "Opaque"
-        ));
+        assert_eq!(error.to_string(), "expected OctetString, but got Opaque");
     }
 }

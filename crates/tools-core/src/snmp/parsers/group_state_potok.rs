@@ -7,9 +7,9 @@ fn group_state_potok_ug405(
     value: &SnmpValue,
     start_group: u8,
 ) -> Result<BusinessValue, ParseError> {
-    let bytes = value.as_bytes().ok_or(ParseError::Common {
-        message: "snmp-oid value is empty".to_string(),
-    })?;
+    let bytes = value
+        .as_bytes()
+        .ok_or(ParseError::new("snmp-oid value is empty"))?;
 
     let mut groups = Vec::with_capacity(bytes.len());
     let mut num_group = start_group;

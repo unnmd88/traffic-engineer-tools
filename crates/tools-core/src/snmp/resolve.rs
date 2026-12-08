@@ -1,55 +1,8 @@
 use super::{
-    ParseError, ScnSource, SnmpClient, SnmpError, SnmpOid, SnmpProfile, SnmpQueryError, SnmpTarget,
-    SnmpValue, SnmpValueType,
-    builders::encode_by_type,
+    DeviceProfile, ScnSource, SnmpClient, SnmpError, SnmpInputError, SnmpOid, SnmpTarget,
     item::OidTarget,
-    registry::device_profiles::{Address, ProfileObject, ScnIndex, builtin_profile, oid_from_arcs},
+    registry::device_profiles::{Address, ProfileObject, ScnIndex, oid_from_arcs},
 };
-
-/// Encodes text with an explicit SNMP type or the profile encoder for the instance OID.
-///
-/// # Errors
-///
-/// Returns an error if encoding fails or if neither a type nor an encoder is available.
-pub fn encode_set_value(
-    oid: &SnmpOid,
-    value: &str,
-    value_type: Option<&str>,
-    profile: Option<&SnmpProfile>,
-) -> Result<SnmpValue, ParseError> {
-    match value_type {
-        Some(ty) => encode_typed_value(ty, value),
-        None => encode_profile_value(oid, value, profile.copied()),
-    }
-}
-
-pub(super) fn encode_typed_value(ty: &str, value: &str) -> Result<SnmpValue, ParseError> {
-    let ty: SnmpValueType = ty
-        .parse()
-        .map_err(|message| ParseError::Common { message })?;
-    encode_by_type(ty, value)
-}
-
-pub(super) fn encode_profile_value(
-    oid: &SnmpOid,
-    value: &str,
-    profile: Option<SnmpProfile>,
-) -> Result<SnmpValue, ParseError> {
-    let write = profile
-        .and_then(|profile| object_for_instance(profile, oid))
-        .and_then(|object| object.write.as_ref())
-        .ok_or_else(|| ParseError::Common {
-            message: format!("no profile encoder for instance {oid}; specify value_type or supply a typed SNMP value"),
-        })?;
-    (write.encode_text)(value)
-}
-
-pub(super) fn object_for_instance(
-    profile: SnmpProfile,
-    oid: &SnmpOid,
-) -> Option<&'static ProfileObject> {
-    builtin_profile(profile)?.find_instance(oid)
-}
 
 #[derive(Debug, Clone)]
 pub(super) struct PlannedOid {
@@ -60,32 +13,30 @@ pub(super) struct PlannedOid {
 impl PlannedOid {
     fn new(
         input: ItemInput,
-        address: Result<(SnmpOid, bool), SnmpError>,
-    ) -> Result<Self, SnmpQueryError> {
-        let (oid, indexed) =
-            address.map_err(|error| SnmpQueryError::InvalidOidTarget(input.invalid_oid(error)))?;
+        address: Result<(SnmpOid, bool), SnmpInputError>,
+    ) -> Result<Self, SnmpInputError> {
+        let (oid, indexed) = address.map_err(|error| error.at_item(input.pos, &input.oid))?;
         Ok(Self {
             oid,
             scn_input: indexed.then_some(input),
         })
     }
 
-    fn bind_scn(&mut self, suffix: Option<&SnmpOid>) -> Result<(), SnmpError> {
-        if let Some(input) = self.scn_input.take() {
-            let suffix = suffix.ok_or_else(|| {
-                input.invalid_oid(SnmpError::ResolveOid("SCN index has not been resolved".into()))
-            })?;
-            self.oid = self.oid.with_suffix(suffix);
-            self.oid
+    fn bind_scn(&mut self, suffix: &SnmpOid) -> Result<(), SnmpInputError> {
+        if let Some(input) = &self.scn_input {
+            let instance = self.oid.with_suffix(suffix);
+            instance
                 .validate()
-                .map_err(|error| input.invalid_oid(error))?;
+                .map_err(|error| error.at_item(input.pos, &input.oid))?;
+            self.oid = instance;
+            self.scn_input = None;
         }
         Ok(())
     }
 
-    pub(super) fn finish(mut self, suffix: Option<&SnmpOid>) -> Result<SnmpOid, SnmpError> {
-        self.bind_scn(suffix)?;
-        Ok(self.oid)
+    pub(super) fn into_oid(self) -> SnmpOid {
+        assert!(self.scn_input.is_none(), "SCN suffix must be bound before using the OID");
+        self.oid
     }
 }
 
@@ -96,23 +47,24 @@ struct ItemInput {
 }
 
 impl ItemInput {
-    fn invalid_oid(&self, source: SnmpError) -> SnmpError {
-        SnmpError::InvalidItemOid {
-            pos: self.pos,
+    fn invalid_oid(&self, reason: impl Into<String>) -> SnmpInputError {
+        SnmpInputError::Oid {
             oid: self.oid.clone(),
-            source: Box::new(source),
+            pos: Some(self.pos),
+            reason: reason.into(),
         }
     }
 }
 
 pub(super) fn plan_item_oid(
-    profile: Option<SnmpProfile>,
+    profile: Option<&DeviceProfile>,
     target: &OidTarget,
     pos: usize,
-) -> Result<PlannedOid, SnmpQueryError> {
+    raw: &str,
+) -> Result<PlannedOid, SnmpInputError> {
     let input = ItemInput {
         pos,
-        oid: target.input(),
+        oid: raw.to_owned(),
     };
     PlannedOid::new(input, plan_oid(profile, target))
 }
@@ -121,7 +73,7 @@ pub(super) fn plan_profile_oid(
     object: &ProfileObject,
     role: &str,
     position: usize,
-) -> Result<PlannedOid, SnmpQueryError> {
+) -> Result<PlannedOid, SnmpInputError> {
     let label = object.mib_name.unwrap_or(role);
     let input = ItemInput {
         pos: position,
@@ -130,15 +82,13 @@ pub(super) fn plan_profile_oid(
     PlannedOid::new(input, object_oid(object, label))
 }
 
-fn object_oid(object: &ProfileObject, label: &str) -> Result<(SnmpOid, bool), SnmpError> {
+fn object_oid(object: &ProfileObject, label: &str) -> Result<(SnmpOid, bool), SnmpInputError> {
     let (oid, indexed) = match object.address {
         Address::Scalar { base } => (oid_from_arcs(base).child(0), false),
         Address::Fixed { base, index } => (oid_from_arcs(base).child(index), false),
         Address::WithScn { base } => (oid_from_arcs(base), true),
         Address::SingleArc { .. } => {
-            return Err(SnmpError::ResolveOid(format!(
-                "object '{label}' requires an explicit instance OID"
-            )));
+            return Err(SnmpInputError::oid(label, "object requires an explicit instance OID"));
         }
     };
     oid.validate()?;
@@ -146,21 +96,15 @@ fn object_oid(object: &ProfileObject, label: &str) -> Result<(SnmpOid, bool), Sn
 }
 
 fn plan_oid(
-    profile: Option<SnmpProfile>,
+    profile: Option<&DeviceProfile>,
     target: &OidTarget,
-) -> Result<(SnmpOid, bool), SnmpError> {
-    let catalog = profile.and_then(builtin_profile);
+) -> Result<(SnmpOid, bool), SnmpInputError> {
     match target {
         OidTarget::Object(name) => {
-            let catalog = catalog.ok_or_else(|| {
-                SnmpError::ResolveOid(match profile {
-                    Some(profile) => format!("profile {profile} has no OID catalog"),
-                    None => "a profile is required for catalog addressing".into(),
-                })
+            let profile = profile.ok_or_else(|| {
+                SnmpInputError::oid(name, "a profile is required for catalog addressing")
             })?;
-            let object = catalog.find(name).ok_or_else(|| {
-                SnmpError::ResolveOid(format!("unknown profile object or alias '{name}'"))
-            })?;
+            let object = profile.find_object(name)?;
             object_oid(object, name)
         }
         OidTarget::Exact(oid) => {
@@ -168,7 +112,7 @@ fn plan_oid(
             Ok((oid.clone(), false))
         }
         OidTarget::Profile(oid) => {
-            let base = catalog.and_then(|catalog| catalog.find_base(oid));
+            let base = profile.and_then(|profile| profile.find_base(oid));
             if let Some(object) = base {
                 return object_oid(object, &oid.to_string());
             }
@@ -177,17 +121,21 @@ fn plan_oid(
         }
         OidTarget::WithScn(base) => {
             base.validate()?;
-            let catalog = catalog
-                .filter(|catalog| catalog.scn.is_some())
+            let profile = profile
+                .filter(|profile| profile.scn.is_some())
                 .ok_or_else(|| {
-                    SnmpError::ResolveOid("with_scn requires a profile with SCN indexing".into())
+                    SnmpInputError::oid(
+                        base.to_string(),
+                        "OID requires a profile with SCN indexing",
+                    )
                 })?;
-            let object = catalog.find_base(base);
+            let object = profile.find_base(base);
             if object.is_some_and(|object| !matches!(object.address, Address::WithScn { .. }))
-                || catalog.find_instance(base).is_some()
+                || profile.find_instance(base).is_some()
             {
-                return Err(SnmpError::ResolveOid(
-                    "with_scn requires a base OID that accepts an SCN index".into(),
+                return Err(SnmpInputError::oid(
+                    base.to_string(),
+                    "with_scn requires a base OID that accepts an SCN index",
                 ));
             }
             Ok((base.clone(), true))
@@ -197,7 +145,7 @@ fn plan_oid(
 
 #[derive(Debug, Clone)]
 pub(super) struct ScnDiscoveryPlan {
-    profile: SnmpProfile,
+    profile: &'static DeviceProfile,
     index: ScnIndex,
     first_item: ItemInput,
 }
@@ -207,7 +155,7 @@ impl ScnDiscoveryPlan {
     pub(super) fn for_oids<'a>(
         target: &SnmpTarget,
         oids: impl IntoIterator<Item = &'a mut PlannedOid>,
-    ) -> Result<Option<Self>, SnmpQueryError> {
+    ) -> Result<Option<Self>, SnmpInputError> {
         let mut oids = oids.into_iter();
         while let Some(oid) = oids.next() {
             let Some(input) = &oid.scn_input else {
@@ -215,21 +163,17 @@ impl ScnDiscoveryPlan {
             };
             let (profile, support) = target
                 .profile()
-                .and_then(|profile| Some((profile, builtin_profile(profile)?.scn?)))
-                .ok_or_else(|| {
-                    let error =
-                        SnmpError::ResolveOid("OID requires a profile with SCN indexing".into());
-                    SnmpQueryError::InvalidOidTarget(input.invalid_oid(error))
-                })?;
+                .and_then(|profile| Some((profile, profile.scn?)))
+                .ok_or_else(|| input.invalid_oid("OID requires a profile with SCN indexing"))?;
 
             return match target.scn_source() {
                 Some(ScnSource::Known(scn)) => {
-                    let suffix = support.index.encode(scn).map_err(|error| {
-                        SnmpQueryError::InvalidOidTarget(input.invalid_oid(error))
-                    })?;
+                    let suffix = support
+                        .index
+                        .encode(scn)
+                        .map_err(|reason| input.invalid_oid(reason))?;
                     for oid in std::iter::once(oid).chain(oids) {
-                        oid.bind_scn(Some(&suffix))
-                            .map_err(SnmpQueryError::InvalidOidTarget)?;
+                        oid.bind_scn(&suffix)?;
                     }
                     Ok(None)
                 }
@@ -238,26 +182,31 @@ impl ScnDiscoveryPlan {
                     index: support.index,
                     first_item: input.clone(),
                 })),
-                Some(ScnSource::Discover) => Err(SnmpQueryError::UnsupportedScnDiscovery {
-                    pos: input.pos,
-                    oid: input.oid.clone(),
-                    profile: Some(profile),
-                }),
-                None => Err(SnmpQueryError::MissingScn {
-                    pos: input.pos,
-                    oid: input.oid.clone(),
-                }),
+                Some(ScnSource::Discover) => Err(input.invalid_oid(format!(
+                    "SCN discovery is unavailable with profile '{}'",
+                    profile.name()
+                ))),
+                None => Err(input.invalid_oid("OID requires a known SCN or explicit discovery")),
             };
         }
         Ok(None)
     }
 
-    pub(super) async fn resolve(&self, reader: &SnmpClient) -> Result<SnmpOid, SnmpError> {
-        tracing::info!(profile = %self.profile, "Discovering SNMP site identifier");
+    pub(super) async fn bind<'a>(
+        &self,
+        reader: &SnmpClient,
+        oids: impl IntoIterator<Item = &'a mut PlannedOid>,
+    ) -> Result<(), SnmpError> {
+        tracing::info!(profile = self.profile.name(), "Discovering SNMP site identifier");
         let scn = self.profile.discover_scn(reader).await?;
-        self.index
+        let suffix = self
+            .index
             .encode(&scn)
-            .map_err(|error| self.first_item.invalid_oid(error))
+            .map_err(|reason| self.first_item.invalid_oid(reason))?;
+        for oid in oids {
+            oid.bind_scn(&suffix)?;
+        }
+        Ok(())
     }
 }
 
@@ -271,7 +220,7 @@ impl<T> RequestPlan<T> {
     pub(super) fn new(
         target: &SnmpTarget,
         mut items: Vec<(PlannedOid, T)>,
-    ) -> Result<Self, SnmpQueryError> {
+    ) -> Result<Self, SnmpInputError> {
         let discovery = ScnDiscoveryPlan::for_oids(target, items.iter_mut().map(|(oid, _)| oid))?;
         Ok(Self { items, discovery })
     }
@@ -291,15 +240,20 @@ impl<T> RequestPlan<T> {
         })
     }
 
-    pub(super) async fn finish(self, reader: &SnmpClient) -> Result<Vec<(SnmpOid, T)>, SnmpError> {
-        let suffix = match self.discovery {
-            Some(discovery) => Some(discovery.resolve(reader).await?),
-            None => None,
-        };
-        self.items
+    pub(super) async fn finish(
+        mut self,
+        reader: &SnmpClient,
+    ) -> Result<Vec<(SnmpOid, T)>, SnmpError> {
+        if let Some(discovery) = self.discovery {
+            discovery
+                .bind(reader, self.items.iter_mut().map(|(oid, _)| oid))
+                .await?;
+        }
+        Ok(self
+            .items
             .into_iter()
-            .map(|(oid, fields)| Ok((oid.finish(suffix.as_ref())?, fields)))
-            .collect()
+            .map(|(oid, fields)| (oid.into_oid(), fields))
+            .collect())
     }
 }
 
@@ -310,10 +264,11 @@ mod tests {
     #[test]
     fn profile_object_address_can_be_planned_without_a_mib_name() {
         let instance = SnmpOid::parse("1.3.6.1.4.1.54182.7.2.1.2.0").unwrap();
-        let object = object_for_instance(SnmpProfile::SignalSxtp, &instance).unwrap();
+        let profile = DeviceProfile::by_name("signal_sxtp").unwrap();
+        let object = profile.find_instance(&instance).unwrap();
         assert!(object.mib_name.is_none());
 
         let oid = plan_profile_oid(object, "interface version", 0).unwrap();
-        assert_eq!(oid.finish(None).unwrap(), instance);
+        assert_eq!(oid.into_oid(), instance);
     }
 }

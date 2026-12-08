@@ -8,11 +8,11 @@ use std::{
 use derive_more::Display;
 
 use crate::{
-    snmp::{SnmpError, oid::SnmpOid},
+    snmp::{SnmpInputError, oid::SnmpOid},
     utils::encode_to_hex,
 };
 
-#[derive(Debug, Clone, Display)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, Serialize, Deserialize)]
 pub enum SnmpValueType {
     OctetString,
     Opaque,
@@ -197,7 +197,7 @@ impl From<&async_snmp::Value> for SnmpValue {
 }
 
 impl TryFrom<&SnmpValue> for async_snmp::Value {
-    type Error = SnmpError;
+    type Error = SnmpInputError;
 
     fn try_from(value: &SnmpValue) -> Result<Self, Self::Error> {
         match value {
@@ -207,14 +207,16 @@ impl TryFrom<&SnmpValue> for async_snmp::Value {
             SnmpValue::Counter64(v) => Ok(async_snmp::Value::Counter64(*v)),
             SnmpValue::OctetString(v) => Ok(async_snmp::Value::OctetString(v.clone().into())),
             SnmpValue::Oid(v) => {
-                v.validate()?;
+                v.validate()
+                    .map_err(|error| SnmpInputError::set_value(None, error.to_string()))?;
                 Ok(async_snmp::Value::ObjectIdentifier(v.inner().clone()))
             }
             SnmpValue::IpAddress(v) => Ok(async_snmp::Value::IpAddress(*v)),
             SnmpValue::Null => Ok(async_snmp::Value::Null),
-            _ => Err(SnmpError::UnsupportedForSet {
-                value: value.as_string(),
-            }),
+            _ => Err(SnmpInputError::set_value(
+                None,
+                format!("unsupported SNMP type for SET: {}", SnmpValueType::from(value)),
+            )),
         }
     }
 }

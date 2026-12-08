@@ -1,5 +1,5 @@
 use crate::snmp::{
-    ParseError,
+    DeviceProfile, ParseError, SnmpInputError,
     oid::SnmpOid,
     parsers::bit_mask_ug405::parse_utc_bitmask,
     value::{SnmpValue, SnmpValueType},
@@ -7,16 +7,52 @@ use crate::snmp::{
 
 pub type OidValueBuilderFn = fn(&str) -> Result<SnmpValue, ParseError>;
 
+/// Encodes text with an explicit SNMP type or the profile encoder for the instance OID.
+///
+/// # Errors
+///
+/// Returns an error if encoding fails or if neither a type nor an encoder is available.
+pub fn encode_set_value(
+    oid: &SnmpOid,
+    value: &str,
+    value_type: Option<&str>,
+    profile: Option<&DeviceProfile>,
+) -> Result<SnmpValue, SnmpInputError> {
+    let result = match value_type {
+        Some(ty) => encode_typed_value(ty, value),
+        None => encode_profile_value(oid, value, profile),
+    };
+    result.map_err(|error| SnmpInputError::set_value(Some(oid.to_string()), error.to_string()))
+}
+
+pub(super) fn encode_typed_value(ty: &str, value: &str) -> Result<SnmpValue, ParseError> {
+    let value_type = ty
+        .parse()
+        .map_err(|_| ParseError::new(format!("unknown SNMP value type '{ty}'")))?;
+    encode_by_type(value_type, value)
+}
+
+pub(super) fn encode_profile_value(
+    oid: &SnmpOid,
+    value: &str,
+    profile: Option<&DeviceProfile>,
+) -> Result<SnmpValue, ParseError> {
+    let write = profile
+        .and_then(|profile| profile.find_instance(oid))
+        .and_then(|object| object.write.as_ref())
+        .ok_or_else(|| {
+            ParseError::new("no profile encoder; specify value_type or supply a typed SNMP value")
+        })?;
+    (write.encode_text)(value)
+}
+
 const SWARCO_MAX_STAGE: u32 = 8;
 
 fn parse_to_u32(value: &str) -> Result<u32, ParseError> {
     value
         .trim()
         .parse::<u32>()
-        .map_err(|_| ParseError::InvalidType {
-            expected: "Number (Unsigned32)".to_string(),
-            actual: value.to_string(),
-        })
+        .map_err(|_| ParseError::invalid_type("Number (Unsigned32)", value))
 }
 
 pub fn to_stage_val_stcip(value: &str) -> Result<SnmpValue, ParseError> {
@@ -29,10 +65,7 @@ pub fn to_stage_val_swarco_8stages(value: &str) -> Result<SnmpValue, ParseError>
 
 pub(super) fn swarco_stage_value(stage: u32) -> Result<SnmpValue, ParseError> {
     if stage > SWARCO_MAX_STAGE {
-        return Err(ParseError::InvalidValue {
-            value: stage.to_string(),
-            reason: "stage > 8 not allowed for Swarco ITC-2".to_string(),
-        });
+        return Err(ParseError::invalid_value(stage, "stage > 8 not allowed for Swarco ITC-2"));
     }
 
     // Swarco ITC-2 кодирует фазу 8 как 1.
@@ -41,10 +74,7 @@ pub(super) fn swarco_stage_value(stage: u32) -> Result<SnmpValue, ParseError> {
 
 pub(super) fn stage_to_bitmask(stage: u32) -> Result<Vec<u8>, ParseError> {
     if stage == 0 || stage > 64 {
-        return Err(ParseError::InvalidValue {
-            value: stage.to_string(),
-            reason: "stage must be in range 1..64".to_string(),
-        });
+        return Err(ParseError::invalid_value(stage, "stage must be in range 1..64"));
     }
 
     // Позиция бита. индексируется с 0, поэтому - 1.
@@ -70,35 +100,27 @@ pub fn to_stage_u405(value: &str) -> Result<SnmpValue, ParseError> {
     let sanitized_value = value.trim().to_lowercase().replace(' ', "");
 
     if sanitized_value.is_empty() {
-        return Err(ParseError::CantBeEmpty {
-            name: "Value".to_string(),
-        });
+        return Err(ParseError::new("Value cannot be empty"));
     }
 
     let bytes = match sanitized_value.strip_prefix("0x") {
         Some(hex) => {
-            let bytes = hex::decode(hex).map_err(|_| ParseError::InvalidValue {
-                value: value.to_string(),
-                reason: "Invalid hex-string".to_string(),
-            })?;
+            let bytes = hex::decode(hex)
+                .map_err(|_| ParseError::invalid_value(value, "Invalid hex-string"))?;
             parse_utc_bitmask(&bytes)?;
             bytes
         }
         None => {
             if sanitized_value.len() > 1 && sanitized_value.starts_with("0") {
-                return Err(ParseError::InvalidValue {
-                    value: value.to_string(),
-                    reason: "Invalid digit: can`t starts whith 0".to_string(),
-                });
+                return Err(ParseError::invalid_value(
+                    value,
+                    "Invalid digit: can`t starts whith 0",
+                ));
             }
 
-            let as_digit =
-                sanitized_value
-                    .parse::<u32>()
-                    .map_err(|_| ParseError::InvalidValue {
-                        value: value.to_string(),
-                        reason: "Allowed numbers in range 1..64".to_string(),
-                    })?;
+            let as_digit = sanitized_value
+                .parse::<u32>()
+                .map_err(|_| ParseError::invalid_value(value, "Allowed numbers in range 1..64"))?;
             stage_to_bitmask(as_digit)?
         }
     };
@@ -121,80 +143,50 @@ pub fn encode_by_type(ty: SnmpValueType, raw: &str) -> Result<SnmpValue, ParseEr
     match ty {
         SnmpValueType::OctetString => {
             let hex = raw.strip_prefix("0x").unwrap_or(raw).replace(' ', "");
-            let bytes = hex::decode(&hex).map_err(|_| ParseError::InvalidValue {
-                value: raw.to_string(),
-                reason: "invalid hex octet string".to_string(),
-            })?;
+            let bytes = hex::decode(&hex)
+                .map_err(|_| ParseError::invalid_value(raw, "invalid hex octet string"))?;
             Ok(SnmpValue::OctetString(bytes))
         }
-        SnmpValueType::Integer => {
-            raw.parse::<i32>()
-                .map(SnmpValue::Integer)
-                .map_err(|_| ParseError::InvalidValue {
-                    value: raw.to_string(),
-                    reason: "invalid i32 for Integer".to_string(),
-                })
-        }
+        SnmpValueType::Integer => raw
+            .parse::<i32>()
+            .map(SnmpValue::Integer)
+            .map_err(|_| ParseError::invalid_value(raw, "invalid i32 for Integer")),
         SnmpValueType::Gauge32 | SnmpValueType::Unsigned32 => raw
             .parse::<u32>()
             .map(SnmpValue::Gauge32)
-            .map_err(|_| ParseError::InvalidValue {
-                value: raw.to_string(),
-                reason: "invalid u32 for Gauge32/Unsigned32".to_string(),
-            }),
+            .map_err(|_| ParseError::invalid_value(raw, "invalid u32 for Gauge32/Unsigned32")),
 
-        SnmpValueType::Counter32 => {
-            raw.parse::<u32>()
-                .map(SnmpValue::Counter32)
-                .map_err(|_| ParseError::InvalidValue {
-                    value: raw.to_string(),
-                    reason: "invalid u32 for Counter32".to_string(),
-                })
-        }
-        SnmpValueType::Counter64 => {
-            raw.parse::<u64>()
-                .map(SnmpValue::Counter64)
-                .map_err(|_| ParseError::InvalidValue {
-                    value: raw.to_string(),
-                    reason: "invalid u64 for Counter64".to_string(),
-                })
-        }
-        SnmpValueType::TimeTicks => {
-            raw.parse::<u32>()
-                .map(SnmpValue::TimeTicks)
-                .map_err(|_| ParseError::InvalidValue {
-                    value: raw.to_string(),
-                    reason: "invalid u32 for TimeTicks".to_string(),
-                })
-        }
+        SnmpValueType::Counter32 => raw
+            .parse::<u32>()
+            .map(SnmpValue::Counter32)
+            .map_err(|_| ParseError::invalid_value(raw, "invalid u32 for Counter32")),
+        SnmpValueType::Counter64 => raw
+            .parse::<u64>()
+            .map(SnmpValue::Counter64)
+            .map_err(|_| ParseError::invalid_value(raw, "invalid u64 for Counter64")),
+        SnmpValueType::TimeTicks => raw
+            .parse::<u32>()
+            .map(SnmpValue::TimeTicks)
+            .map_err(|_| ParseError::invalid_value(raw, "invalid u32 for TimeTicks")),
         SnmpValueType::IpAddress => {
             let parts: Vec<u8> = raw
                 .split('.')
                 .map(|p| p.parse::<u8>())
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(|_| ParseError::InvalidValue {
-                    value: raw.to_string(),
-                    reason: "invalid IPv4 address".to_string(),
-                })?;
+                .map_err(|_| ParseError::invalid_value(raw, "invalid IPv4 address"))?;
             if parts.len() != 4 {
-                return Err(ParseError::InvalidValue {
-                    value: raw.to_string(),
-                    reason: "IPv4 must be a.b.c.d".to_string(),
-                });
+                return Err(ParseError::invalid_value(raw, "IPv4 must be a.b.c.d"));
             }
             Ok(SnmpValue::IpAddress([parts[0], parts[1], parts[2], parts[3]]))
         }
         SnmpValueType::Oid => {
-            let oid = SnmpOid::parse(raw).map_err(|_| ParseError::InvalidValue {
-                value: raw.to_string(),
-                reason: "invalid OID".to_string(),
-            })?;
+            let oid =
+                SnmpOid::parse(raw).map_err(|_| ParseError::invalid_value(raw, "invalid OID"))?;
             Ok(SnmpValue::Oid(oid))
         }
-        other => Err(ParseError::InvalidValue {
-            value: raw.to_string(),
-            reason: format!("type {other} is not supported for SET"),
-        }),
+        other => {
+            Err(ParseError::invalid_value(raw, format!("type {other} is not supported for SET")))
+        }
     }
 }
 

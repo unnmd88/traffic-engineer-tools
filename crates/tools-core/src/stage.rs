@@ -19,9 +19,9 @@ impl FromStr for Stage {
     type Err = ParseError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let num = s.parse::<u32>().map_err(|_| ParseError::Common {
-            message: format!("Invalid stage number: '{}'", s),
-        })?;
+        let num = s
+            .parse::<u32>()
+            .map_err(|_| ParseError::new(format!("invalid stage number: '{s}'")))?;
 
         Ok(Self(num))
     }

@@ -389,8 +389,8 @@ async fn preparation_publishes_task_states_while_scn_discovery_stays_private() {
         &view.last_transition.as_ref().unwrap().cause,
         TaskTransitionCause::Failure(failure)
             if matches!(failure.as_ref(), ScenarioFailure::Preparation(
-                ScenarioBuildError::Snmp(SnmpError::UnexpectedValueType { .. })
-            ))
+                ScenarioBuildError::Snmp(SnmpError::ScnDiscovery { profile, reason, .. })
+            ) if profile == "potok_ug405" && reason.contains("got Integer"))
     ));
 
     running.shutdown().await.unwrap();

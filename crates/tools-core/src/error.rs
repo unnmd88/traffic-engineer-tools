@@ -5,6 +5,9 @@ use thiserror::Error;
 pub enum Error {
     #[error(transparent)]
     Snmp(#[from] crate::snmp::SnmpError),
+    /// An SNMP target, OID, or SET value could not be validated or encoded.
+    #[error(transparent)]
+    SnmpInput(#[from] crate::snmp::SnmpInputError),
     #[error(transparent)]
     Parse(#[from] crate::snmp::ParseError),
     #[error(transparent)]
@@ -12,8 +15,6 @@ pub enum Error {
     /// A Potok SNMP agent log could not be annotated.
     #[error(transparent)]
     PotokLog(#[from] crate::potok_log::SnmpAgentLogError),
-    #[error(transparent)]
-    SnmpQuery(#[from] crate::snmp::SnmpQueryError),
     /// An SNMP phase command could not be prepared or sent.
     #[error(transparent)]
     PhaseControl(#[from] crate::snmp::PhaseControlError),

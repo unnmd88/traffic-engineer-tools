@@ -15,10 +15,7 @@ pub struct Ug405Stage {
 impl Ug405Stage {
     pub fn from_oid_value(value: &SnmpValue) -> Result<Self, ParseError> {
         if !value.is_octet_string() {
-            return Err(ParseError::InvalidType {
-                expected: "OctetString".to_string(),
-                actual: "-".to_string(),
-            });
+            return Err(ParseError::invalid_type("OctetString", "-"));
         }
 
         let bytes = to_bytes(value)?;
@@ -51,9 +48,7 @@ fn to_bytes(value: &SnmpValue) -> Result<Vec<u8>, ParseError> {
             target: "Ug405Stage::from_oid_value",
             "Bug! is_octet_string() returned true, but as_bytes() returned None"
         );
-        ParseError::Common {
-            message: "Can't parse bytes".to_string(),
-        }
+        ParseError::new("Can't parse bytes")
     })?;
     Ok(bytes.to_vec())
 }

@@ -3,10 +3,10 @@ use thiserror::Error;
 use crate::stage::Stage;
 
 use super::{
-    ParseError, SnmpClient, SnmpError, SnmpOid, SnmpProfile, SnmpQueryError, SnmpRequestOptions,
-    SnmpTarget, SnmpValue, SnmpWriteAccess,
+    ParseError, SnmpClient, SnmpError, SnmpInputError, SnmpOid, SnmpRequestOptions, SnmpTarget,
+    SnmpValue, SnmpWriteAccess,
     prepare::{WriteClients, prepare_write_clients},
-    registry::device_profiles::{PhaseProcedure, builtin_profile},
+    registry::device_profiles::PhaseProcedure,
     resolve::{PlannedOid, ScnDiscoveryPlan, plan_profile_oid},
 };
 
@@ -31,9 +31,9 @@ impl SnmpPhaseControlSpec {
     /// Returns an error if phase control is unsupported or the OIDs cannot be planned.
     pub fn try_new(target: SnmpTarget, access: SnmpWriteAccess) -> Result<Self, PhaseControlError> {
         let profile = target.profile().ok_or(PhaseControlError::MissingProfile)?;
-        let procedure = builtin_profile(profile)
-            .and_then(|device| device.phase_control)
-            .ok_or(PhaseControlError::UnsupportedProfile(profile))?;
+        let procedure = profile
+            .phase_control
+            .ok_or(PhaseControlError::UnsupportedProfile(profile.name()))?;
         let mut procedure =
             procedure.try_map(|position, role, object| plan_profile_oid(object, role, position))?;
         let discovery = ScnDiscoveryPlan::for_oids(&target, procedure.addresses_mut())?;
@@ -69,10 +69,10 @@ pub enum PhaseControlError {
     MissingProfile,
     /// The profile has no phase request procedure.
     #[error("requesting a phase is unsupported for SNMP profile {0}")]
-    UnsupportedProfile(SnmpProfile),
+    UnsupportedProfile(&'static str),
     /// A required OID or SCN source could not be planned.
     #[error("invalid SNMP phase-control specification: {0}")]
-    InvalidSpec(#[from] SnmpQueryError),
+    InvalidSpec(#[from] SnmpInputError),
     /// The clients or instance OIDs could not be prepared.
     #[error("cannot prepare SNMP phase control: {0}")]
     Preparation(#[from] SnmpError),
@@ -119,13 +119,13 @@ pub async fn prepare_phase_control(
         checks_mode || spec.discovery.is_some(),
     )
     .await?;
-    let suffix = match spec.discovery {
-        Some(discovery) => Some(discovery.resolve(clients.reader()).await?),
-        None => None,
-    };
-    let procedure = spec
-        .procedure
-        .try_map(|_, _, oid| oid.finish(suffix.as_ref()))?;
+    let mut procedure = spec.procedure;
+    if let Some(discovery) = spec.discovery {
+        discovery
+            .bind(clients.reader(), procedure.addresses_mut())
+            .await?;
+    }
+    let procedure = procedure.map(PlannedOid::into_oid);
     if !checks_mode {
         clients.reader = None;
     }
@@ -216,10 +216,10 @@ async fn read_operation_mode(
 ) -> Result<SnmpValue, SnmpError> {
     let reply = reader.get(operation_mode).await?;
     if &reply.oid != operation_mode {
-        return Err(SnmpError::Internal(format!(
-            "expected operation mode OID {operation_mode}, got {}",
-            reply.oid
-        )));
+        return Err(SnmpError::InvalidResponse {
+            target: reader.socket_addr(),
+            reason: format!("expected response OID {operation_mode}, got {}", reply.oid),
+        });
     }
     Ok(reply.value)
 }

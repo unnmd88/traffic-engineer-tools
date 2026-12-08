@@ -1,7 +1,6 @@
 use super::{
-    BusinessValue, OidValueDisplayFn, SnmpClient, SnmpError, SnmpGetSample, SnmpOid, SnmpProfile,
+    DeviceProfile, OidValueDisplayFn, SnmpClient, SnmpError, SnmpGetSample, SnmpOid,
     item::{GetBinding, GetDecoder},
-    resolve::object_for_instance,
 };
 
 /// An SNMP GET with its client, instance OIDs, and response parsers prepared.
@@ -22,13 +21,13 @@ struct PreparedGetFields {
 impl PreparedGet {
     pub(super) fn new(
         client: SnmpClient,
-        profile: Option<SnmpProfile>,
+        profile: Option<&DeviceProfile>,
         items: Vec<(SnmpOid, GetBinding)>,
     ) -> Self {
         let (oids, fields) = items
             .into_iter()
             .map(|(oid, item)| {
-                let object = profile.and_then(|profile| object_for_instance(profile, &oid));
+                let object = profile.and_then(|profile| profile.find_instance(&oid));
                 let decoder = match item.decoder {
                     GetDecoder::Raw => None,
                     GetDecoder::Profile => object.and_then(|object| object.read?.interpret),
@@ -47,8 +46,8 @@ impl PreparedGet {
 
     /// Reads the prepared OIDs, returning raw values and any parsed values.
     ///
-    /// Parser failures are logged and represented as `BusinessValue::Text("parse error")`.
-    /// Each sample retains its raw value. This operation can be called repeatedly.
+    /// Each sample retains its raw value and reports a parser failure in
+    /// [`SnmpGetSample::decode_error`]. This operation can be called repeatedly.
     ///
     /// # Errors
     ///
@@ -60,17 +59,18 @@ impl PreparedGet {
             .into_iter()
             .zip(&self.fields)
             .map(|(varbind, fields)| {
-                let value = fields.decoder.map(|decode| {
-                    decode(&varbind.value).unwrap_or_else(|error| {
-                        tracing::error!(target: "snmp_reader", value = ?varbind.value, "{error}");
-                        BusinessValue::Text("parse error".to_string())
-                    })
-                });
+                let (value, decode_error) =
+                    match fields.decoder.map(|decode| decode(&varbind.value)) {
+                        Some(Ok(value)) => (Some(value), None),
+                        Some(Err(error)) => (None, Some(Box::new(error))),
+                        None => (None, None),
+                    };
                 SnmpGetSample {
                     oid_name: fields.name.clone(),
                     oid: varbind.oid,
                     raw_value: varbind.value,
                     value,
+                    decode_error,
                 }
             })
             .collect())

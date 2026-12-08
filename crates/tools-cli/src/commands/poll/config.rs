@@ -540,8 +540,8 @@ tasks:
         assert!(matches!(
             load_from_yaml(&yaml.replace("port: 1162", "port: 70000"))
                 .unwrap_err()
-                .downcast::<tools_core::snmp::SnmpQueryError>(),
-            Ok(tools_core::snmp::SnmpQueryError::InvalidPort { .. })
+                .downcast::<tools_core::snmp::SnmpInputError>(),
+            Ok(tools_core::snmp::SnmpInputError::Target { field, .. }) if field == "port"
         ));
 
         let set = yaml
@@ -576,8 +576,9 @@ tasks:
             );
             let error = load_from_yaml(&yaml).unwrap_err();
             assert!(matches!(
-                error.downcast_ref::<tools_core::snmp::SnmpQueryError>(),
-                Some(tools_core::snmp::SnmpQueryError::InvalidPort { port, .. }) if port == input
+                error.downcast_ref::<tools_core::snmp::SnmpInputError>(),
+                Some(tools_core::snmp::SnmpInputError::Target { field, value: Some(port), .. })
+                    if field == "port" && port == input
             ));
         }
     }
@@ -608,7 +609,11 @@ tasks:
         assert_eq!(scn.as_deref(), Some("CO101"));
 
         let error = load_from_yaml(&yaml.replace("scn: CO101", "scn: ''")).unwrap_err();
-        assert!(error.to_string().contains("invalid SCN: String is empty"), "{error}");
+        assert!(matches!(
+            error.downcast_ref::<tools_core::snmp::SnmpInputError>(),
+            Some(tools_core::snmp::SnmpInputError::Target { field, reason, .. })
+                if field == "scn" && reason == "String is empty"
+        ), "{error}");
     }
 
     #[test]

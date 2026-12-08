@@ -1,3 +1,5 @@
+use std::convert::Infallible;
+
 use crate::snmp::{ParseError, SnmpValue, builders::stage_to_bitmask};
 
 /// A phase procedure with addresses at a single stage of preparation.
@@ -16,6 +18,13 @@ pub(in crate::snmp) enum PhaseProcedure<T> {
 }
 
 impl<T> PhaseProcedure<T> {
+    pub(in crate::snmp) fn map<U>(self, mut map: impl FnMut(T) -> U) -> PhaseProcedure<U> {
+        match self.try_map(|_, _, item| Ok::<_, Infallible>(map(item))) {
+            Ok(procedure) => procedure,
+            Err(never) => match never {},
+        }
+    }
+
     pub(in crate::snmp) fn try_map<U, E>(
         self,
         mut map: impl FnMut(usize, &'static str, T) -> Result<U, E>,

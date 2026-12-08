@@ -831,7 +831,10 @@ mod tests {
         let ScenarioOutcome::SnmpGet(report) = detail.as_mut() else {
             panic!("expected a GET operation");
         };
-        let error = SnmpError::InvalidOid("invalid request".to_owned());
+        let error = SnmpError::Client {
+            target: "127.0.0.1:161".parse().unwrap(),
+            reason: "invalid request".to_owned(),
+        };
         report.outcome = PollOutcome::NonRetryableFailure;
         report.attempts.last_mut().unwrap().outcome = AttemptOutcome::Failed {
             error: error.clone(),
@@ -868,7 +871,7 @@ mod tests {
         assert!(matches!(
             view.last_failure,
             Some(ScenarioFailure::Execution(ScenarioExecutionError::Snmp(
-                SnmpError::InvalidOid(reason)
+                SnmpError::Client { reason, .. }
             ))) if reason == "invalid request"
         ));
     }

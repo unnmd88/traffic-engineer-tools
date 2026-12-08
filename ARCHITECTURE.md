@@ -31,9 +31,10 @@ color, for example `GREEN restGreen`.
 [Swarco group states](crates/tools-core/src/snmp/group_state_swarco.rs)
 
 GET, SET, and phase control share `SnmpTarget`, which holds a socket address,
-an optional catalog profile, and an optional SCN source. Request consumers can
-supply target parameters as text through `SnmpTargetInput`. GET uses a
-`Community`, and SET and phase control use `SnmpWriteAccess`. With omitted
+an optional reference to a `DeviceProfile` entry, and an optional SCN source.
+`SnmpTargetInput` resolves the configured profile name during validation. Rust
+callers can also use `DeviceProfile::by_name` and `SnmpTarget::with_profile`.
+GET uses a `Community`, and SET and phase control use `SnmpWriteAccess`. With omitted
 read credentials, `SnmpWriteAccess` uses the write community for associated
 reads. An explicitly empty read community is sent as an empty value.
 
@@ -60,7 +61,11 @@ the host, port, profile, and SCN, and defaults an omitted port to 161.
 SCN-indexed base. A SET value can be supplied as a typed value, as text for
 an explicit SNMP type, or as text for the profile encoder. A known SCN is
 bound during validation. An SCN obtained from the device is bound during
-preparation. OID and value errors report the affected item position.
+preparation. Both paths build the index directly from the SCN bytes and
+validate the complete instance OID. `SnmpInputError` distinguishes a target
+field, an OID, and a SET value. It records the field or address and, for
+request items, the zero-based position. Preparation returns input errors
+through `SnmpError::Input` when they depend on a discovered SCN.
 [Target and access](crates/tools-core/src/snmp/target.rs) ·
 [Request validation](crates/tools-core/src/snmp/request.rs) ·
 [OID resolution](crates/tools-core/src/snmp/resolve.rs)
@@ -72,11 +77,16 @@ calls. Preparation selects the GET decoder from the profile using the final
 instance OID. Catalog entries can have an exact instance rule or an indexed
 pattern, and their MIB names and aliases are optional. GET retains the raw
 SNMP value. Callers can request raw values only or supply a Rust parser.
+A parser failure is available in the item's `decode_error` alongside the raw
+value, and the GET exchange remains successful. Custom value parsers use
+`ParseError::new` to report a diagnostic.
 
 Monitor scenario specs contain validated requests. Monitor uses the same
 preparation and execution, applies one deadline to preparation, and reports
-its lifecycle through task state changes. SET opens a separate client for
-discovery if it needs reads with a different community.
+its lifecycle through task state changes. SNMP agent rejections retain the
+numeric status and wire error-index in `SnmpError::Protocol`. Network failures
+and timeouts remain distinct so Monitor can retry them. SET opens a separate
+client for discovery if it needs reads with a different community.
 [Preparation](crates/tools-core/src/snmp/prepare.rs) ·
 [Execution](crates/tools-core/src/snmp/prepared.rs) ·
 [GET example](crates/tools-core/examples/features/snmp_get.rs) ·
@@ -97,11 +107,14 @@ or enables discovery with `query.target.discover_scn`. YAML items use
 `with_scn: true` to request SCN indexing for a numeric base.
 For flat queries with target fields directly under `query`, the CLI selects
 profile-based addressing and SCN discovery by default. Flat SET queries
-accept the `community` and `community_r` credential names.
-[Profile registry](crates/tools-core/src/snmp/profiles.rs) ·
+accept the `community` and `community_r` credential names. New Monitor scenario
+descriptions, including events written to history, use the canonical profile
+name from the registry. Older descriptions with names such as `PotokUg405`
+retain their original spelling when read.
+[Profile lookup](crates/tools-core/src/snmp/registry/device_profiles/model.rs) ·
 [SCN discovery](crates/tools-core/src/snmp/site_id.rs)
 
-The device profiles provide address rules, aliases, value syntax, read parsers,
+The device profile registry defines the canonical names, address rules, aliases, value syntax, read parsers,
 and write encoders for GET and SET. Phase control resolves its command OIDs
 from the same object definitions. The Signal SXTP catalog includes the
 interface module version and the current phase inside a ring. The ring
