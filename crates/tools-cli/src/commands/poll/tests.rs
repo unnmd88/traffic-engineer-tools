@@ -6,7 +6,7 @@ use tools_core::{
     polling::AttemptConfig,
     snmp::{
         SnmpGetItem, SnmpGetRequest, SnmpProfile, SnmpSetItem, SnmpSetRequest, SnmpTargetInput,
-        SnmpValue, SnmpWriteAccessInput,
+        SnmpValue, SnmpWriteAccess,
     },
 };
 
@@ -33,7 +33,7 @@ async fn both_renderers_display_task_configuration_and_run_limits() {
             profile: Some("potok_ug405".into()),
             ..SnmpTargetInput::new("127.0.0.2")
         },
-        SnmpWriteAccessInput::new("set-write-secret-sentinel")
+        SnmpWriteAccess::new("set-write-secret-sentinel")
             .with_read_community("set-read-secret-sentinel"),
         [
             SnmpSetItem::new("1.3.6.1.4.1.999.124.0", SnmpValue::Integer(7))

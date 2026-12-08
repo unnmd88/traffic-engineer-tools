@@ -180,64 +180,6 @@ impl SnmpTarget {
     }
 }
 
-/// Unvalidated communities for a SET and any associated reads.
-#[derive(derive_more::Debug, Clone)]
-pub struct SnmpWriteAccessInput {
-    #[debug(skip)]
-    write: String,
-    #[debug(skip)]
-    read: Option<String>,
-}
-
-impl SnmpWriteAccessInput {
-    /// Describes a SET using one community for writes and associated reads.
-    pub fn new(write: impl Into<String>) -> Self {
-        Self {
-            write: write.into(),
-            read: None,
-        }
-    }
-
-    /// Supplies a separate community for associated reads.
-    #[must_use]
-    pub fn with_read_community(mut self, read: impl Into<String>) -> Self {
-        self.read = Some(read.into());
-        self
-    }
-}
-
-impl From<&str> for SnmpWriteAccessInput {
-    fn from(write: &str) -> Self {
-        Self::new(write)
-    }
-}
-
-impl From<String> for SnmpWriteAccessInput {
-    fn from(write: String) -> Self {
-        Self::new(write)
-    }
-}
-
-impl TryFrom<SnmpWriteAccessInput> for SnmpWriteAccess {
-    type Error = SnmpQueryError;
-
-    fn try_from(input: SnmpWriteAccessInput) -> Result<Self, Self::Error> {
-        let write = parse_community(input.write, "write_community")?;
-        let read = input
-            .read
-            .map(|community| parse_community(community, "read_community"))
-            .transpose()?;
-        Ok(Self { write, read })
-    }
-}
-
-pub(super) fn parse_community(
-    value: String,
-    field: &'static str,
-) -> Result<Community, SnmpQueryError> {
-    Community::try_from(value).map_err(|source| SnmpQueryError::InvalidCommunity { field, source })
-}
-
 /// Communities for SET and any associated reads, including SCN discovery.
 #[derive(Debug, Clone)]
 pub struct SnmpWriteAccess {
@@ -247,17 +189,18 @@ pub struct SnmpWriteAccess {
 
 impl SnmpWriteAccess {
     /// Uses the supplied community for both writes and associated reads.
-    pub const fn new(community: Community) -> Self {
+    pub fn new(community: impl Into<Community>) -> Self {
         Self {
-            write: community,
+            write: community.into(),
             read: None,
         }
     }
 
     /// Selects a separate community for associated reads.
+    /// An empty community is sent as an empty value on reads.
     #[must_use]
-    pub fn with_read_community(mut self, community: Community) -> Self {
-        self.read = Some(community);
+    pub fn with_read_community(mut self, community: impl Into<Community>) -> Self {
+        self.read = Some(community.into());
         self
     }
 
@@ -269,5 +212,17 @@ impl SnmpWriteAccess {
     /// Returns the community used for associated reads.
     pub fn read_community(&self) -> &Community {
         self.read.as_ref().unwrap_or(&self.write)
+    }
+}
+
+impl From<&str> for SnmpWriteAccess {
+    fn from(community: &str) -> Self {
+        Self::new(community)
+    }
+}
+
+impl From<String> for SnmpWriteAccess {
+    fn from(community: String) -> Self {
+        Self::new(community)
     }
 }

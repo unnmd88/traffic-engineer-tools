@@ -13,8 +13,8 @@ use crate::{
     monitor::{channel::ChannelSender, task::TaskId},
     polling::{AttemptConfig, AttemptOutcome, PollDetails, PollOutcome},
     snmp::{
-        SnmpGetItem, SnmpGetRequest, SnmpSetItem, SnmpSetRequest, SnmpTargetInput,
-        SnmpWriteAccessInput, SwarcoSignalState, business_value::BusinessValue, value::SnmpValue,
+        SnmpGetItem, SnmpGetRequest, SnmpSetItem, SnmpSetRequest, SnmpTargetInput, SnmpWriteAccess,
+        SwarcoSignalState, business_value::BusinessValue, value::SnmpValue,
     },
 };
 
@@ -104,8 +104,8 @@ fn set_request(
         None => SnmpSetItem::typed_text("1.3.6.1.4.1.999.1.0", "integer", "42"),
     };
     let access = match community_r {
-        Some(read) => SnmpWriteAccessInput::new("private").with_read_community(read),
-        None => SnmpWriteAccessInput::new("private"),
+        Some(read) => SnmpWriteAccess::new("private").with_read_community(read),
+        None => SnmpWriteAccess::new("private"),
     };
     SnmpSetRequest::try_new(target(peer, profile), access, [item]).unwrap()
 }

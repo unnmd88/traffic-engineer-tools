@@ -75,13 +75,6 @@ pub enum SnmpError {
 /// Ошибка парсинга значения в доменный тип.
 #[derive(Error, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ParseError {
-    #[error("invalid length: {message} (min: {min}, max: {max}, got: {provide})")]
-    InvalidLength {
-        message: String,
-        min: usize,
-        max: usize,
-        provide: usize,
-    },
     #[error("invalid value: {value}, reason: {reason}")]
     InvalidValue { value: String, reason: String },
     #[error("expected {expected}, but got {actual}")]
@@ -129,15 +122,6 @@ pub enum SnmpQueryError {
     /// A raw target selects both a supplied SCN and discovery.
     #[error("set either scn or discover_scn on an SNMP target")]
     ConflictingScnSources,
-    /// A raw community could not be parsed.
-    #[error("invalid {field}: {source}")]
-    InvalidCommunity {
-        /// Name of the field supplying the community.
-        field: &'static str,
-        /// Reason the community is invalid.
-        #[source]
-        source: ParseError,
-    },
     #[error("invalid snmp-oid(pos: {pos}): {oid}")]
     InvalidSnmpOid { pos: usize, oid: String },
     /// An address rule could not be applied to an item.

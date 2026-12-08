@@ -13,7 +13,7 @@ use tools_core::{
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let community = env::var("SNMP_WRITE_COMMUNITY")?.parse()?;
+    let community = env::var("SNMP_WRITE_COMMUNITY")?;
     let cycle = PhaseCycle {
         target: SnmpTarget::new(([127, 0, 0, 1], 1161).into()).with_profile(SnmpProfile::Swarco),
         access: SnmpWriteAccess::new(community),

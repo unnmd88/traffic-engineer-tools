@@ -9,7 +9,7 @@ use tools_core::{
     polling::AttemptConfig,
     snmp::{
         BusinessValue, SnmpGetItem, SnmpGetRequest, SnmpProfile, SnmpSetItem, SnmpSetRequest,
-        SnmpTargetInput, SnmpValue, SnmpWriteAccessInput,
+        SnmpTargetInput, SnmpValue, SnmpWriteAccess,
     },
 };
 
@@ -47,7 +47,7 @@ fn set_task(name: &str) -> TaskConfig {
     };
     let request = SnmpSetRequest::try_new(
         target,
-        SnmpWriteAccessInput::new(SET_WRITE_COMMUNITY).with_read_community(SET_READ_COMMUNITY),
+        SnmpWriteAccess::new(SET_WRITE_COMMUNITY).with_read_community(SET_READ_COMMUNITY),
         [
             SnmpSetItem::new("1.3.6.1.2.1.1.5.0", SnmpValue::OctetString(vec![0, 128, 255]))
                 .with_name("binary"),

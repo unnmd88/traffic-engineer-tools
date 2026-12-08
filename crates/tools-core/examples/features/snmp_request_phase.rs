@@ -28,11 +28,10 @@ async fn main() -> Result<()> {
     let target: SocketAddr = target.parse().context("invalid controller address")?;
     let stage: Stage = stage.parse().context("invalid phase number")?;
     let write_community = env::var("SNMP_WRITE_COMMUNITY")
-        .context("set SNMP_WRITE_COMMUNITY to the controller's write community")?
-        .parse()?;
+        .context("set SNMP_WRITE_COMMUNITY to the controller's write community")?;
     let access = SnmpWriteAccess::new(write_community);
     let access = match env::var("SNMP_READ_COMMUNITY") {
-        Ok(community) => access.with_read_community(community.parse()?),
+        Ok(community) => access.with_read_community(community),
         Err(env::VarError::NotPresent) => access,
         Err(error) => return Err(error).context("could not read SNMP_READ_COMMUNITY"),
     };

@@ -1,44 +1,41 @@
-use std::str::FromStr;
-
-use derive_more::{AsRef, Deref, Display, Into};
-
-use crate::snmp::ParseError;
-
-#[derive(derive_more::Debug, Clone, Hash, Eq, PartialEq, Into, AsRef, Deref, Display)]
+/// A UTF-8 community value for the SNMPv2c client.
+///
+/// [RFC 1901] represents a community as an `OCTET STRING`. The client sends
+/// the original UTF-8 bytes, including whitespace and empty strings.
+/// The size of the full SNMP message constrains the length ([RFC 3584]).
+///
+/// [RFC 1901]: https://www.rfc-editor.org/rfc/rfc1901.html#section-3
+/// [RFC 3584]: https://www.rfc-editor.org/rfc/rfc3584.html#section-5.3
+#[derive(derive_more::Debug, Clone, Hash, Eq, PartialEq)]
 pub struct Community(#[debug(skip)] String);
 
 impl Community {
-    pub fn parse(value: String) -> Result<Self, ParseError> {
-        if value.is_empty() {
-            return Err(ParseError::CantBeEmpty {
-                name: "community".to_string(),
-            });
-        }
-        if value.len() > 32 {
-            return Err(ParseError::InvalidLength {
-                message: "community string too long.".to_string(),
-                min: 1,
-                max: 32,
-                provide: value.len(),
-            });
-        }
-        Ok(Self(value))
+    /// Creates a community from the supplied UTF-8 text, preserving its bytes.
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    /// Returns the original community as text.
+    pub const fn as_str(&self) -> &str {
+        self.0.as_str()
     }
 }
 
-impl TryFrom<String> for Community {
-    type Error = ParseError;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::parse(value)
+impl From<String> for Community {
+    fn from(value: String) -> Self {
+        Self::new(value)
     }
 }
 
-impl FromStr for Community {
-    type Err = ParseError;
+impl From<&str> for Community {
+    fn from(value: &str) -> Self {
+        Self::new(value)
+    }
+}
 
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        Self::parse(value.to_owned())
+impl From<Community> for String {
+    fn from(value: Community) -> Self {
+        value.0
     }
 }
 
@@ -47,37 +44,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_conversions_enforce_the_same_byte_length_limits() {
-        for value in [
-            String::new(),
-            "p".to_string(),
-            "p".repeat(32),
-            "p".repeat(33),
-            "я".repeat(17),
-        ] {
-            let results = [
-                Community::parse(value.clone()),
-                Community::try_from(value.clone()),
-                value.parse::<Community>(),
-            ];
-            for result in results {
-                match value.len() {
-                    0 => assert!(matches!(result, Err(ParseError::CantBeEmpty { .. }))),
-                    1..=32 => assert_eq!(result.unwrap().as_str(), value),
-                    length => assert!(matches!(
-                        result,
-                        Err(ParseError::InvalidLength { min: 1, max: 32, provide, .. })
-                            if provide == length
-                    )),
-                }
-            }
+    fn new_preserves_the_original_text() {
+        let long = "я".repeat(17);
+        for value in ["", " public ", " ", "public\0", long.as_str()] {
+            assert_eq!(Community::new(value).as_str(), value);
+            assert_eq!(String::from(Community::new(value.to_owned())), value);
         }
     }
 
     #[test]
-    fn validated_values_can_still_be_consumed_as_strings() {
-        let community: Community = "public".parse().unwrap();
-        let value: String = community.into();
-        assert_eq!(value, "public");
+    fn debug_omits_the_community() {
+        let community = Community::new("private-community");
+        assert!(!format!("{community:?}").contains(community.as_str()));
     }
 }

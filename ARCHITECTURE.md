@@ -32,8 +32,18 @@ color, for example `GREEN restGreen`.
 
 GET, SET, and phase control share `SnmpTarget`, which holds a socket address,
 an optional catalog profile, and an optional SCN source. Request consumers can
-supply text through `SnmpTargetInput` and `SnmpWriteAccessInput`. The latter
-accepts a write community and an optional separate read community.
+supply target parameters as text through `SnmpTargetInput`. GET uses a
+`Community`, and SET and phase control use `SnmpWriteAccess`. With omitted
+read credentials, `SnmpWriteAccess` uses the write community for associated
+reads. An explicitly empty read community is sent as an empty value.
+
+SNMPv2c carries the community as an `OCTET STRING`. The `async-snmp` client
+accepts UTF-8 text, and `Community::new` takes that text infallibly and keeps
+the original bytes, including whitespace and empty strings. The full SNMP
+message size constrains the length, and the agent controls access.
+[RFC 1901](https://www.rfc-editor.org/rfc/rfc1901.html#section-3) ·
+[RFC 3584](https://www.rfc-editor.org/rfc/rfc3584.html#section-5.3) ·
+[Community type](crates/tools-core/src/snmp/community.rs)
 
 An `OidTarget` selects an exact numeric OID, profile-based addressing, or a
 numeric base that needs the profile's SCN index. Names and aliases use the
@@ -43,8 +53,8 @@ including a known base. Explicit SCN indexing requires a profile with an SCN
 rule and accepts bases outside the catalog. A known instance or a base with
 another index rule is rejected.
 
-`SnmpGetRequest::try_new` and `SnmpSetRequest::try_new` validate the target,
-communities, and items without opening a socket. Target validation parses
+`SnmpGetRequest::try_new` and `SnmpSetRequest::try_new` validate the target
+and items without opening a socket. Target validation parses
 the host, port, profile, and SCN, and defaults an omitted port to 161.
 `SnmpOidInput` accepts a numeric OID or profile name and provides an explicit
 SCN-indexed base. A SET value can be supplied as a typed value, as text for

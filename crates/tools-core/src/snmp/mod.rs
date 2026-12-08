@@ -53,10 +53,12 @@
 //!
 //! Use [`SnmpSetItem::profile_text`] to let the profile encode text for an
 //! instance, or pass an already typed [`SnmpValue`] to [`SnmpSetItem::new`].
-//! Use [`SnmpWriteAccessInput`] when SCN discovery needs separate credentials.
+//! Use [`SnmpWriteAccess`] when SCN discovery needs separate credentials.
 //!
 //! Applications supply input from their own configuration or user interface.
-//! The same request constructors validate SNMP parameters for every caller.
+//! The request constructors validate targets and items for every caller.
+//! [`Community`] preserves the supplied UTF-8 bytes for transmission, including
+//! whitespace and empty strings.
 //!
 //! ## Other SNMP operations
 //!
@@ -118,6 +120,6 @@ pub use request::{
 };
 pub use resolve::encode_set_value;
 pub use response::SnmpGetSample;
-pub use target::{ScnSource, SnmpTarget, SnmpTargetInput, SnmpWriteAccess, SnmpWriteAccessInput};
+pub use target::{ScnSource, SnmpTarget, SnmpTargetInput, SnmpWriteAccess};
 pub use value::{SnmpValue, SnmpValueType};
 pub use varbind::SnmpVarbind;

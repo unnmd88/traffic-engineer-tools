@@ -134,3 +134,30 @@ fn print_phase_index(oid: &SnmpOid, column: &SnmpOid) -> bool {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use crate::cli::{Cli, Commands};
+
+    #[test]
+    fn scan_scn_preserves_the_community_argument() {
+        let long = format!(" {} ", "я".repeat(17));
+        for value in ["", long.as_str()] {
+            let cli = Cli::try_parse_from([
+                "tctl",
+                "scan-scn",
+                "--host",
+                "127.0.0.1",
+                "--community",
+                value,
+            ])
+            .unwrap();
+            let Commands::ScanScn(args) = cli.command else {
+                panic!("expected scan-scn command");
+            };
+            assert_eq!(args.community.as_str(), value);
+        }
+    }
+}

@@ -1,9 +1,8 @@
 use super::{
     Community, OidValueDisplayFn, SnmpError, SnmpOid, SnmpProfile, SnmpQueryError, SnmpSetValue,
-    SnmpTarget, SnmpTargetInput, SnmpValue, SnmpWriteAccess, SnmpWriteAccessInput,
+    SnmpTarget, SnmpTargetInput, SnmpValue, SnmpWriteAccess,
     item::{GetBinding, GetDecoder, OidTarget, SetValueBinding},
     resolve::{RequestPlan, encode_profile_value, encode_typed_value, plan_item_oid},
-    target::parse_community,
 };
 
 /// An SNMP GET declaration validated without network access.
@@ -18,10 +17,11 @@ impl SnmpGetRequest {
     /// Validates a GET for one agent, preserving item order.
     ///
     /// A string item denotes an exact numeric OID or an object name or alias.
+    /// The community is sent as supplied.
     ///
     /// # Errors
     ///
-    /// Returns an error if the target, community, or an item is invalid.
+    /// Returns an error if the target or an item is invalid.
     /// Addresses that depend on a discovered SCN are completed during preparation.
     pub fn try_new(
         target: impl Into<SnmpTargetInput>,
@@ -29,7 +29,6 @@ impl SnmpGetRequest {
         oids: impl IntoIterator<Item: Into<SnmpGetItem>>,
     ) -> Result<Self, SnmpQueryError> {
         let target: SnmpTarget = target.into().try_into()?;
-        let community = parse_community(community.into(), "community")?;
         let items = oids
             .into_iter()
             .enumerate()
@@ -42,7 +41,7 @@ impl SnmpGetRequest {
         Ok(Self {
             plan: RequestPlan::new(&target, items)?,
             target,
-            community,
+            community: Community::new(community),
         })
     }
 
@@ -67,20 +66,19 @@ pub struct SnmpSetRequest {
 impl SnmpSetRequest {
     /// Validates a SET for one agent, preserving item order.
     ///
-    /// Pass a write community or use [SnmpWriteAccessInput] for separate reads.
+    /// Pass a write community as text or use [SnmpWriteAccess] for separate reads.
     ///
     /// # Errors
     ///
-    /// Returns an error if the target, access, or an item is invalid.
+    /// Returns an error if the target or an item is invalid.
     /// Addresses and value encoders that depend on a discovered SCN are
     /// resolved during preparation.
     pub fn try_new(
         target: impl Into<SnmpTargetInput>,
-        access: impl Into<SnmpWriteAccessInput>,
+        access: impl Into<SnmpWriteAccess>,
         oids: impl IntoIterator<Item = SnmpSetItem>,
     ) -> Result<Self, SnmpQueryError> {
         let target: SnmpTarget = target.into().try_into()?;
-        let access = access.into().try_into()?;
         let items = oids
             .into_iter()
             .enumerate()
@@ -102,7 +100,7 @@ impl SnmpSetRequest {
         }
         Ok(Self {
             target,
-            access,
+            access: access.into(),
             plan,
         })
     }

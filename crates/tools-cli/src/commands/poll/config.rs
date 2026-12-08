@@ -9,7 +9,7 @@ use tools_core::{
     polling::AttemptConfig,
     snmp::{
         SnmpGetItem, SnmpGetRequest, SnmpOidInput, SnmpSetItem, SnmpSetRequest, SnmpTargetInput,
-        SnmpWriteAccessInput,
+        SnmpWriteAccess,
     },
 };
 
@@ -302,7 +302,7 @@ impl TryFrom<TaskConfigDto> for InitialTask {
                 read_community,
                 oids,
             } => {
-                let mut access = SnmpWriteAccessInput::new(write_community);
+                let mut access = SnmpWriteAccess::new(write_community);
                 if let Some(read_community) = read_community {
                     access = access.with_read_community(read_community);
                 }

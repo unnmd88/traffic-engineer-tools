@@ -11,8 +11,8 @@ use tools_core::{
         BusinessValue, PhaseControlError, PhaseCycle, PhaseCycleError, PhaseStep, ScnSource,
         SnmpError, SnmpGetItem, SnmpGetRequest, SnmpOid, SnmpOidInput, SnmpPhaseControlSpec,
         SnmpProfile, SnmpQueryError, SnmpSetItem, SnmpSetRequest, SnmpTarget, SnmpTargetInput,
-        SnmpValue, SnmpWriteAccess, SnmpWriteAccessInput, prepare_get, prepare_phase_control,
-        prepare_phase_cycle, prepare_set,
+        SnmpValue, SnmpWriteAccess, prepare_get, prepare_phase_control, prepare_phase_cycle,
+        prepare_set,
     },
     stage::Stage,
 };
@@ -64,7 +64,7 @@ fn request_target(peer: &UdpSocket, profile: &str) -> SnmpTargetInput {
 }
 
 fn write_access() -> SnmpWriteAccess {
-    SnmpWriteAccess::new("write".parse().unwrap()).with_read_community("read".parse().unwrap())
+    SnmpWriteAccess::new("write").with_read_community("read")
 }
 
 #[tokio::test]
@@ -74,7 +74,7 @@ async fn swarco_get_uses_the_decoder_only_for_the_final_instance() {
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let request = SnmpGetRequest::try_new(
         request_target(&peer, "swarco"),
-        "read",
+        "",
         [
             SnmpGetItem::new("stage"),
             SnmpGetItem::new(INSTANCE),
@@ -88,7 +88,7 @@ async fn swarco_get_uses_the_decoder_only_for_the_final_instance() {
         prepared.execute(),
         exchange(
             &peer,
-            b"read",
+            b"",
             PduType::GetRequest,
             &[
                 (INSTANCE, Value::Null),
@@ -345,7 +345,7 @@ async fn prepared_set_skips_discovery_but_uses_the_profile_encoder() {
     };
     let request = SnmpSetRequest::try_new(
         target,
-        SnmpWriteAccessInput::new("write").with_read_community("read"),
+        write_access(),
         [
             SnmpSetItem::profile_text(FORCE_CO1, "3"),
             SnmpSetItem::new(FORCE_BASE, SnmpValue::OctetString(vec![2])),
@@ -380,10 +380,11 @@ async fn prepared_set_skips_discovery_but_uses_the_profile_encoder() {
 
 #[tokio::test]
 async fn prepared_set_discovers_scn_with_read_community_then_writes_with_write_community() {
+    const WRITE_COMMUNITY: &str = "  тестовая community longer than 32 bytes  ";
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let request = SnmpSetRequest::try_new(
         request_target(&peer, "potok_ug405").discover_scn(),
-        SnmpWriteAccessInput::new("write").with_read_community("read"),
+        SnmpWriteAccess::new(WRITE_COMMUNITY).with_read_community(""),
         [SnmpSetItem::profile_text(
             SnmpOidInput::with_scn(FORCE_BASE),
             "3",
@@ -401,7 +402,7 @@ async fn prepared_set_discovers_scn_with_read_community_then_writes_with_write_c
             async {
                 let (message, source) = receive(&peer).await;
                 let pdu = message.pdu.standard().unwrap();
-                assert_eq!(message.community.as_ref(), b"read");
+                assert!(message.community.is_empty());
                 assert_eq!(pdu.pdu_type, PduType::GetRequest);
                 assert_eq!(pdu.varbinds[0].oid.to_string(), "1.3.6.1.4.1.13267.3.2.5.1.1.2.0");
                 let mut response = pdu.to_response();
@@ -411,7 +412,7 @@ async fn prepared_set_discovers_scn_with_read_community_then_writes_with_write_c
 
                 let (message, source) = receive(&peer).await;
                 let pdu = message.pdu.standard().unwrap();
-                assert_eq!(message.community.as_ref(), b"write");
+                assert_eq!(message.community.as_ref(), WRITE_COMMUNITY.as_bytes());
                 assert_eq!(pdu.pdu_type, PduType::SetRequest);
                 assert_eq!(
                     pdu.varbinds[0].oid.to_string(),
@@ -442,7 +443,7 @@ async fn set_preparation_reports_the_resolved_instance_when_profile_encoding_fai
     };
     let request = SnmpSetRequest::try_new(
         target,
-        SnmpWriteAccessInput::new("write").with_read_community("read"),
+        write_access(),
         [
             SnmpSetItem::new(OPERATION_MODE, SnmpValue::Integer(3)),
             SnmpSetItem::profile_text("set_stage", "65"),
@@ -480,7 +481,7 @@ async fn check_prepared_peek_set_with_scn(scn: Option<Scn>) {
     };
     let request = SnmpSetRequest::try_new(
         target,
-        SnmpWriteAccessInput::new("write").with_read_community("read"),
+        write_access(),
         [
             ("operation_mode", "3"),
             ("utcControlTO", "1"),

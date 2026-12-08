@@ -18,7 +18,7 @@ pub struct SnmpClientConfig {
 
 impl SnmpClientConfig {
     pub async fn connect(&self) -> Result<Client, SnmpError> {
-        Client::builder(self.target, Auth::v2c(self.community.clone()))
+        Client::builder(self.target, Auth::v2c(self.community.as_str()))
             .timeout(self.timeout)
             .retry(if self.retries > 0 {
                 Retry::fixed(self.retries, self.retry_delay)
