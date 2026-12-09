@@ -1,8 +1,9 @@
 use std::{net::SocketAddr, num::NonZeroU16};
 
-use crate::Scn;
-
-use super::{Community, DeviceProfile, SnmpInputError};
+use crate::{
+    Scn,
+    snmp::{Community, DeviceProfile, SnmpInputError},
+};
 
 /// An SNMP endpoint before validation.
 #[derive(Debug, Clone)]
@@ -193,7 +194,7 @@ impl TryFrom<SnmpTargetInput> for SnmpTarget {
     }
 }
 
-pub(super) fn resolve_profile(
+pub(crate) fn resolve_profile(
     name: Option<&str>,
 ) -> Result<Option<&'static DeviceProfile>, SnmpInputError> {
     name.map(|name| {
@@ -206,7 +207,7 @@ pub(super) fn resolve_profile(
     .transpose()
 }
 
-pub(super) fn parse_scn(raw: &str) -> Result<Scn, SnmpInputError> {
+pub(crate) fn parse_scn(raw: &str) -> Result<Scn, SnmpInputError> {
     raw.parse()
         .map_err(|source: crate::scn::ScnError| SnmpInputError::Target {
             field: "scn".into(),
@@ -279,8 +280,8 @@ impl SnmpTarget {
 /// Communities for SET and any associated reads, including SCN discovery.
 #[derive(Debug, Clone)]
 pub struct SnmpWriteAccess {
-    pub(super) write: Community,
-    pub(super) read: Option<Community>,
+    pub(crate) write: Community,
+    pub(crate) read: Option<Community>,
 }
 
 impl SnmpWriteAccess {

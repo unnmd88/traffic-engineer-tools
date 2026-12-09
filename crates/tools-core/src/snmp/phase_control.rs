@@ -5,9 +5,9 @@ use crate::stage::Stage;
 use super::{
     ParseError, SnmpClient, SnmpError, SnmpInputError, SnmpOid, SnmpRequestOptions, SnmpTarget,
     SnmpValue, SnmpWriteAccess,
-    prepare::{WriteClients, prepare_write_clients},
     registry::device_profiles::PhaseProcedure,
-    resolve::{PlannedOid, ScnDiscoveryPlan, plan_profile_oid},
+    request::plan::{PlannedOid, ScnDiscoveryPlan, plan_profile_oid},
+    request::prepare::{WriteClients, prepare_write_clients},
 };
 
 const STANDALONE_MODE: i32 = 1;

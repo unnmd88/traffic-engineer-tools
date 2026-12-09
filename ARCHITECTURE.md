@@ -69,8 +69,8 @@ UTC base without a profile. Callers can apply a known SCN later with
 plan, and options. When a pending element needs discovery, preparation gets
 one SCN using the selected profile and completes all pending OIDs. Missing
 discovery support and invalid final OIDs produce item errors.
-[GET and SET request inputs](crates/tools-core/src/snmp/request.rs) ·
-[OID resolution](crates/tools-core/src/snmp/resolve.rs) ·
+[Request and response module](crates/tools-core/src/snmp/request/mod.rs) ·
+[OID resolution](crates/tools-core/src/snmp/request/plan.rs) ·
 [Preparation](crates/tools-core/src/snmp/prepare.rs)
 
 `SnmpSetRequest::try_new` validates the target and items without opening a

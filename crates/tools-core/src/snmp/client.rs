@@ -4,7 +4,8 @@ use async_snmp::{Auth, Client, Retry};
 use tokio::time::Duration;
 
 use crate::snmp::{
-    SnmpError, community::Community, oid::SnmpOid, value::SnmpValue, varbind::SnmpVarbind,
+    SnmpError, community::Community, oid::SnmpOid, request::response::SnmpVarbind,
+    value::SnmpValue,
 };
 
 #[derive(Debug, Clone)]

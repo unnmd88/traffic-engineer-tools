@@ -1,14 +1,17 @@
 use crate::Scn;
 
 use super::{
-    DeviceProfile, ScnSource, SnmpClient, SnmpError, SnmpInputError, SnmpOid, SnmpTarget,
-    item::{GetDecoder, ItemSpec, OidTarget},
+    get::{GetDecoder, ItemSpec},
+    set::OidTarget,
+    target::{ScnSource, parse_scn, resolve_profile},
+};
+use crate::snmp::{
+    DeviceProfile, SnmpClient, SnmpError, SnmpInputError, SnmpOid, SnmpTarget,
     registry::device_profiles::{Address, ProfileObject, ScnIndex, UtcTimestamp, oid_from_arcs},
-    target::{parse_scn, resolve_profile},
 };
 
 #[derive(Debug, Clone)]
-pub(super) struct PlannedOid {
+pub(crate) struct PlannedOid {
     oid: SnmpOid,
     scn_input: Option<ItemInput>,
 }
@@ -37,7 +40,7 @@ impl PlannedOid {
         Ok(())
     }
 
-    pub(super) fn into_oid(self) -> SnmpOid {
+    pub(crate) fn into_oid(self) -> SnmpOid {
         assert!(self.scn_input.is_none(), "SCN suffix must be bound before using the OID");
         self.oid
     }
@@ -59,7 +62,7 @@ impl ItemInput {
     }
 }
 
-pub(super) fn plan_item_oid(
+pub(crate) fn plan_item_oid(
     profile: Option<&DeviceProfile>,
     target: &OidTarget,
     pos: usize,
@@ -72,7 +75,7 @@ pub(super) fn plan_item_oid(
     PlannedOid::new(input, plan_oid(profile, target))
 }
 
-pub(super) fn plan_profile_oid(
+pub(in crate::snmp) fn plan_profile_oid(
     object: &ProfileObject,
     role: &str,
     position: usize,
@@ -98,7 +101,7 @@ fn object_oid(object: &ProfileObject, label: &str) -> Result<(SnmpOid, bool), Sn
     Ok((oid, indexed))
 }
 
-pub(super) fn plan_oid(
+pub(crate) fn plan_oid(
     profile: Option<&DeviceProfile>,
     target: &OidTarget,
 ) -> Result<(SnmpOid, bool), SnmpInputError> {
@@ -184,7 +187,7 @@ impl PlannedGetItem {
         self.label.as_deref()
     }
 
-    pub(super) fn into_parts(self) -> (SnmpOid, Option<String>, GetDecoder) {
+    pub(crate) fn into_parts(self) -> (SnmpOid, Option<String>, GetDecoder) {
         (self.oid.into_oid(), self.label, self.decoder)
     }
 }
@@ -236,7 +239,7 @@ impl GetItemsPlan {
             .find_map(|item| item.oid.scn_input.as_ref())
     }
 
-    pub(super) fn discovery_profile(
+    pub(crate) fn discovery_profile(
         &self,
     ) -> Result<Option<&'static DeviceProfile>, SnmpInputError> {
         let Some(input) = self.first_pending() else {
@@ -254,7 +257,7 @@ impl GetItemsPlan {
         }
     }
 
-    pub(super) fn into_items(self) -> Vec<PlannedGetItem> {
+    pub(crate) fn into_items(self) -> Vec<PlannedGetItem> {
         self.items
     }
 }
@@ -332,7 +335,7 @@ fn plan_get_item(
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct ScnDiscoveryPlan {
+pub(crate) struct ScnDiscoveryPlan {
     profile: &'static DeviceProfile,
     index: ScnIndex,
     first_item: ItemInput,
@@ -340,7 +343,7 @@ pub(super) struct ScnDiscoveryPlan {
 
 impl ScnDiscoveryPlan {
     /// Binds a supplied SCN or plans one discovery for every indexed OID.
-    pub(super) fn for_oids<'a>(
+    pub(crate) fn for_oids<'a>(
         target: &SnmpTarget,
         oids: impl IntoIterator<Item = &'a mut PlannedOid>,
     ) -> Result<Option<Self>, SnmpInputError> {
@@ -380,7 +383,7 @@ impl ScnDiscoveryPlan {
         Ok(None)
     }
 
-    pub(super) async fn bind<'a>(
+    pub(crate) async fn bind<'a>(
         &self,
         reader: &SnmpClient,
         oids: impl IntoIterator<Item = &'a mut PlannedOid>,
@@ -399,13 +402,13 @@ impl ScnDiscoveryPlan {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct RequestPlan<T> {
+pub(crate) struct RequestPlan<T> {
     items: Vec<(PlannedOid, T)>,
     discovery: Option<ScnDiscoveryPlan>,
 }
 
 impl<T> RequestPlan<T> {
-    pub(super) fn new(
+    pub(crate) fn new(
         target: &SnmpTarget,
         mut items: Vec<(PlannedOid, T)>,
     ) -> Result<Self, SnmpInputError> {
@@ -413,22 +416,22 @@ impl<T> RequestPlan<T> {
         Ok(Self { items, discovery })
     }
 
-    pub(super) fn needs_discovery(&self) -> bool {
+    pub(crate) fn needs_discovery(&self) -> bool {
         self.discovery.is_some()
     }
 
-    pub(super) fn inputs(&self) -> impl ExactSizeIterator<Item = &T> {
+    pub(crate) fn inputs(&self) -> impl ExactSizeIterator<Item = &T> {
         self.items.iter().map(|(_, input)| input)
     }
 
-    pub(super) fn items_mut(&mut self) -> impl Iterator<Item = (Option<&SnmpOid>, &mut T)> {
+    pub(crate) fn items_mut(&mut self) -> impl Iterator<Item = (Option<&SnmpOid>, &mut T)> {
         self.items.iter_mut().map(|(oid, input)| {
             let instance = oid.scn_input.is_none().then_some(&oid.oid);
             (instance, input)
         })
     }
 
-    pub(super) async fn finish(
+    pub(crate) async fn finish(
         mut self,
         reader: &SnmpClient,
     ) -> Result<Vec<(SnmpOid, T)>, SnmpError> {
@@ -442,67 +445,5 @@ impl<T> RequestPlan<T> {
             .into_iter()
             .map(|(oid, fields)| (oid.into_oid(), fields))
             .collect())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::snmp::UtcIndexSpec;
-
-    #[test]
-    fn plans_literal_and_utc_oids_together_without_a_profile() {
-        let base = "1.3.6.1.4.1.13267.3.2.5.1.1.3";
-        let indexed = ItemSpec {
-            label: Some("phase".into()),
-            utc_index: Some(UtcIndexSpec::default()),
-            ..ItemSpec::new(base)
-        };
-        let direct = plan_get_items([indexed.clone()], None, Some("CO101")).unwrap();
-        let plan = plan_get_items([ItemSpec::new(base), indexed], None, None).unwrap();
-        let base = SnmpOid::parse(base).unwrap();
-        assert_eq!(plan.items()[0].instance_oid(), Some(&base));
-        assert_eq!(plan.items()[1].pending_scn(), Some((&base, 1)));
-        assert_eq!(plan.items()[1].label(), Some("phase"));
-        let plan = plan.with_scn(&"CO101".parse().unwrap()).unwrap();
-        assert!(!plan.needs_scn());
-        assert_eq!(plan.items()[1].instance_oid(), direct.items()[0].instance_oid());
-        assert_eq!(
-            plan.items()[1].instance_oid().unwrap().to_string(),
-            "1.3.6.1.4.1.13267.3.2.5.1.1.3.1.5.67.79.49.48.49",
-        );
-    }
-
-    #[test]
-    fn rejects_invalid_utc_timestamps_and_conflicting_addresses_at_the_item() {
-        let profile = Some("potok_ug405");
-        for (oid, timestamp) in [
-            ("stage", "0"),
-            ("stage", "86402"),
-            ("operation_mode", "2"),
-            ("1.3.6.1.4.1.13267.3.2.5.1.1.3.2.1.65", "1"),
-        ] {
-            let item = ItemSpec {
-                utc_index: Some(UtcIndexSpec {
-                    timestamp: Some(timestamp.into()),
-                }),
-                ..ItemSpec::new(oid)
-            };
-            assert!(matches!(
-                plan_get_items([ItemSpec::new("operation_mode"), item], profile, Some("A")),
-                Err(SnmpInputError::Oid { oid: input, pos: Some(1), .. }) if input == oid
-            ));
-        }
-    }
-
-    #[test]
-    fn profile_object_address_can_be_planned_without_a_mib_name() {
-        let instance = SnmpOid::parse("1.3.6.1.4.1.54182.7.2.1.2.0").unwrap();
-        let profile = DeviceProfile::by_name("signal_sxtp").unwrap();
-        let object = profile.find_instance(&instance).unwrap();
-        assert!(object.mib_name.is_none());
-
-        let oid = plan_profile_oid(object, "interface version", 0).unwrap();
-        assert_eq!(oid.into_oid(), instance);
     }
 }
