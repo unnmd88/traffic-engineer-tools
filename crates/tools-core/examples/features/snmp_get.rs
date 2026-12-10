@@ -2,9 +2,7 @@
 //!
 //! Run with `cargo run -p tools-core --example snmp_get`.
 
-use tools_core::snmp::{
-    ItemSpec, SnmpGetRequest, UtcIndexSpec, parse_target, plan_get_items, prepare_get,
-};
+use tools_core::snmp::{ItemSpec, SnmpGetRequest, UtcIndexSpec, plan_get_items, prepare_get};
 
 #[tokio::main]
 async fn main() -> Result<(), tools_core::Error> {
@@ -23,11 +21,10 @@ async fn main() -> Result<(), tools_core::Error> {
     );
     request.profile = Some("potok_ug405".into());
 
-    let address = parse_target(&request.target)?;
     let plan = plan_get_items(request.items, request.profile.as_deref(), request.scn.as_deref())?;
 
     // Both indexed items share one SCN discovery during preparation.
-    let prepared = prepare_get(address, request.community, plan, request.options).await?;
+    let prepared = prepare_get(request.target, request.community, plan, request.options).await?;
 
     // Reuse the prepared request for further reads of the same OIDs.
     for sample in prepared.execute().await? {

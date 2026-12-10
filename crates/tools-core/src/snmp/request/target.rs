@@ -1,4 +1,4 @@
-use std::{net::SocketAddr, num::NonZeroU16};
+use std::{fmt, net::SocketAddr, num::NonZeroU16};
 
 use crate::{
     Scn,
@@ -12,8 +12,6 @@ pub enum Target {
     Address(String),
     /// A separate IP address and port.
     HostPort(String, u16),
-    /// An address supplied by the caller, including any IPv6 scope ID.
-    Socket(SocketAddr),
 }
 
 impl From<&str> for Target {
@@ -31,6 +29,42 @@ impl From<String> for Target {
 impl From<SocketAddr> for Target {
     fn from(address: SocketAddr) -> Self {
         Self::Socket(address)
+    }
+}
+
+impl fmt::Display for Target {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Address(address) => f.write_str(address),
+            Self::HostPort(host, port) => {
+                if host.contains(':') && !(host.starts_with('[') && host.ends_with(']')) {
+                    write!(f, "[{host}]:{port}")
+                } else {
+                    write!(f, "{host}:{port}")
+                }
+            }
+            Self::Socket(address) => address.fmt(f),
+        }
+    }
+}
+
+impl From<Target> for async_snmp::Target {
+    fn from(target: Target) -> Self {
+        match target {
+            Target::Address(address) => Self::Address(address),
+            Target::HostPort(host, port) => Self::HostPort(host, port),
+            Target::Socket(address) => {
+                // Preserve an IPv6 scope ID that async-snmp drops when it
+                // converts a `SocketAddr` itself.
+                let host = match address {
+                    SocketAddr::V6(v6) if v6.scope_id() != 0 => {
+                        format!("{}%{}", v6.ip(), v6.scope_id())
+                    }
+                    _ => address.ip().to_string(),
+                };
+                Self::HostPort(host, address.port())
+            }
+        }
     }
 }
 

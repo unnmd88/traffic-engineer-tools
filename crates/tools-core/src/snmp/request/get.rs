@@ -1,8 +1,6 @@
-use std::net::SocketAddr;
-
 use super::{
     plan::{GetItemsPlan, plan_get_items},
-    target::{Target, parse_target},
+    target::Target,
 };
 use crate::snmp::{Community, OidValueDisplayFn, SnmpInputError, SnmpRequestOptions};
 
@@ -42,14 +40,12 @@ impl SnmpGetRequest {
         }
     }
 
-    pub(crate) fn plan(&self) -> Result<(SocketAddr, GetItemsPlan), SnmpInputError> {
-        let address = parse_target(&self.target)?;
-        let plan = plan_get_items(
+    pub(crate) fn plan(&self) -> Result<GetItemsPlan, SnmpInputError> {
+        plan_get_items(
             self.items.iter().cloned(),
             self.profile.as_deref(),
             self.scn.as_deref(),
-        )?;
-        Ok((address, plan))
+        )
     }
 }
 

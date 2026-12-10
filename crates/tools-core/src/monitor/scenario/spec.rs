@@ -1,8 +1,6 @@
-use std::net::SocketAddr;
-
 use crate::{
     polling::AttemptConfig,
-    snmp::{GetItemsPlan, SnmpGetRequest, SnmpSetRequest},
+    snmp::{GetItemsPlan, SnmpGetRequest, SnmpSetRequest, Target},
 };
 
 use super::{PollSchedule, ScenarioSpecError};
@@ -47,7 +45,7 @@ impl ScenarioSpec {
 #[derive(Clone, Debug)]
 pub struct SnmpGetScenarioSpec {
     pub(super) request: SnmpGetRequest,
-    pub(super) address: SocketAddr,
+    pub(super) address: Target,
     pub(super) plan: GetItemsPlan,
     pub(super) schedule: PollSchedule,
     pub(super) attempt: AttemptConfig,
@@ -60,7 +58,8 @@ impl SnmpGetScenarioSpec {
         attempt: AttemptConfig,
     ) -> Result<Self, ScenarioSpecError> {
         schedule.validate()?;
-        let (address, plan) = request.plan().map_err(Box::new)?;
+        let plan = request.plan().map_err(Box::new)?;
+        let address = request.target.clone();
         Ok(Self {
             request,
             address,

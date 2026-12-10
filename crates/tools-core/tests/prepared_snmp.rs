@@ -12,7 +12,7 @@ use tools_core::{
         PhaseCycle, PhaseCycleError, PhaseStep, PreparedGet, ScnSource, SnmpClient,
         SnmpClientConfig, SnmpError, SnmpGetRequest, SnmpInputError, SnmpOid, SnmpOidInput,
         SnmpPhaseControlSpec, SnmpSetItem, SnmpSetRequest, SnmpTarget, SnmpTargetInput, SnmpValue,
-        SnmpWriteAccess, UtcIndexSpec, get, parse_target, plan_get_items, prepare_get,
+        SnmpWriteAccess, UtcIndexSpec, get, plan_get_items, prepare_get,
         prepare_phase_control, prepare_phase_cycle, prepare_set,
     },
     stage::Stage,
@@ -56,7 +56,7 @@ fn get_planning_and_set_construction_validate_inputs() {
 async fn direct_client_reports_invalid_request_oids_with_item_positions() {
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let client = SnmpClient::new(SnmpClientConfig {
-        target: peer.local_addr().unwrap(),
+        target: peer.local_addr().unwrap().into(),
         community: Community::new("public"),
         timeout: Duration::from_secs(1),
         retries: 0,
@@ -98,9 +98,8 @@ fn request_target(peer: &UdpSocket, profile: &str) -> SnmpTargetInput {
 }
 
 async fn prepare_request(request: SnmpGetRequest) -> Result<PreparedGet, SnmpError> {
-    let address = parse_target(&request.target)?;
     let plan = plan_get_items(request.items, request.profile.as_deref(), request.scn.as_deref())?;
-    prepare_get(address, request.community, plan, request.options).await
+    prepare_get(request.target, request.community, plan, request.options).await
 }
 
 fn write_access() -> SnmpWriteAccess {

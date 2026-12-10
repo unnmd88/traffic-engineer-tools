@@ -1,5 +1,3 @@
-use std::net::SocketAddr;
-
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -50,8 +48,8 @@ pub enum ScenarioDescription {
     /// A repeating SNMP GET operation.
     #[non_exhaustive]
     SnmpGet {
-        /// The configured remote address.
-        target: SocketAddr,
+        /// The configured remote address or hostname.
+        target: String,
         /// The name of the selected device profile, if any.
         profile: Option<String>,
         /// The SCN supplied with the request, if any.
@@ -70,8 +68,8 @@ pub enum ScenarioDescription {
     /// A repeating SNMP SET operation.
     #[non_exhaustive]
     SnmpSet {
-        /// The configured remote address.
-        target: SocketAddr,
+        /// The configured remote address or hostname.
+        target: String,
         /// The name of the selected device profile, if any.
         profile: Option<String>,
         /// The SCN supplied with the request, if any.
@@ -107,7 +105,7 @@ impl From<&ScenarioSpec> for ScenarioDescription {
             ScenarioSpec::SnmpGet(spec) => {
                 let request = &spec.request;
                 Self::SnmpGet {
-                    target: spec.address,
+                    target: spec.address.to_string(),
                     profile: spec.plan.profile().map(|profile| profile.name().to_owned()),
                     scn: request.scn.clone(),
                     discover_scn: spec.plan.needs_scn(),
@@ -133,7 +131,7 @@ impl From<&ScenarioSpec> for ScenarioDescription {
                 let target = request.target();
                 let (scn, discover_scn) = scn_description(target);
                 Self::SnmpSet {
-                    target: target.address(),
+                    target: target.address().to_string(),
                     profile: target.profile().map(|profile| profile.name().to_owned()),
                     scn,
                     discover_scn,

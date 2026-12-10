@@ -459,7 +459,7 @@ tasks:
         else {
             panic!("expected SNMP GET scenario");
         };
-        assert_eq!(target.port(), 1161);
+        assert_eq!(target, "127.0.0.1:1161");
         assert!(discover_scn);
         let oids: Vec<_> = oids
             .iter()
@@ -499,7 +499,7 @@ tasks:
                 period: Duration::from_secs(5)
             }
         );
-        assert_eq!(target.port(), 1162);
+        assert_eq!(target, "127.0.0.1:1162");
         assert_eq!(scn, None);
         assert!(!discover_scn);
         let binding = &sets[0];
@@ -590,7 +590,7 @@ tasks:
         else {
             panic!("expected SNMP GET scenario");
         };
-        assert_eq!(target.port(), 1162);
+        assert_eq!(target, "127.0.0.1:1162");
         assert!(discover_scn);
         assert!(matches!(
             load_from_yaml(&yaml.replace("port: 1162", "port: 70000"))

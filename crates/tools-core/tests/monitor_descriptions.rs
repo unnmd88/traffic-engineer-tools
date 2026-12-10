@@ -142,7 +142,7 @@ fn set_description_retains_explicit_and_profile_values_without_credentials() {
     else {
         panic!("expected SET description");
     };
-    assert_eq!(target, "127.0.0.2:1162".parse().unwrap());
+    assert_eq!(target, "127.0.0.2:1162");
     assert_eq!(profile.as_deref(), Some("potok_ug405"));
     assert_eq!(sets[0].oid, "1.3.6.1.2.1.1.5.0");
     assert!(!sets[0].with_scn);
@@ -252,7 +252,7 @@ fn task_snapshot_describes_custom_requests_and_owns_its_configuration() {
     else {
         panic!("expected custom GET description");
     };
-    assert_eq!(*target, "[2001:db8::7]:1161".parse().unwrap());
+    assert_eq!(*target, "[2001:db8::7]:1161");
     assert_eq!(oids[0].name.as_deref(), Some("custom"));
     assert_eq!(oids[0].oid, "1.3.6.1.4.1.999.123.0");
     oids.clear();

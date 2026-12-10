@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use clap::Args;
 use tools_core::{
     scn::Scn,
-    snmp::{Community, SnmpClientConfig, SnmpOid, SnmpValue, SnmpValueType, SnmpVarbind},
+    snmp::{Community, SnmpClientConfig, SnmpOid, SnmpValue, SnmpValueType, SnmpVarbind, Target},
 };
 
 const SITE_ID: &str = "1.3.6.1.4.1.13267.3.2.5.1.1.2.0";
@@ -29,13 +29,9 @@ enum Request {
 }
 
 pub async fn run(args: ScanScnArgs) -> Result<()> {
-    let target = tokio::net::lookup_host((args.host.as_str(), args.port))
-        .await
-        .with_context(|| format!("Resolve host {}", args.host))?
-        .next()
-        .with_context(|| format!("No addresses found for {}", args.host))?;
+    let target = Target::HostPort(args.host, args.port);
     let client = SnmpClientConfig {
-        target,
+        target: target.clone(),
         community: args.community,
         timeout: Duration::from_secs(2),
         retries: 0,

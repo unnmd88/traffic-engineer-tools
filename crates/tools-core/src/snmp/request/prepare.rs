@@ -7,7 +7,9 @@ use super::{
     set::SnmpSetRequest,
     target::SnmpWriteAccess,
 };
-use crate::snmp::{Community, OidValueDisplayFn, SnmpClient, SnmpClientConfig, SnmpError, SnmpOid};
+use crate::snmp::{
+    Community, OidValueDisplayFn, SnmpClient, SnmpClientConfig, SnmpError, SnmpOid, Target,
+};
 
 /// Transport settings for preparing and executing an SNMP request.
 #[derive(Debug, Clone, Copy)]
@@ -30,8 +32,8 @@ impl Default for SnmpRequestOptions {
 ///
 /// Returns an error if validation, preparation, or the GET exchange fails.
 pub async fn get(request: SnmpGetRequest) -> Result<Vec<SnmpGetSample>, SnmpError> {
-    let (address, plan) = request.plan()?;
-    let prepared = prepare_get(address, request.community, plan, request.options).await?;
+    let plan = request.plan()?;
+    let prepared = prepare_get(request.target, request.community, plan, request.options).await?;
     prepared.execute().await
 }
 
@@ -44,14 +46,14 @@ pub async fn get(request: SnmpGetRequest) -> Result<Vec<SnmpGetSample>, SnmpErro
 /// Returns an error if the client cannot be created or SCN discovery or address
 /// resolution fails.
 pub async fn prepare_get(
-    address: SocketAddr,
+    target: Target,
     community: impl Into<Community>,
     plan: GetItemsPlan,
     options: SnmpRequestOptions,
 ) -> Result<PreparedGet, SnmpError> {
     let discovery = plan.discovery_profile()?;
     tracing::info!("Creating SNMP read client");
-    let client = connect(address, community.into(), options).await?;
+    let client = connect(target, community.into(), options).await?;
     let plan = if let Some(profile) = discovery {
         tracing::info!(profile = profile.name(), "Discovering SNMP site identifier");
         let scn = profile.discover_scn(&client).await?;
@@ -127,12 +129,12 @@ pub(crate) async fn prepare_write_clients(
 }
 
 async fn connect(
-    target: SocketAddr,
+    target: impl Into<Target>,
     community: Community,
     options: SnmpRequestOptions,
 ) -> Result<SnmpClient, SnmpError> {
     SnmpClient::new(SnmpClientConfig {
-        target,
+        target: target.into(),
         community,
         timeout: options.timeout,
         retries: 0,

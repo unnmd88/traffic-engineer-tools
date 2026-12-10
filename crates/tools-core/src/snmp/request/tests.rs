@@ -101,11 +101,11 @@ async fn discovery_requires_profile_support_only_for_indexed_oids() {
     let base = "1.3.6.1.4.1.32473.42";
     let mut request = SnmpGetRequest::new("127.0.0.1", "read", [utc_item(base)]);
     request.scn = Some("CO1".into());
-    assert!(!request.plan().unwrap().1.needs_scn());
+    assert!(!request.plan().unwrap().needs_scn());
 
     request.scn = None;
     request.profile = Some("swarco".into());
-    assert!(request.plan().unwrap().1.needs_scn());
+    assert!(request.plan().unwrap().needs_scn());
     assert!(matches!(
         get(request.clone()).await,
         Err(SnmpError::Input(SnmpInputError::Oid {
@@ -113,7 +113,7 @@ async fn discovery_requires_profile_support_only_for_indexed_oids() {
         })) if oid == base && reason.contains("SCN discovery is unavailable")
     ));
     request.items = vec![ItemSpec::new(base)];
-    assert!(!request.plan().unwrap().1.needs_scn());
+    assert!(!request.plan().unwrap().needs_scn());
 }
 
 #[test]
@@ -204,10 +204,6 @@ fn raw_request_rejects_conflicting_scn_sources_and_invalid_target_fields() {
         set_from_raw(target, vec![]),
         Err(SnmpInputError::Target { field, value: None, reason })
             if field == "scn" && reason.contains("scn or discover_scn")
-    ));
-    assert!(matches!(
-        SnmpGetRequest::new("invalid", "read", std::iter::empty::<&str>()).plan(),
-        Err(SnmpInputError::Target { field, .. }) if field == "host"
     ));
     let mut request = SnmpGetRequest::new("127.0.0.1", "read", std::iter::empty::<&str>());
     request.profile = Some("unknown".into());

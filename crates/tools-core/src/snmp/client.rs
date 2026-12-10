@@ -4,13 +4,13 @@ use async_snmp::{Auth, Client, Retry};
 use tokio::time::Duration;
 
 use crate::snmp::{
-    SnmpError, community::Community, oid::SnmpOid, request::response::SnmpVarbind,
+    SnmpError, Target, community::Community, oid::SnmpOid, request::response::SnmpVarbind,
     value::SnmpValue,
 };
 
 #[derive(Debug, Clone)]
 pub struct SnmpClientConfig {
-    pub target: SocketAddr,
+    pub target: Target,
     pub community: Community,
     pub timeout: Duration,
     pub retries: u32,
@@ -19,7 +19,8 @@ pub struct SnmpClientConfig {
 
 impl SnmpClientConfig {
     pub async fn connect(&self) -> Result<Client, SnmpError> {
-        Client::builder(self.target, Auth::v2c(self.community.as_str()))
+        let target: async_snmp::Target = self.target.clone().into();
+        Client::builder(target, Auth::v2c(self.community.as_str()))
             .timeout(self.timeout)
             .retry(if self.retries > 0 {
                 Retry::fixed(self.retries, self.retry_delay)
@@ -29,7 +30,7 @@ impl SnmpClientConfig {
             .connect()
             .await
             .map_err(|error| SnmpError::OpenTransport {
-                target: self.target,
+                target: self.target.to_string(),
                 reason: error.to_string(),
             })
     }

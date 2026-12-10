@@ -10,8 +10,8 @@ pub enum SnmpError {
     /// The client could not open its transport.
     #[error("cannot open SNMP transport for {target}: {reason}")]
     OpenTransport {
-        /// The remote address.
-        target: SocketAddr,
+        /// The remote address or hostname.
+        target: String,
         /// The transport's diagnostic.
         reason: String,
     },
