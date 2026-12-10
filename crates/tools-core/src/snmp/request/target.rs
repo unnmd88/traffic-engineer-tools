@@ -12,6 +12,8 @@ pub enum Target {
     Address(String),
     /// A separate IP address and port.
     HostPort(String, u16),
+    /// An address supplied by the caller, including any IPv6 scope ID.
+    Socket(SocketAddr),
 }
 
 impl From<&str> for Target {
