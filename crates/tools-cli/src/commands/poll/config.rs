@@ -1,4 +1,4 @@
-use std::{net::SocketAddr, num::NonZeroU64, path::PathBuf, time::Duration};
+use std::{num::NonZeroU64, path::PathBuf, time::Duration};
 
 use anyhow::Context;
 use serde::{Deserialize, Deserializer, de::Error};
@@ -8,8 +8,8 @@ use tools_core::{
     monitor::{Monitor, PollSchedule, RunLimit, ScenarioSpecError, ScheduledScenario, TaskConfig},
     polling::AttemptConfig,
     snmp::{
-        GetItemSpec, ScenarioError, ScenarioSpec, SetItemSpec, SnmpInputError, SnmpTarget,
-        SnmpTargetInput, SnmpWriteAccess, UtcIndexSpec, ValueDecoder,
+        GetItemSpec, Operation, ScenarioError, ScenarioSpec, SetItemSpec, SnmpInputError,
+        SnmpWriteAccess, TargetSpec, UtcIndexSpec, ValueDecoder,
     },
 };
 
@@ -146,15 +146,11 @@ fn deserialize_port<'de, D: Deserializer<'de>>(
 }
 
 impl TargetDto {
-    fn endpoint(&self) -> Result<SocketAddr, SnmpInputError> {
-        let target = SnmpTarget::try_from(SnmpTargetInput {
-            host: self.host.clone(),
-            port: self.port.clone(),
-            profile: None,
-            discover_scn: false,
-            scn: None,
-        })?;
-        Ok(target.address())
+    fn into_spec(self) -> Result<TargetSpec, SnmpInputError> {
+        let mut target = TargetSpec::from_host(self.host, self.port.as_deref())?;
+        target.profile = self.profile;
+        target.scn = self.scn;
+        Ok(target)
     }
 }
 
@@ -248,16 +244,13 @@ impl TryFrom<TaskConfigDto> for InitialTask {
                 target,
                 community,
                 oids,
-            } => {
-                let mut request = ScenarioSpec::get(
-                    target.endpoint()?,
-                    community,
-                    oids.into_iter().map(GetItemDto::into_item),
-                );
-                request.target.profile = target.profile;
-                request.target.scn = target.scn;
-                request
-            }
+            } => ScenarioSpec {
+                target: target.into_spec()?,
+                operation: Operation::Get {
+                    community: community.into(),
+                    items: oids.into_iter().map(GetItemDto::into_item).collect(),
+                },
+            },
             QueryDto::SnmpSet {
                 target,
                 write_community,
@@ -268,14 +261,13 @@ impl TryFrom<TaskConfigDto> for InitialTask {
                 if let Some(read_community) = read_community {
                     access = access.with_read_community(read_community);
                 }
-                let mut request = ScenarioSpec::set(
-                    target.endpoint()?,
-                    access,
-                    oids.into_iter().map(SetItemDto::into_item),
-                );
-                request.target.profile = target.profile;
-                request.target.scn = target.scn;
-                request
+                ScenarioSpec {
+                    target: target.into_spec()?,
+                    operation: Operation::Set {
+                        access,
+                        items: oids.into_iter().map(SetItemDto::into_item).collect(),
+                    },
+                }
             }
         };
         let plan = request.plan().map_err(|error| -> anyhow::Error {
@@ -486,7 +478,7 @@ tasks:
 
     fn task_yaml(schedule: &str, interval: &str) -> String {
         format!(
-            "tasks:\n  - name: test\n    interval: {interval}\n    schedule: {schedule}\n    limit: 0\n    attempt_config:\n      timeout: 1s\n      retries: 2\n      retry_delay: 1s\n    query:\n      query_type: snmpget\n      target:\n        host: 127.0.0.1\n      community: public\n      oids: []\n"
+            "tasks:\n  - name: test\n    interval: {interval}\n    schedule: {schedule}\n    limit: 0\n    attempt_config:\n      timeout: 1s\n      retries: 2\n      retry_delay: 1s\n    query:\n      query_type: snmpget\n      target:\n        host: 127.0.0.1\n      community: public\n      oids:\n        - oid: 1.3.6.1.2.1.1.1.0\n"
         )
     }
 
@@ -497,7 +489,10 @@ tasks:
                 "        host: 127.0.0.1",
                 "        host: 127.0.0.1\n        profile: potok_ug405",
             )
-            .replace("      oids: []", "      oids:\n        - oid: 1.3.6.1.4.1.13267.3.2.4.2.1.5");
+            .replace(
+                "      oids:\n        - oid: 1.3.6.1.2.1.1.1.0",
+                "      oids:\n        - oid: 1.3.6.1.4.1.13267.3.2.4.2.1.5",
+            );
         let set = get
             .replace("query_type: snmpget", "query_type: snmpset")
             .replace("community: public", "write_community: private")
@@ -531,7 +526,7 @@ tasks:
                 "      profile: potok_ug405\n      host: 127.0.0.1\n      port: 1162",
             )
             .replace(
-                "      oids: []",
+                "      oids:\n        - oid: 1.3.6.1.2.1.1.1.0",
                 "      oids:\n        - oid: .1.3.6.1.4.1.13267.3.2.5.1.1.3",
             );
         let config = load_from_yaml(&yaml).unwrap();
@@ -610,7 +605,8 @@ tasks:
 
         let set_yaml = yaml
             .replace("query_type: snmpget", "query_type: snmpset")
-            .replace("community: public", "write_community: public");
+            .replace("community: public", "write_community: public")
+            + "          value: '01'\n          value_type: octet_string\n";
         let config = load_from_yaml(&set_yaml).unwrap();
         let ScenarioDescription::SnmpSet { scn, .. } =
             ScenarioDescription::from(config.tasks[0].config.scenario())

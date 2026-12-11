@@ -214,7 +214,7 @@ mod tests {
         let config = TaskConfig::try_new(
             "request".to_string(),
             ScheduledScenario::snmp(
-                crate::snmp::ScenarioSpec::get("127.0.0.1", "public", std::iter::empty::<&str>())
+                crate::snmp::ScenarioSpec::get("127.0.0.1", "public", ["1.3.6.1.2.1.1.1.0"])
                     .plan()
                     .unwrap(),
                 PollSchedule::fixed_delay(elapsed).unwrap(),

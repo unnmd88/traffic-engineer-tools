@@ -8,10 +8,7 @@ use tokio::{sync::watch, time::Instant};
 
 use crate::{
     polling::{AttemptConfig, AttemptError, PollDetails, Pollable},
-    snmp::{
-        ScenarioError, SnmpError, SnmpGetSample, SnmpRequestOptions,
-        request::prepare::{PreparedGet, PreparedOperation, PreparedSet},
-    },
+    snmp::{PreparedGet, PreparedSet, ScenarioError, SnmpError, SnmpGetSample, SnmpRequestOptions},
 };
 
 use crate::monitor::scenario::{
@@ -60,16 +57,15 @@ pub(in crate::monitor::scenario) async fn run<M: From<ScenarioUpdate> + Send>(
         reports,
         mode_rx,
     };
-    match prepared.operation {
-        PreparedOperation::Get(request) => {
-            run.execute(&request, "Read configured SNMP OIDs", ScenarioOutcome::SnmpGet)
-                .await
-        }
-        PreparedOperation::Set(request) => {
-            run.execute(&request, "Write configured SNMP values", ScenarioOutcome::SnmpSet)
-                .await
-        }
-        _ => unreachable!("only GET and SET plans can be scheduled"),
+    if let Some(request) = prepared.as_get() {
+        run.execute(request, "Read configured SNMP OIDs", ScenarioOutcome::SnmpGet)
+            .await
+    } else {
+        let request = prepared
+            .as_set()
+            .expect("only GET and SET plans can be scheduled");
+        run.execute(request, "Write configured SNMP values", ScenarioOutcome::SnmpSet)
+            .await
     }
 }
 

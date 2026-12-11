@@ -118,6 +118,17 @@ pub enum SnmpError {
 #[derive(Error, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum SnmpInputError {
+    /// A request needs at least one binding.
+    #[error("SNMP request must contain at least one binding")]
+    EmptyRequest,
+    /// A SET exceeds the number of bindings the client can send in one packet.
+    #[error("SNMP SET has {count} bindings, but one request supports at most {max}")]
+    TooManySetItems {
+        /// Supplied number of bindings.
+        count: usize,
+        /// Maximum number of bindings in one SET.
+        max: usize,
+    },
     /// A target field could not be used.
     #[error(
         "invalid SNMP target field '{field}'{input}: {reason}",
@@ -196,7 +207,7 @@ impl SnmpInputError {
                 *oid = Some(address.to_string());
                 *index = Some(pos);
             }
-            Self::Target { .. } => {}
+            Self::Target { .. } | Self::EmptyRequest | Self::TooManySetItems { .. } => {}
         }
         self
     }

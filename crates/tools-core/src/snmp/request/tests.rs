@@ -3,7 +3,7 @@ use std::net::{Ipv6Addr, SocketAddrV6};
 use super::{
     plan::{PlannedOperation, ScenarioPlan, SnmpSetValue, plan_get_items, plan_profile_oid},
     specifications::{GetItemSpec, ScenarioSpec, SetItemSpec, UtcIndexSpec},
-    target::{SnmpTarget, SnmpTargetInput, parse_target},
+    target::{TargetSpec, parse_target},
 };
 use crate::snmp::{
     DeviceProfile, ScenarioError, SnmpInputError, SnmpOid, SnmpValue, SnmpValueType,
@@ -38,12 +38,16 @@ fn set_from_raw(
 }
 
 #[test]
-fn specs_keep_scoped_addresses_and_allow_empty_items() {
+fn specs_keep_scoped_addresses() {
     let address: std::net::SocketAddr = SocketAddrV6::new(Ipv6Addr::LOCALHOST, 1161, 0, 3).into();
-    let get = ScenarioSpec::get(address, "read", std::iter::empty::<&str>());
-    let set = ScenarioSpec::set(address, "write", []).plan().unwrap();
-    assert_eq!(parse_target(&get.target.endpoint).unwrap(), address);
-    assert_eq!(parse_target(&set.target).unwrap(), address);
+    let get = ScenarioSpec::get(address, "read", ["1.3.6.1.2.1.1.1.0"])
+        .plan()
+        .unwrap();
+    let item = SetItemSpec::new("1.3.6.1.2.1.1.5.0", SnmpValue::OctetString(b"test".to_vec()));
+    let set = ScenarioSpec::set(address, "write", [item]).plan().unwrap();
+    for plan in [get, set] {
+        assert!(matches!(plan.target(), crate::snmp::Target::Socket(actual) if *actual == address));
+    }
 }
 
 #[test]
@@ -160,21 +164,42 @@ fn named_addressing_requires_a_known_name_in_the_selected_profile() {
 
 #[test]
 fn validates_raw_phase_target_fields_and_scenario_profiles() {
-    let target = SnmpTargetInput {
-        scn: Some("CO1".into()),
-        discover_scn: true,
-        ..SnmpTargetInput::new("127.0.0.1").with_profile("potok_ug405")
+    let target = TargetSpec {
+        profile: Some("potok_ug405".into()),
+        scn: Some(String::new()),
+        ..TargetSpec::new("127.0.0.1")
     };
     assert!(matches!(
-        SnmpTarget::try_from(target),
-        Err(SnmpInputError::Target { field, value: None, reason })
-            if field == "scn" && reason.contains("scn or discover_scn")
+        crate::snmp::SnmpPhaseControlSpec::try_new(target, "write".into()),
+        Err(crate::snmp::PhaseControlError::InvalidSpec(SnmpInputError::Target { field, .. }))
+            if field == "scn"
     ));
-    let mut request = ScenarioSpec::get("127.0.0.1", "read", std::iter::empty::<&str>());
+    let mut request = ScenarioSpec::get("127.0.0.1", "read", ["1.3.6.1.2.1.1.1.0"]);
     request.target.profile = Some("unknown".into());
     assert!(matches!(
         request.plan(),
         Err(ScenarioError::Input(SnmpInputError::Target { field, .. })) if field == "profile"
+    ));
+}
+
+#[test]
+fn scenarios_validate_binding_counts_before_preparation() {
+    let endpoint = "127.0.0.1";
+    let empty_get = ScenarioSpec::get(endpoint, "read", std::iter::empty::<&str>());
+    let empty_set = ScenarioSpec::set(endpoint, "write", []);
+    for spec in [empty_get, empty_set] {
+        assert!(matches!(spec.plan(), Err(ScenarioError::Input(SnmpInputError::EmptyRequest))));
+    }
+
+    let item = SetItemSpec::new("1.3.6.1.2.1.1.5.0", SnmpValue::OctetString(b"test".to_vec()));
+    assert!(
+        ScenarioSpec::set(endpoint, "write", vec![item.clone(); 10])
+            .plan()
+            .is_ok()
+    );
+    assert!(matches!(
+        ScenarioSpec::set(endpoint, "write", vec![item; 11]).plan(),
+        Err(ScenarioError::Input(SnmpInputError::TooManySetItems { count: 11, max: 10 }))
     ));
 }
 
@@ -190,7 +215,8 @@ fn validates_set_text_ports_and_get_default_port() {
     }
 
     assert_eq!(parse_target(&"127.0.0.1".into()).unwrap().port(), 161);
-    let set = ScenarioSpec::set("[::1]:65535", "write", [])
+    let item = SetItemSpec::new("1.3.6.1.2.1.1.5.0", SnmpValue::OctetString(b"test".to_vec()));
+    let set = ScenarioSpec::set("[::1]:65535", "write", [item])
         .plan()
         .unwrap();
     assert_eq!(parse_target(&set.target).unwrap().port(), 65535);

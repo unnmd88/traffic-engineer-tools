@@ -194,7 +194,7 @@ mod tests {
     }
 
     fn config_with_history(name: &str, deep_history: u8) -> TaskConfig {
-        let request = ScenarioSpec::get("127.0.0.1", "public", std::iter::empty::<&str>());
+        let request = ScenarioSpec::get("127.0.0.1", "public", ["1.3.6.1.2.1.1.1.0"]);
         let attempt =
             AttemptConfig::try_new(Duration::from_millis(100), 2, Duration::ZERO).unwrap();
         let scenario = ScheduledScenario::snmp(

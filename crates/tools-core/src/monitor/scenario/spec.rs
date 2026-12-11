@@ -1,6 +1,6 @@
 use crate::{
     polling::AttemptConfig,
-    snmp::{ScenarioPlan, request::plan::PlannedOperation},
+    snmp::{OperationKind, ScenarioPlan},
 };
 
 use super::{PollSchedule, ScenarioSpecError};
@@ -26,7 +26,7 @@ impl ScheduledScenario {
         attempt: AttemptConfig,
     ) -> Result<Self, ScenarioSpecError> {
         schedule.validate()?;
-        if matches!(plan.operation, PlannedOperation::Phase(_)) {
+        if !matches!(plan.kind(), OperationKind::Get | OperationKind::Set) {
             return Err(ScenarioSpecError::UnsupportedSnmpOperation);
         }
         plan.validate_discovery().map_err(Box::new)?;
@@ -39,7 +39,7 @@ impl ScheduledScenario {
 
     /// Returns the validated target address.
     pub fn target(&self) -> String {
-        self.plan.target.to_string()
+        self.plan.target().to_string()
     }
 
     /// Returns the schedule for complete operations.
@@ -56,13 +56,20 @@ impl ScheduledScenario {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::snmp::ScenarioSpec;
+    use crate::snmp::{ScenarioSpec, SetItemSpec, SnmpValue};
     use tokio::time::Duration;
 
     #[test]
     fn get_and_set_validate_schedules_independently_of_attempt_budget() {
-        let get = ScenarioSpec::get("127.0.0.1", "public", std::iter::empty::<&str>());
-        let set = ScenarioSpec::set("127.0.0.1", "private", []);
+        let get = ScenarioSpec::get("127.0.0.1", "public", ["1.3.6.1.2.1.1.1.0"]);
+        let set = ScenarioSpec::set(
+            "127.0.0.1",
+            "private",
+            [SetItemSpec::new(
+                "1.3.6.1.2.1.1.5.0",
+                SnmpValue::OctetString(b"test".to_vec()),
+            )],
+        );
         for duration in [
             Duration::ZERO,
             Duration::from_secs(2),

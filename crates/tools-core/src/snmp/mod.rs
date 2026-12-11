@@ -5,6 +5,9 @@
 //! [`ScenarioSpec::plan`] validates input offline, [`ScenarioPlan::prepare`]
 //! opens the transport, and [`PreparedScenario::execute`] runs one pass.
 //! [`run`] performs the same three stages in one call.
+//! Inspect [`PreparedScenario::peer_addr`], [`PreparedScenario::scn`], and
+//! [`PreparedScenario::oids`] before executing. A prepared SET provides its
+//! encoded [`PreparedSet::bindings`].
 //!
 //! ## Read one numeric OID
 //!
@@ -82,7 +85,7 @@ pub(crate) mod parsers;
 mod phase_control;
 mod phase_cycle;
 pub(crate) mod registry;
-pub(crate) mod request;
+mod request;
 pub(crate) mod site_id;
 pub(crate) mod ug405_stage;
 pub(crate) mod value;
@@ -103,11 +106,12 @@ pub use phase_cycle::{
     PhaseCycle, PhaseCycleError, PhaseStep, PreparedPhaseCycle, prepare_phase_cycle,
 };
 pub use registry::device_profiles::DeviceProfile;
-pub use request::prepare::{PreparedScenario, SnmpRequestOptions, run};
+pub use request::prepare::{PreparedGet, PreparedScenario, PreparedSet, SnmpRequestOptions, run};
 pub use request::{
-    GetItemSpec, GetItemsPlan, Operation, PlannedGetItem, PlannedOid, ScenarioOutcome,
-    ScenarioPlan, ScenarioSpec, ScnSource, SetItemSpec, SnmpGetSample, SnmpSetValue,
-    SnmpSetValueSpecification, SnmpTarget, SnmpTargetInput, SnmpVarbind, SnmpWriteAccess, Target,
-    TargetSpec, UtcIndexSpec, ValueDecoder, parse_target, plan_get_items,
+    GetItemSpec, GetItemsPlan, Operation, OperationDescription, OperationKind, PlannedGetItem,
+    PlannedOid, ScenarioDescription, ScenarioOutcome, ScenarioPlan, ScenarioSpec, SetItemSpec,
+    SnmpGetItemDescription, SnmpGetSample, SnmpSetItemDescription, SnmpSetValue,
+    SnmpSetValueSpecification, SnmpVarbind, SnmpWriteAccess, Target, TargetSpec, UtcIndexSpec,
+    ValueDecoder, parse_target, plan_get_items,
 };
 pub use value::{SnmpValue, SnmpValueType};

@@ -129,7 +129,7 @@ mod tests {
     use super::*;
 
     fn task(name: &str) -> TaskConfig {
-        let request = ScenarioSpec::get("127.0.0.1", "public", std::iter::empty::<&str>());
+        let request = ScenarioSpec::get("127.0.0.1", "public", ["1.3.6.1.2.1.1.1.0"]);
         let attempt = AttemptConfig::try_new(Duration::from_millis(10), 0, Duration::ZERO).unwrap();
         let scenario = ScheduledScenario::snmp(
             request.plan().unwrap(),

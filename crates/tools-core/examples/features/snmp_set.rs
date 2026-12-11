@@ -2,7 +2,7 @@
 //!
 //! Run with `cargo run -p tools-core --example snmp_set`.
 
-use tools_core::snmp::{Operation, ScenarioSpec, SetItemSpec, TargetSpec, run};
+use tools_core::snmp::{Operation, ScenarioOutcome, ScenarioSpec, SetItemSpec, TargetSpec};
 
 #[tokio::main]
 async fn main() -> Result<(), tools_core::Error> {
@@ -19,7 +19,21 @@ async fn main() -> Result<(), tools_core::Error> {
             items: vec![contact],
         },
     };
-    run(spec, Default::default()).await?;
+    let mut prepared = spec.plan()?.prepare(Default::default()).await?;
+    println!("SNMP agent {}", prepared.peer_addr());
+    if let Some(scn) = prepared.scn() {
+        println!("SCN {scn}");
+    }
+    let request = prepared
+        .as_set()
+        .expect("a planned SET prepares a SET request");
+    for (oid, value) in request.bindings() {
+        println!("Will write {oid} = {value}");
+    }
+
+    let ScenarioOutcome::SetAcknowledged = prepared.execute().await? else {
+        unreachable!("a SET scenario returns an acknowledgement");
+    };
     println!("Agent accepted sysContact.0 = Traffic lab");
     Ok(())
 }

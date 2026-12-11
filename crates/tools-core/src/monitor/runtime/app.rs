@@ -423,7 +423,7 @@ mod tests {
     };
 
     fn spec(name: &str) -> TaskConfig {
-        let request = ScenarioSpec::get("127.0.0.1", "public", std::iter::empty::<&str>());
+        let request = ScenarioSpec::get("127.0.0.1", "public", ["1.3.6.1.2.1.1.1.0"]);
         let attempt =
             AttemptConfig::try_new(Duration::from_millis(100), 0, Duration::from_millis(0))
                 .unwrap();

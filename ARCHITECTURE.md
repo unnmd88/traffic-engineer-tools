@@ -32,7 +32,8 @@ color, for example `GREEN restGreen`.
 
 Declarative scenarios use `snmp::TargetSpec` for the agent endpoint, profile name,
 and optional known SCN. An endpoint can be an IP address or hostname and defaults
-to port 161. Hostname resolution runs during preparation. GET uses a `Community`.
+to port 161. `TargetSpec::from_host` accepts separate host and optional port fields
+from callers such as the CLI. Hostname resolution runs during preparation. GET uses a `Community`.
 SET and both phase operations use `SnmpWriteAccess`. With omitted
 read credentials, `SnmpWriteAccess` uses the write community for associated
 reads. An explicitly empty read community is sent as an empty value.
@@ -53,6 +54,10 @@ options, opens the client, and can read the SCN. `PreparedScenario::execute`
 performs one pass and returns a `ScenarioOutcome`. Every call starts another
 pass. `snmp::run` calls the same three stages in order. All writes, including
 phase procedure mode changes, happen during execution.
+
+After preparation, callers can inspect the resolved peer address, supplied or
+discovered SCN, and final instance OIDs. `PreparedScenario::as_set` exposes the
+encoded bindings in request order before submission.
 [Scenario inputs](crates/tools-core/src/snmp/request/specifications.rs) ·
 [Preparation and execution](crates/tools-core/src/snmp/request/prepare.rs)
 
@@ -81,18 +86,26 @@ A SET item can supply a typed SNMP value, text for an explicit SNMP type, or
 text for the profile encoder. The first two can be validated independently of
 SCN discovery. A profile encoder can depend on the resolved instance OID.
 `SnmpInputError` records the affected field or address and the zero-based
-position of a request item.
+position of a request item. A GET or SET scenario requires at least one binding.
+The client sends a SET in one packet. Planning rejects more than the client's
+10 bindings per SET. The client checks the response count and OID order before
+reporting an acknowledgement.
 
+One GET operation can span multiple packets. The client checks that each
+requested OID has a response in input order before it returns any results.
 GET selects the catalog decoder using the final instance OID, retains the
 raw value, and supports a caller-supplied decoder. Decoder
 errors are available in the item's `decode_error` alongside the raw value.
 Custom value parsers use `ParseError::new` to report a diagnostic.
 
 `monitor::ScheduledScenario::snmp` takes a `snmp::ScenarioPlan` for GET or SET
-and adds the schedule and attempt policy. Monitor prepares it with the same
-SNMP API used by a standalone caller. Its worker reuses the prepared operation
-for scheduled runs, applies one deadline to preparation, and reports its
-lifecycle through task state changes. SNMP agent rejections retain the
+and adds the schedule and attempt policy. Monitor reads the configured operation
+through `ScenarioPlan::description`, which omits communities and decoder callbacks.
+Each worker calls `ScenarioPlan::prepare` with a preparation deadline and reuses
+`PreparedScenario::as_get` or `as_set` for scheduled attempts. Successful
+preparation sends `Built` internally. The orchestrator publishes `ScenarioReady`
+for the active generation before publishing the first scheduled operation's
+`OperationStarted` event. SNMP agent rejections retain the
 numeric status and wire error-index in `SnmpError::Protocol`. Network failures
 and timeouts remain distinct so Monitor can retry them. SET opens a separate
 client for discovery if it needs reads with a different community.
@@ -139,6 +152,8 @@ acknowledgement, which can precede the controller's actual phase change.
 `Operation::PhaseCycle` uses the same phase procedure for its ordered steps.
 One pass waits for each step's duration after acknowledgement, including the
 last step, and reports the step position if a phase request fails.
+`SnmpPhaseControlSpec` also accepts `TargetSpec` and prepares a reusable
+connection for callers that supply phases at runtime.
 [Phase control API](crates/tools-core/src/snmp/phase_control.rs) ·
 [Phase request example](crates/tools-core/examples/features/snmp_request_phase.rs) ·
 [Phase cycle example](crates/tools-core/examples/features/snmp_phase_cycle.rs)

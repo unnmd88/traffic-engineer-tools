@@ -4,15 +4,20 @@ use serde::{Deserialize, Serialize};
 use crate::{Scn, stage::Stage};
 
 use super::{
+    description::{
+        OperationDescription, OperationKind, ScenarioDescription, SnmpGetItemDescription,
+        SnmpSetItemDescription,
+    },
     specifications::{
         GetItemSpec, Operation, ScenarioSpec, SetItemSpec, SnmpSetValueSpecification, UtcIndexSpec,
         ValueDecoder,
     },
-    target::{SnmpWriteAccess, Target, parse_scn, resolve_profile, validate_target},
+    target::{ResolvedTarget, SnmpWriteAccess, Target, parse_scn, resolve_profile},
 };
 use crate::snmp::{
     Community, DeviceProfile, PhaseCycleError, ScenarioError, SnmpInputError, SnmpOid, SnmpValue,
     builders::{encode_profile_value, encode_typed_value},
+    client::validate_set_item_count,
     phase_control::{encode_phase, plan_phase_control},
     phase_cycle::{PlannedPhaseStep, plan_steps},
     registry::device_profiles::{
@@ -51,12 +56,6 @@ impl PlannedOid {
         self.scn_input
             .as_ref()
             .map(|_| (&self.oid, self.timestamp.index()))
-    }
-
-    pub(in crate::snmp) fn missing_scn(&self, reason: &str) -> Option<SnmpInputError> {
-        self.scn_input
-            .as_ref()
-            .map(|input| input.invalid_oid(reason))
     }
 
     pub(in crate::snmp) fn bind_utc_scn(&mut self, scn: &Scn) -> Result<(), SnmpInputError> {
@@ -183,7 +182,7 @@ fn validate_utc_base(
 #[derive(Debug, Clone)]
 pub struct PlannedGetItem {
     oid: PlannedOid,
-    pub(crate) input: GetItemSpec,
+    input: GetItemSpec,
 }
 
 impl PlannedGetItem {
@@ -333,18 +332,28 @@ impl ScenarioSpec {
     ///
     /// Returns an error for invalid input or an unsupported operation for the profile.
     pub fn plan(self) -> Result<ScenarioPlan, ScenarioError> {
-        let target = validate_target(self.target.endpoint)?;
-        let profile = resolve_profile(self.target.profile.as_deref())?;
-        let scn = self.target.scn.as_deref().map(parse_scn).transpose()?;
+        let ResolvedTarget {
+            endpoint,
+            profile,
+            scn,
+        } = self.target.resolve()?;
         let operation = match self.operation {
-            Operation::Get { community, items } => PlannedOperation::Get {
-                community,
-                items: plan_get(profile, items)?,
-            },
-            Operation::Set { access, items } => PlannedOperation::Set {
-                access,
-                items: plan_set(profile, items)?,
-            },
+            Operation::Get { community, items } => {
+                if items.is_empty() {
+                    return Err(SnmpInputError::EmptyRequest.into());
+                }
+                PlannedOperation::Get {
+                    community,
+                    items: plan_get(profile, items)?,
+                }
+            }
+            Operation::Set { access, items } => {
+                validate_set_item_count(items.len())?;
+                PlannedOperation::Set {
+                    access,
+                    items: plan_set(profile, items)?,
+                }
+            }
             Operation::RequestPhase { access, stage } => {
                 let procedure = plan_phase_control(profile)?;
                 let value = encode_phase(&procedure, &stage)?;
@@ -368,12 +377,13 @@ impl ScenarioSpec {
             }
         };
         let mut plan = ScenarioPlan {
-            target,
+            target: endpoint,
             profile,
-            scn: scn.as_ref().map(ToString::to_string),
+            scn: None,
             operation,
         };
         plan.resolve_scn(scn.as_ref())?;
+        plan.scn = scn;
         Ok(plan)
     }
 }
@@ -381,14 +391,14 @@ impl ScenarioSpec {
 /// A scenario validated without network access, with any pending SCN bindings.
 #[derive(Debug, Clone)]
 pub struct ScenarioPlan {
-    pub(crate) target: Target,
+    pub(super) target: Target,
     profile: Option<&'static DeviceProfile>,
-    pub(crate) scn: Option<String>,
-    pub(crate) operation: PlannedOperation,
+    pub(super) scn: Option<Scn>,
+    pub(super) operation: PlannedOperation,
 }
 
 #[derive(Debug, Clone)]
-pub(crate) enum PlannedOperation {
+pub(super) enum PlannedOperation {
     Get {
         community: Community,
         items: GetItemsPlan,
@@ -401,7 +411,7 @@ pub(crate) enum PlannedOperation {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct PlannedPhase {
+pub(super) struct PlannedPhase {
     pub(super) access: SnmpWriteAccess,
     pub(super) procedure: PhaseProcedure<PlannedOid>,
     pub(super) phases: PlannedPhases,
@@ -415,6 +425,68 @@ pub(super) enum PlannedPhases {
 }
 
 impl ScenarioPlan {
+    /// Returns the validated endpoint before network resolution.
+    pub const fn target(&self) -> &Target {
+        &self.target
+    }
+
+    /// Returns the kind of operation represented by the plan.
+    pub const fn kind(&self) -> OperationKind {
+        match &self.operation {
+            PlannedOperation::Get { .. } => OperationKind::Get,
+            PlannedOperation::Set { .. } => OperationKind::Set,
+            PlannedOperation::Phase(phase) => match &phase.phases {
+                PlannedPhases::Single { .. } => OperationKind::RequestPhase,
+                PlannedPhases::Cycle(_) => OperationKind::PhaseCycle,
+            },
+        }
+    }
+
+    /// Returns configured inputs for display without communities or decoder callbacks.
+    pub fn description(&self) -> ScenarioDescription {
+        let operation = match &self.operation {
+            PlannedOperation::Get { items, .. } => OperationDescription::Get(
+                items
+                    .items()
+                    .iter()
+                    .map(|item| SnmpGetItemDescription {
+                        name: item.input.label.clone(),
+                        oid: item.input.oid.clone(),
+                        with_scn: item.input.utc_index.is_some(),
+                        utc_timestamp: timestamp(&item.input.utc_index),
+                    })
+                    .collect(),
+            ),
+            PlannedOperation::Set { items, .. } => OperationDescription::Set(
+                items
+                    .iter()
+                    .map(|(_, binding)| SnmpSetItemDescription {
+                        name: binding.input.label.clone(),
+                        oid: binding.input.oid.clone(),
+                        value: binding.input.value.clone(),
+                        with_scn: binding.input.utc_index.is_some(),
+                        utc_timestamp: timestamp(&binding.input.utc_index),
+                    })
+                    .collect(),
+            ),
+            PlannedOperation::Phase(phase) => match &phase.phases {
+                PlannedPhases::Single { stage, .. } => {
+                    OperationDescription::RequestPhase(stage.clone())
+                }
+                PlannedPhases::Cycle(steps) => OperationDescription::PhaseCycle(
+                    steps.iter().map(|step| step.step.clone()).collect(),
+                ),
+            },
+        };
+        ScenarioDescription {
+            target: self.target.to_string(),
+            profile: self.profile.map(|profile| profile.name().to_owned()),
+            scn: self.scn.as_ref().map(ToString::to_string),
+            discover_scn: self.needs_scn(),
+            operation,
+        }
+    }
+
     /// Returns the OIDs in item order for GET and SET or procedure order for phases.
     pub fn oids(&self) -> impl Iterator<Item = &PlannedOid> {
         match &self.operation {
@@ -447,7 +519,7 @@ impl ScenarioPlan {
     pub fn with_scn(mut self, scn: &Scn) -> Result<Self, SnmpInputError> {
         if self.needs_scn() {
             self.resolve_scn(Some(scn))?;
-            self.scn = Some(scn.to_string());
+            self.scn = Some(scn.clone());
         }
         Ok(self)
     }
@@ -456,7 +528,12 @@ impl ScenarioPlan {
         self.profile
     }
 
-    pub(crate) fn validate_discovery(&self) -> Result<(), SnmpInputError> {
+    /// Checks offline whether preparation can resolve every pending SCN index.
+    ///
+    /// # Errors
+    ///
+    /// Returns an item error when a pending OID needs an externally supplied SCN.
+    pub fn validate_discovery(&self) -> Result<(), SnmpInputError> {
         discovery_profile(self.profile, self.oids()).map(|_| ())
     }
 
@@ -485,6 +562,10 @@ impl ScenarioPlan {
         }
         Ok(())
     }
+}
+
+fn timestamp(index: &Option<UtcIndexSpec>) -> Option<String> {
+    index.as_ref().and_then(|index| index.timestamp.clone())
 }
 
 fn plan_set(

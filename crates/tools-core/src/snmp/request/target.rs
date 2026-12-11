@@ -81,13 +81,7 @@ pub fn parse_target(target: &Target) -> Result<SocketAddr, SnmpInputError> {
         Target::HostPort(host, port) => (parse_host(host.trim(), *port), Some(host)),
         Target::Address(raw) => {
             let text = raw.trim();
-            let address = text.parse().or_else(|_| {
-                let host = text
-                    .strip_prefix('[')
-                    .and_then(|host| host.strip_suffix(']'))
-                    .unwrap_or(text);
-                parse_host(host, 161)
-            });
+            let address = text.parse().or_else(|_| parse_host(text, 161));
             (address, Some(raw))
         }
     };
@@ -97,11 +91,7 @@ pub fn parse_target(target: &Target) -> Result<SocketAddr, SnmpInputError> {
         reason: source.to_string(),
     })?;
     if address.port() == 0 {
-        return Err(SnmpInputError::Target {
-            field: "port".into(),
-            value: Some("0".into()),
-            reason: "expected an integer in 1..=65535".into(),
-        });
+        return Err(invalid_port("0".into()));
     }
     Ok(address)
 }
@@ -115,19 +105,14 @@ pub(super) fn validate_target(target: Target) -> Result<Target, SnmpInputError> 
     // Keep hostnames available for transport-time resolution.
     let (host, port) = match &target {
         Target::Address(address) => match address.trim().split_once(':') {
-            Some((host, port)) => (
-                host,
-                port.parse::<NonZeroU16>()
-                    .map(NonZeroU16::get)
-                    .map_err(|_| port.to_owned()),
-            ),
+            Some((host, port)) => (host, parse_port(port)),
             None => (address.trim(), Ok(161)),
         },
         Target::HostPort(host, port) => (
             host.trim(),
             NonZeroU16::new(*port)
                 .map(NonZeroU16::get)
-                .ok_or_else(|| port.to_string()),
+                .ok_or_else(|| invalid_port(port.to_string())),
         ),
         Target::Socket(_) => return Err(address_error),
     };
@@ -149,15 +134,14 @@ pub(super) fn validate_target(target: Target) -> Result<Target, SnmpInputError> 
         return Err(address_error);
     }
 
-    let port = port.map_err(|value| SnmpInputError::Target {
-        field: "port".into(),
-        value: Some(value),
-        reason: "expected an integer in 1..=65535".into(),
-    })?;
-    Ok(Target::HostPort(host.to_owned(), port))
+    Ok(Target::HostPort(host.to_owned(), port?))
 }
 
 fn parse_host(host: &str, port: u16) -> Result<SocketAddr, std::net::AddrParseError> {
+    let host = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host);
     if host.contains(':') {
         format!("[{host}]:{port}").parse()
     } else {
@@ -165,120 +149,69 @@ fn parse_host(host: &str, port: u16) -> Result<SocketAddr, std::net::AddrParseEr
     }
 }
 
-/// Unvalidated endpoint and addressing settings for an SNMP request.
-#[derive(Debug, Clone)]
-pub struct SnmpTargetInput {
-    /// IPv4 or IPv6 address.
-    pub host: String,
-    /// Remote SNMP port as text. Validation defaults it to 161 when omitted.
-    pub port: Option<String>,
-    /// Profile name used for catalog lookup and discovery.
-    pub profile: Option<String>,
-    /// A known site identifier.
-    pub scn: Option<String>,
-    /// Read the site identifier when an indexed OID needs one.
-    pub discover_scn: bool,
+fn invalid_port(value: String) -> SnmpInputError {
+    SnmpInputError::Target {
+        field: "port".into(),
+        value: Some(value),
+        reason: "expected an integer in 1..=65535".into(),
+    }
 }
 
-impl SnmpTargetInput {
-    /// Describes a host on the default SNMP port.
-    pub fn new(host: impl Into<String>) -> Self {
+fn parse_port(port: &str) -> Result<u16, SnmpInputError> {
+    port.trim()
+        .parse::<NonZeroU16>()
+        .map(NonZeroU16::get)
+        .map_err(|_| invalid_port(port.to_owned()))
+}
+
+/// An SNMP agent and the inputs that determine its instance OIDs.
+#[derive(Debug, Clone)]
+pub struct TargetSpec {
+    /// An IP address or hostname. The default port is 161.
+    pub endpoint: Target,
+    /// The name of the device profile, when needed for addressing or encoding.
+    pub profile: Option<String>,
+    /// A known SCN. When omitted, indexed OIDs can use an SCN supplied to the
+    /// plan or discovered during preparation.
+    pub scn: Option<String>,
+}
+
+impl TargetSpec {
+    /// Describes an agent by its endpoint.
+    pub fn new(endpoint: impl Into<Target>) -> Self {
         Self {
-            host: host.into(),
-            port: None,
+            endpoint: endpoint.into(),
             profile: None,
             scn: None,
-            discover_scn: false,
         }
     }
 
-    /// Supplies a remote port for validation.
-    #[must_use]
-    pub fn with_port(mut self, port: impl Into<String>) -> Self {
-        self.port = Some(port.into());
-        self
+    /// Describes an agent from separate host and optional port fields.
+    ///
+    /// A missing port defaults to 161. Planning validates the host, and DNS
+    /// resolution happens during preparation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an input error if the explicit port is invalid.
+    pub fn from_host(host: impl Into<String>, port: Option<&str>) -> Result<Self, SnmpInputError> {
+        let port = port.map(parse_port).transpose()?.unwrap_or(161);
+        Ok(Self::new(Target::HostPort(host.into(), port)))
     }
 
-    /// Supplies a profile name for validation.
-    #[must_use]
-    pub fn with_profile(mut self, profile: impl Into<String>) -> Self {
-        self.profile = Some(profile.into());
-        self
-    }
-
-    /// Requests SCN discovery when an indexed OID needs it.
-    #[must_use]
-    pub fn discover_scn(mut self) -> Self {
-        self.discover_scn = true;
-        self
-    }
-}
-
-impl From<&str> for SnmpTargetInput {
-    fn from(host: &str) -> Self {
-        Self::new(host)
-    }
-}
-
-impl From<String> for SnmpTargetInput {
-    fn from(host: String) -> Self {
-        Self::new(host)
-    }
-}
-
-impl From<SocketAddr> for SnmpTargetInput {
-    fn from(address: SocketAddr) -> Self {
-        let host = match address {
-            SocketAddr::V6(address) if address.scope_id() != 0 => {
-                format!("{}%{}", address.ip(), address.scope_id())
-            }
-            _ => address.ip().to_string(),
-        };
-        Self::new(host).with_port(address.port().to_string())
-    }
-}
-
-impl TryFrom<SnmpTargetInput> for SnmpTarget {
-    type Error = SnmpInputError;
-
-    fn try_from(raw: SnmpTargetInput) -> Result<Self, Self::Error> {
-        let host = raw.host.trim();
-        let port = match raw.port {
-            Some(port) => port
-                .trim()
-                .parse::<NonZeroU16>()
-                .map(NonZeroU16::get)
-                .map_err(|_| SnmpInputError::Target {
-                    field: "port".into(),
-                    value: Some(port),
-                    reason: "expected an integer in 1..=65535".into(),
-                })?,
-            None => 161,
-        };
-        let address = parse_host(host, port).map_err(|source| SnmpInputError::Target {
-            field: "host".into(),
-            value: Some(raw.host),
-            reason: source.to_string(),
-        })?;
-        let profile = resolve_profile(raw.profile.as_deref())?;
-        let scn_source = match (raw.scn, raw.discover_scn) {
-            (Some(_), true) => {
-                return Err(SnmpInputError::Target {
-                    field: "scn".into(),
-                    value: None,
-                    reason: "set either scn or discover_scn".into(),
-                });
-            }
-            (Some(scn), false) => Some(ScnSource::Known(parse_scn(&scn)?)),
-            (None, true) => Some(ScnSource::Discover),
-            (None, false) => None,
-        };
-        Ok(Self {
-            address,
-            profile,
-            scn_source,
+    pub(in crate::snmp) fn resolve(self) -> Result<ResolvedTarget, SnmpInputError> {
+        Ok(ResolvedTarget {
+            endpoint: validate_target(self.endpoint)?,
+            profile: resolve_profile(self.profile.as_deref())?,
+            scn: self.scn.as_deref().map(parse_scn).transpose()?,
         })
     }
+}
+
+pub(in crate::snmp) struct ResolvedTarget {
+    pub(in crate::snmp) endpoint: Target,
+    pub(in crate::snmp) profile: Option<&'static DeviceProfile>,
+    pub(in crate::snmp) scn: Option<Scn>,
 }
 
 pub(crate) fn resolve_profile(
@@ -301,67 +234,6 @@ pub(crate) fn parse_scn(raw: &str) -> Result<Scn, SnmpInputError> {
             value: Some(raw.to_owned()),
             reason: source.to_string(),
         })
-}
-
-/// The source of the site identifier for all SCN-indexed OIDs in an operation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "An inline SCN avoids a second allocation for a known site identifier"
-)]
-pub enum ScnSource {
-    /// Use the supplied site identifier.
-    Known(Scn),
-    /// Read the site identifier using the selected profile during preparation.
-    Discover,
-}
-
-/// The SNMP endpoint and its addressing settings.
-#[derive(Debug, Clone)]
-pub struct SnmpTarget {
-    address: SocketAddr,
-    profile: Option<&'static DeviceProfile>,
-    scn_source: Option<ScnSource>,
-}
-
-impl SnmpTarget {
-    /// Creates a target for exact OIDs.
-    pub const fn new(address: SocketAddr) -> Self {
-        Self {
-            address,
-            profile: None,
-            scn_source: None,
-        }
-    }
-
-    /// Selects the device profile used for catalog lookup and discovery.
-    #[must_use]
-    pub const fn with_profile(mut self, profile: &'static DeviceProfile) -> Self {
-        self.profile = Some(profile);
-        self
-    }
-
-    /// Selects where to obtain the SCN when an OID needs one.
-    #[must_use]
-    pub fn with_scn_source(mut self, source: ScnSource) -> Self {
-        self.scn_source = Some(source);
-        self
-    }
-
-    /// Returns the complete socket address.
-    pub const fn address(&self) -> SocketAddr {
-        self.address
-    }
-
-    /// Returns the selected profile.
-    pub const fn profile(&self) -> Option<&'static DeviceProfile> {
-        self.profile
-    }
-
-    /// Returns the selected SCN source, if any.
-    pub const fn scn_source(&self) -> Option<&ScnSource> {
-        self.scn_source.as_ref()
-    }
 }
 
 /// Communities for SET and any associated reads, including SCN discovery.

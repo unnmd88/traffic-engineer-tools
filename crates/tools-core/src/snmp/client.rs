@@ -1,12 +1,25 @@
 use std::net::SocketAddr;
 
-use async_snmp::{Auth, Client, Retry};
+use async_snmp::{Auth, Client, Oid, Retry, VarBind};
 use tokio::time::Duration;
 
 use crate::snmp::{
-    SnmpError, Target, community::Community, oid::SnmpOid, request::response::SnmpVarbind,
-    value::SnmpValue,
+    SnmpError, SnmpInputError, Target, community::Community, oid::SnmpOid,
+    request::response::SnmpVarbind, value::SnmpValue,
 };
+
+const MAX_BINDINGS_PER_REQUEST: usize = 10;
+
+pub(super) fn validate_set_item_count(count: usize) -> Result<(), SnmpInputError> {
+    match count {
+        0 => Err(SnmpInputError::EmptyRequest),
+        1..=MAX_BINDINGS_PER_REQUEST => Ok(()),
+        _ => Err(SnmpInputError::TooManySetItems {
+            count,
+            max: MAX_BINDINGS_PER_REQUEST,
+        }),
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct SnmpClientConfig {
@@ -22,6 +35,7 @@ impl SnmpClientConfig {
         let target: async_snmp::Target = self.target.clone().into();
         Client::builder(target, Auth::v2c(self.community.as_str()))
             .timeout(self.timeout)
+            .max_oids_per_request(MAX_BINDINGS_PER_REQUEST)
             .retry(if self.retries > 0 {
                 Retry::fixed(self.retries, self.retry_delay)
             } else {
@@ -52,17 +66,15 @@ impl SnmpClient {
         &self.config
     }
 
+    /// Reads one instance and checks that the reply contains the requested OID.
     pub async fn get(&self, oid: &SnmpOid) -> Result<SnmpVarbind, SnmpError> {
         oid.validate()?;
-        let reply = self
-            .client
-            .get(oid.inner())
-            .await
-            .map_err(|error| map_snmp_error(self.socket_addr(), *error))?;
-        Ok(SnmpVarbind {
-            oid: SnmpOid::new(reply.oid),
-            value: SnmpValue::from(&reply.value),
-        })
+        let mut reply = self
+            .get_wire_oids(std::slice::from_ref(oid.inner()))
+            .await?;
+        Ok(reply
+            .pop()
+            .expect("a validated single GET returns exactly one binding"))
     }
 
     pub(crate) async fn get_next(&self, oid: &SnmpOid) -> Result<SnmpVarbind, SnmpError> {
@@ -77,6 +89,10 @@ impl SnmpClient {
         })
     }
 
+    /// Reads the requested instances, possibly across multiple packets.
+    ///
+    /// A successful result contains exactly one binding for each requested OID
+    /// in input order. An empty list returns an empty result.
     pub async fn get_many(&self, oids: &[SnmpOid]) -> Result<Vec<SnmpVarbind>, SnmpError> {
         let lib_oids = oids
             .iter()
@@ -99,6 +115,7 @@ impl SnmpClient {
             .await
             .map_err(|error| map_snmp_error(self.socket_addr(), *error))?;
 
+        self.validate_response(oids.iter(), &varbinds)?;
         Ok(varbinds
             .into_iter()
             .map(|vb| SnmpVarbind {
@@ -108,7 +125,11 @@ impl SnmpClient {
             .collect())
     }
 
+    /// Sends all bindings in one SET and verifies the acknowledgement.
+    ///
+    /// A timeout or invalid acknowledgement can leave the result of the write unknown.
     pub async fn set_many(&self, sets: &[(SnmpOid, SnmpValue)]) -> Result<(), SnmpError> {
+        validate_set_item_count(sets.len())?;
         let varbinds: Vec<(async_snmp::Oid, async_snmp::Value)> = sets
             .iter()
             .enumerate()
@@ -127,11 +148,38 @@ impl SnmpClient {
         &self,
         varbinds: &[(async_snmp::Oid, async_snmp::Value)],
     ) -> Result<(), SnmpError> {
-        self.client
+        let response = self
+            .client
             .set_many(varbinds)
             .await
-            .map(|_| ())
-            .map_err(|error| map_snmp_error(self.socket_addr(), *error))
+            .map_err(|error| map_snmp_error(self.socket_addr(), *error))?;
+        self.validate_response(varbinds.iter().map(|(oid, _)| oid), &response)
+    }
+
+    fn validate_response<'a>(
+        &self,
+        expected: impl ExactSizeIterator<Item = &'a Oid>,
+        response: &[VarBind],
+    ) -> Result<(), SnmpError> {
+        if expected.len() != response.len() {
+            return Err(SnmpError::InvalidResponse {
+                target: self.socket_addr(),
+                reason: format!("expected {} bindings, got {}", expected.len(), response.len()),
+            });
+        }
+        for (position, (oid, reply)) in expected.zip(response).enumerate() {
+            if oid != &reply.oid {
+                return Err(SnmpError::InvalidResponse {
+                    target: self.socket_addr(),
+                    reason: format!(
+                        "binding {} expected OID {oid}, got {}",
+                        position + 1,
+                        reply.oid
+                    ),
+                });
+            }
+        }
+        Ok(())
     }
 
     pub fn socket_addr(&self) -> SocketAddr {

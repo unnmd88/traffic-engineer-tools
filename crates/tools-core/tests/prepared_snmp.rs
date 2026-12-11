@@ -8,11 +8,11 @@ use tokio::{
 use tools_core::{
     Scn,
     snmp::{
-        BusinessValue, Community, DeviceProfile, GetItemSpec, Operation, PhaseControlError,
-        PhaseCycle, PhaseCycleError, PhaseStep, PreparedScenario, ScenarioError, ScenarioOutcome,
-        ScenarioSpec, ScnSource, SetItemSpec, SnmpClient, SnmpClientConfig, SnmpError,
-        SnmpInputError, SnmpOid, SnmpPhaseControlSpec, SnmpTarget, SnmpValue, SnmpWriteAccess,
-        TargetSpec, UtcIndexSpec, ValueDecoder, prepare_phase_control, prepare_phase_cycle, run,
+        BusinessValue, Community, GetItemSpec, Operation, PhaseControlError, PhaseCycle,
+        PhaseCycleError, PhaseStep, PreparedScenario, ScenarioError, ScenarioOutcome, ScenarioSpec,
+        SetItemSpec, SnmpClient, SnmpClientConfig, SnmpError, SnmpInputError, SnmpOid,
+        SnmpPhaseControlSpec, SnmpValue, SnmpWriteAccess, TargetSpec, UtcIndexSpec, ValueDecoder,
+        prepare_phase_control, prepare_phase_cycle, run,
     },
     stage::Stage,
 };
@@ -109,9 +109,106 @@ async fn direct_client_reports_invalid_request_oids_with_item_positions() {
     }
 }
 
-fn target(peer: &UdpSocket, profile: &str) -> SnmpTarget {
-    SnmpTarget::new(peer.local_addr().unwrap())
-        .with_profile(DeviceProfile::by_name(profile).unwrap())
+#[tokio::test]
+async fn get_rejects_short_and_reordered_replies_before_decoding() {
+    let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let spec = ScenarioSpec::get(peer.local_addr().unwrap(), "read", [OPERATION_MODE, SITE_ID]);
+    let mut prepared = prepare_request(spec).await.unwrap();
+
+    for short in [true, false] {
+        let (result, reply) = tokio::join!(
+            prepared.execute(),
+            timeout(
+                Duration::from_secs(2),
+                exchange(
+                    &peer,
+                    b"read",
+                    PduType::GetRequest,
+                    &[(OPERATION_MODE, Value::Null), (SITE_ID, Value::Null)],
+                    |response| {
+                        if short {
+                            response.varbinds.pop();
+                        } else {
+                            response.varbinds.swap(0, 1);
+                        }
+                    },
+                )
+            ),
+        );
+        reply.unwrap();
+        assert!(matches!(result, Err(ScenarioError::Snmp(SnmpError::InvalidResponse { .. }))));
+    }
+}
+
+#[tokio::test]
+async fn get_can_return_all_items_across_packets() {
+    let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let oids: Vec<_> = (0..11)
+        .map(|index| format!("1.3.6.1.4.1.32473.{index}"))
+        .collect();
+    let spec = ScenarioSpec::get(peer.local_addr().unwrap(), "read", oids.clone());
+    let prepared = prepare_request(spec).await.unwrap();
+    let expected: Vec<_> = oids.iter().map(|oid| (oid.as_str(), Value::Null)).collect();
+    let (result, reply) = tokio::join!(
+        prepared.as_get().unwrap().execute(),
+        timeout(Duration::from_secs(2), async {
+            for batch in expected.chunks(10) {
+                exchange(&peer, b"read", PduType::GetRequest, batch, |response| {
+                    for binding in &mut response.varbinds {
+                        binding.value = Value::NoSuchInstance;
+                    }
+                })
+                .await;
+            }
+        }),
+    );
+    reply.unwrap();
+    let samples = result.unwrap();
+    assert_eq!(
+        samples
+            .iter()
+            .map(|sample| sample.oid.to_string())
+            .collect::<Vec<_>>(),
+        oids
+    );
+    assert!(
+        samples
+            .iter()
+            .all(|sample| matches!(sample.raw_value, SnmpValue::NoSuchInstance))
+    );
+}
+
+#[tokio::test]
+async fn set_rejects_a_reply_without_the_written_binding() {
+    let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let spec = ScenarioSpec::set(
+        peer.local_addr().unwrap(),
+        "write",
+        [SetItemSpec::new(OPERATION_MODE, SnmpValue::Integer(3))],
+    );
+    let mut prepared = prepare_request(spec).await.unwrap();
+    let (result, reply) = tokio::join!(
+        prepared.execute(),
+        timeout(
+            Duration::from_secs(2),
+            exchange(
+                &peer,
+                b"write",
+                PduType::SetRequest,
+                &[(OPERATION_MODE, Value::Integer(3))],
+                |response| response.varbinds.clear(),
+            )
+        ),
+    );
+    reply.unwrap();
+    assert!(matches!(result, Err(ScenarioError::Snmp(SnmpError::InvalidResponse { .. }))));
+}
+
+fn target(peer: &UdpSocket, profile: &str) -> TargetSpec {
+    TargetSpec {
+        profile: Some(profile.into()),
+        ..TargetSpec::new(peer.local_addr().unwrap())
+    }
 }
 
 async fn prepare_request(request: ScenarioSpec) -> Result<PreparedScenario, ScenarioError> {
@@ -426,6 +523,22 @@ async fn check_prepared_get_with_scn(scn: Option<Scn>) {
         tokio::join!(
             async {
                 let mut request = prepare_request(request).await.unwrap();
+                assert_eq!(request.peer_addr(), peer.local_addr().unwrap());
+                assert_eq!(request.scn().unwrap().to_string(), "CO1");
+                assert_eq!(
+                    request
+                        .oids()
+                        .map(|oid| oid.to_string())
+                        .collect::<Vec<_>>(),
+                    [
+                        REPLY_STAGE_CO1,
+                        UNKNOWN_CO1,
+                        REPLY_STAGE_CO1,
+                        OPERATION_MODE,
+                        UNKNOWN_BASE,
+                        REPLY_STAGE
+                    ],
+                );
                 let samples = get_samples(request.execute().await.unwrap());
                 assert_eq!(samples[0].oid.to_string(), REPLY_STAGE_CO1);
                 assert_eq!(samples[1].oid.to_string(), UNKNOWN_CO1);
@@ -629,6 +742,14 @@ async fn declarative_and_manual_set_discover_scn_once_with_the_read_community() 
                     .prepare(Default::default())
                     .await
                     .unwrap();
+                assert_eq!(prepared.peer_addr(), peer.local_addr().unwrap());
+                assert_eq!(prepared.scn().unwrap().to_string(), "CO1");
+                let bindings = prepared.as_set().unwrap().bindings().collect::<Vec<_>>();
+                let [(oid, value)] = bindings.as_slice() else {
+                    panic!("expected one prepared binding");
+                };
+                assert_eq!(oid.to_string(), FORCE_CO1);
+                assert_eq!(value.as_bytes(), Some(&[4][..]));
                 prepared.execute().await.unwrap();
             },
             async {
@@ -751,11 +872,7 @@ async fn check_prepared_peek_set_with_scn(scn: Option<Scn>) {
 #[tokio::test]
 async fn peek_phase_requests_reuse_scn_and_check_mode_before_each_write() {
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let spec = SnmpPhaseControlSpec::try_new(
-        target(&peer, "peek").with_scn_source(ScnSource::Discover),
-        write_access(),
-    )
-    .unwrap();
+    let spec = SnmpPhaseControlSpec::try_new(target(&peer, "peek"), write_access()).unwrap();
 
     timeout(Duration::from_secs(3), async {
         tokio::join!(
@@ -810,7 +927,10 @@ async fn peek_phase_requests_reuse_scn_and_check_mode_before_each_write() {
 async fn peek_with_known_scn_skips_discovery_but_still_verifies_monitor_mode() {
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let spec = SnmpPhaseControlSpec::try_new(
-        target(&peer, "peek").with_scn_source(ScnSource::Known("CO1".parse().unwrap())),
+        TargetSpec {
+            scn: Some("CO1".into()),
+            ..target(&peer, "peek")
+        },
         write_access(),
     )
     .unwrap();
@@ -1023,7 +1143,7 @@ async fn phase_cycle_waits_from_each_acknowledgement_and_includes_the_final_wait
 #[tokio::test]
 async fn phase_cycle_validates_every_step_before_discovering_scn() {
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let target = target(&peer, "potok_ug405").with_scn_source(ScnSource::Discover);
+    let target = target(&peer, "potok_ug405");
     let step = |stage, duration| PhaseStep {
         stage: Stage::new(stage),
         duration,
@@ -1057,8 +1177,10 @@ async fn phase_cycle_validates_every_step_before_discovering_scn() {
 
 #[test]
 fn phase_control_rejects_an_unsupported_profile() {
-    let profile = DeviceProfile::by_name("potok_s").unwrap();
-    let target = SnmpTarget::new(([127, 0, 0, 1], 161).into()).with_profile(profile);
+    let target = TargetSpec {
+        profile: Some("potok_s".into()),
+        ..TargetSpec::new("127.0.0.1")
+    };
     assert!(matches!(
         SnmpPhaseControlSpec::try_new(target, write_access()),
         Err(PhaseControlError::UnsupportedProfile("potok_s"))

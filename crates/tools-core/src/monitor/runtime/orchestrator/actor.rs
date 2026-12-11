@@ -616,7 +616,7 @@ mod tests {
     };
 
     fn config() -> TaskConfig {
-        let request = ScenarioSpec::get("127.0.0.1", "public", std::iter::empty::<&str>());
+        let request = ScenarioSpec::get("127.0.0.1", "public", ["1.3.6.1.2.1.1.1.0"]);
         let scenario = ScheduledScenario::snmp(
             request.plan().unwrap(),
             PollSchedule::fixed_delay(Duration::from_secs(1)).unwrap(),

@@ -1,4 +1,4 @@
-use super::target::{SnmpWriteAccess, Target};
+use super::target::{SnmpWriteAccess, Target, TargetSpec};
 use crate::{
     snmp::{Community, OidValueDisplayFn, PhaseStep, SnmpValue},
     stage::Stage,
@@ -48,41 +48,18 @@ impl ScenarioSpec {
     }
 }
 
-/// An SNMP agent and the inputs that determine its instance OIDs.
-#[derive(Debug, Clone)]
-pub struct TargetSpec {
-    /// An IP address or hostname. The default port is 161.
-    pub endpoint: Target,
-    /// The name of the device profile, when needed for addressing or encoding.
-    pub profile: Option<String>,
-    /// A known SCN. When omitted, indexed OIDs can use an SCN supplied to the
-    /// plan or discovered during preparation.
-    pub scn: Option<String>,
-}
-
-impl TargetSpec {
-    /// Describes an agent by its endpoint.
-    pub fn new(endpoint: impl Into<Target>) -> Self {
-        Self {
-            endpoint: endpoint.into(),
-            profile: None,
-            scn: None,
-        }
-    }
-}
-
 /// The scenarios available for one SNMP agent.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum Operation {
-    /// Read the given objects in a single GET.
+    /// Read one or more objects. The client can split the GET across packets.
     Get {
         /// The community to send.
         community: Community,
         /// Objects to read, in request order.
         items: Vec<GetItemSpec>,
     },
-    /// Write the given values in a single SET.
+    /// Write one or more values in a single SET packet.
     Set {
         /// Write credentials and optional separate credentials for discovery.
         access: SnmpWriteAccess,

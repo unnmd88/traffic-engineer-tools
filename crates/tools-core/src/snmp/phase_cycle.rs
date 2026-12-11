@@ -6,8 +6,8 @@ use tokio::time::sleep;
 use crate::stage::Stage;
 
 use super::{
-    PhaseControlError, PreparedPhaseControl, SnmpPhaseControlSpec, SnmpRequestOptions, SnmpTarget,
-    SnmpValue, SnmpWriteAccess, phase_control::encode_phase, prepare_phase_control,
+    PhaseControlError, PreparedPhaseControl, SnmpPhaseControlSpec, SnmpRequestOptions, SnmpValue,
+    SnmpWriteAccess, TargetSpec, phase_control::encode_phase, prepare_phase_control,
     registry::device_profiles::PhaseProcedure, request::plan::PlannedOid,
 };
 
@@ -15,7 +15,7 @@ use super::{
 #[derive(Debug, Clone)]
 pub struct PhaseCycle {
     /// Controller and its addressing settings.
-    pub target: SnmpTarget,
+    pub target: TargetSpec,
     /// Credentials for phase commands and any associated reads.
     pub access: SnmpWriteAccess,
     /// Phase requests in execution order.
@@ -40,7 +40,7 @@ pub struct PreparedPhaseCycle {
 
 #[derive(Debug, Clone)]
 pub(super) struct PlannedPhaseStep {
-    step: PhaseStep,
+    pub(super) step: PhaseStep,
     value: SnmpValue,
 }
 
@@ -135,6 +135,10 @@ pub(super) fn plan_steps(
 impl PreparedPhaseCycle {
     pub(super) fn new(controller: PreparedPhaseControl, steps: Vec<PlannedPhaseStep>) -> Self {
         Self { controller, steps }
+    }
+
+    pub(super) fn controller(&self) -> &PreparedPhaseControl {
+        &self.controller
     }
 
     /// Requests each phase once and waits its duration from acknowledgement.

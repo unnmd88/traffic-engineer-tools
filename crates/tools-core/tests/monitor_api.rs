@@ -9,7 +9,7 @@ use tools_core::{
         TaskId, TaskSnapshot, TaskStatus,
     },
     polling::AttemptConfig,
-    snmp::ScenarioSpec,
+    snmp::{ScenarioSpec, SetItemSpec, SnmpValue},
 };
 
 fn task(name: &str, set: bool) -> TaskConfig {
@@ -18,10 +18,17 @@ fn task(name: &str, set: bool) -> TaskConfig {
     };
     let attempt = AttemptConfig::try_new(Duration::from_millis(10), 0, Duration::ZERO).unwrap();
     let scenario = if set {
-        let request = ScenarioSpec::set("127.0.0.1:1161", "public", []);
+        let request = ScenarioSpec::set(
+            "127.0.0.1:1161",
+            "public",
+            [SetItemSpec::new(
+                "1.3.6.1.2.1.1.5.0",
+                SnmpValue::OctetString(b"test".to_vec()),
+            )],
+        );
         ScheduledScenario::snmp(request.plan().unwrap(), schedule, attempt).unwrap()
     } else {
-        let request = ScenarioSpec::get("127.0.0.1:1161", "public", std::iter::empty::<&str>());
+        let request = ScenarioSpec::get("127.0.0.1:1161", "public", ["1.3.6.1.2.1.1.1.0"]);
         ScheduledScenario::snmp(request.plan().unwrap(), schedule, attempt).unwrap()
     };
     TaskConfig::try_new(name.to_string(), scenario, 3).unwrap()
@@ -190,6 +197,18 @@ async fn one_registered_task_can_start_again_with_a_different_limit() {
         assert_eq!(view.completed_runs, 0);
         assert_eq!(view.metrics, ExecutionMetrics::default());
         assert_eq!(view.result.as_ref().map(|result| result.context), previous_result);
+
+        let ready = events.recv().await.unwrap();
+        assert_eq!(ready.metadata.generation, event.metadata.generation);
+        assert_eq!(ready.metadata.revision, SpecRevision::new(count));
+        assert!(matches!(ready.data, EventData::TaskStateChanged(transition)
+            if transition.previous == TaskStatus::Preparing
+                && transition.current == TaskStatus::Active
+                && matches!(transition.cause, TaskTransitionCause::ScenarioReady)));
+        let first_operation = events.recv().await.unwrap();
+        assert_eq!(first_operation.metadata.generation, ready.metadata.generation);
+        assert!(matches!(first_operation.data, EventData::OperationStarted(operation)
+            if operation.context.revision == ready.metadata.revision));
 
         for _ in 0..count {
             let mut bytes = [0; 2048];
