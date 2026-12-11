@@ -1,8 +1,11 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{polling::AttemptConfig, snmp::SnmpSetValue};
+use crate::{
+    polling::AttemptConfig,
+    snmp::{GetItemSpec, SnmpSetValue, request::plan::PlannedOperation},
+};
 
-use super::{PollSchedule, ScenarioSpec};
+use super::{PollSchedule, ScheduledScenario};
 
 /// A configured GET item, before scenario preparation resolves its final instance.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -18,6 +21,20 @@ pub struct SnmpGetItemDescription {
     /// The explicitly supplied UTC timestamp index, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub utc_timestamp: Option<String>,
+}
+
+impl SnmpGetItemDescription {
+    pub(super) fn from_item(item: &GetItemSpec) -> Self {
+        Self {
+            name: item.label.clone(),
+            oid: item.oid.clone(),
+            with_scn: item.utc_index.is_some(),
+            utc_timestamp: item
+                .utc_index
+                .as_ref()
+                .and_then(|index| index.timestamp.clone()),
+        }
+    }
 }
 
 /// A configured SET item, before scenario preparation resolves its final instance.
@@ -91,43 +108,39 @@ const fn is_false(value: &bool) -> bool {
     !*value
 }
 
-impl From<&ScenarioSpec> for ScenarioDescription {
-    fn from(spec: &ScenarioSpec) -> Self {
-        match spec {
-            ScenarioSpec::SnmpGet(spec) => {
-                let request = &spec.request;
-                Self::SnmpGet {
-                    target: spec.address.to_string(),
-                    profile: spec.plan.profile().map(|profile| profile.name().to_owned()),
-                    scn: request.scn.clone(),
-                    discover_scn: spec.plan.needs_scn(),
-                    oids: request
-                        .items
-                        .iter()
-                        .map(|item| SnmpGetItemDescription {
-                            name: item.label.clone(),
-                            oid: item.oid.clone(),
-                            with_scn: item.utc_index.is_some(),
-                            utc_timestamp: item
-                                .utc_index
-                                .as_ref()
-                                .and_then(|index| index.timestamp.clone()),
-                        })
-                        .collect(),
-                    schedule: spec.schedule(),
-                    attempt: spec.attempt(),
-                }
-            }
-            ScenarioSpec::SnmpSet(spec) => {
-                let plan = &spec.plan;
-                Self::SnmpSet {
-                    target: plan.target.to_string(),
-                    profile: plan.profile.map(|profile| profile.name().to_owned()),
-                    scn: plan.scn.clone(),
-                    discover_scn: plan.needs_discovery(),
-                    sets: plan
-                        .sets()
-                        .map(|item| SnmpSetItemDescription {
+impl From<&ScheduledScenario> for ScenarioDescription {
+    fn from(spec: &ScheduledScenario) -> Self {
+        let plan = &spec.plan;
+        let target = spec.target();
+        let profile = plan.profile().map(|profile| profile.name().to_owned());
+        let scn = plan.scn.clone();
+        let discover_scn = plan.needs_scn();
+        let schedule = spec.schedule();
+        let attempt = spec.attempt();
+        match &plan.operation {
+            PlannedOperation::Get { items, .. } => Self::SnmpGet {
+                target,
+                profile,
+                scn,
+                discover_scn,
+                oids: items
+                    .items()
+                    .iter()
+                    .map(|item| SnmpGetItemDescription::from_item(&item.input))
+                    .collect(),
+                schedule,
+                attempt,
+            },
+            PlannedOperation::Set { items, .. } => Self::SnmpSet {
+                target,
+                profile,
+                scn,
+                discover_scn,
+                sets: items
+                    .iter()
+                    .map(|(_, binding)| {
+                        let item = &binding.input;
+                        SnmpSetItemDescription {
                             name: item.label.clone(),
                             oid: item.oid.clone(),
                             value: item.value.clone(),
@@ -136,12 +149,13 @@ impl From<&ScenarioSpec> for ScenarioDescription {
                                 .utc_index
                                 .as_ref()
                                 .and_then(|index| index.timestamp.clone()),
-                        })
-                        .collect(),
-                    schedule: spec.schedule(),
-                    attempt: spec.attempt(),
-                }
-            }
+                        }
+                    })
+                    .collect(),
+                schedule,
+                attempt,
+            },
+            PlannedOperation::Phase(_) => unreachable!("only GET and SET plans can be scheduled"),
         }
     }
 }

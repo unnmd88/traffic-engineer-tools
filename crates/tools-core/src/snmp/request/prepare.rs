@@ -1,14 +1,21 @@
 use std::time::Duration;
 
 use super::{
-    plan::GetItemsPlan,
-    response::SnmpGetSample,
-    specifications::{SnmpGetScenarioSpecification, ValueDecoder},
+    plan::{
+        GetItemsPlan, PlannedOid, PlannedOperation, PlannedPhase, PlannedPhases, ScenarioPlan,
+        SetBinding, discovery_profile,
+    },
+    response::{ScenarioOutcome, SnmpGetSample},
+    specifications::{ScenarioSpec, ValueDecoder},
     target::SnmpWriteAccess,
 };
-use crate::snmp::{
-    Community, DeviceProfile, OidValueDisplayFn, SnmpClient, SnmpClientConfig, SnmpError, SnmpOid,
-    Target,
+use crate::{
+    snmp::{
+        Community, DeviceProfile, OidValueDisplayFn, PhaseCycleError, PreparedPhaseControl,
+        PreparedPhaseCycle, ScenarioError, SnmpClient, SnmpClientConfig, SnmpError, SnmpInputError,
+        SnmpOid, SnmpValue, Target, phase_control::prepare_phase_procedure,
+    },
+    stage::Stage,
 };
 
 /// Transport settings for preparing and executing an SNMP request.
@@ -26,33 +33,129 @@ impl Default for SnmpRequestOptions {
     }
 }
 
-/// Plans, prepares, and executes a declarative GET scenario.
+/// Plans, prepares, and executes one pass of a declarative SNMP scenario.
 ///
 /// # Errors
 ///
-/// Returns an error if validation, preparation, or the GET exchange fails.
-pub async fn get(
-    specification: SnmpGetScenarioSpecification,
-) -> Result<Vec<SnmpGetSample>, SnmpError> {
-    specification.plan()?.prepare().await?.execute().await
+/// Returns an error if planning, preparation, or execution fails.
+pub async fn run(
+    specification: ScenarioSpec,
+    options: SnmpRequestOptions,
+) -> Result<ScenarioOutcome, ScenarioError> {
+    specification
+        .plan()?
+        .prepare(options)
+        .await?
+        .execute()
+        .await
 }
 
-/// Opens the client and resolves the remaining instance OIDs for a GET item plan.
-///
-/// Call [PreparedGet::execute] to read the selected OIDs.
-///
-/// # Errors
-///
-/// Returns an error if the client cannot be created or SCN discovery or address
-/// resolution fails.
-pub async fn prepare_get(
-    target: Target,
-    community: impl Into<Community>,
-    plan: GetItemsPlan,
-    options: SnmpRequestOptions,
-) -> Result<PreparedGet, SnmpError> {
-    let discovery = plan.discovery_profile()?;
-    prepare_get_items(target, community.into(), plan, discovery, options).await
+impl ScenarioPlan {
+    /// Opens the required transport and resolves any OIDs waiting for SCN discovery.
+    ///
+    /// Preparation can issue reads for discovery. SET and phase commands run in
+    /// [PreparedScenario::execute].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if an SCN is required and unavailable, the transport or
+    /// discovery fails, or the discovered SCN produces invalid addressing or values.
+    pub async fn prepare(
+        self,
+        options: SnmpRequestOptions,
+    ) -> Result<PreparedScenario, ScenarioError> {
+        let profile = self.profile();
+        let target = self.target;
+        let operation = match self.operation {
+            PlannedOperation::Get { community, items } => {
+                let discovery = items.discovery_profile()?;
+                PreparedOperation::Get(
+                    prepare_get_items(target, community, items, discovery, options).await?,
+                )
+            }
+            PlannedOperation::Set { access, items } => PreparedOperation::Set(
+                prepare_set_items(target, access, items, profile, options).await?,
+            ),
+            PlannedOperation::Phase(phase) => {
+                let PlannedPhase {
+                    access,
+                    procedure,
+                    phases,
+                } = *phase;
+                let discovery = discovery_profile(profile, procedure.addresses())?;
+                let controller =
+                    prepare_phase_procedure(target, access, procedure, discovery, options).await;
+                match phases {
+                    PlannedPhases::Single { stage, value } => PreparedOperation::RequestPhase {
+                        controller: Box::new(controller?),
+                        stage,
+                        value,
+                    },
+                    PlannedPhases::Cycle(steps) => PreparedOperation::PhaseCycle(Box::new(
+                        PreparedPhaseCycle::new(controller.map_err(PhaseCycleError::from)?, steps),
+                    )),
+                }
+            }
+        };
+        Ok(PreparedScenario { operation })
+    }
+}
+
+/// A scenario with transport, instance OIDs, and any write values prepared.
+#[derive(Debug)]
+pub struct PreparedScenario {
+    pub(crate) operation: PreparedOperation,
+}
+
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Keep prepared GET and SET requests inline"
+)]
+pub(crate) enum PreparedOperation {
+    Get(PreparedGet),
+    Set(PreparedSet),
+    RequestPhase {
+        controller: Box<PreparedPhaseControl>,
+        stage: Stage,
+        value: SnmpValue,
+    },
+    PhaseCycle(Box<PreparedPhaseCycle>),
+}
+
+impl PreparedScenario {
+    /// Executes one pass. Each call issues the operation again from the beginning.
+    ///
+    /// A phase acknowledgement confirms receipt of the command. A cycle waits
+    /// after every acknowledgement, including the final one.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if an exchange fails. A failed or cancelled write scenario
+    /// may have already changed the device state.
+    pub async fn execute(&mut self) -> Result<ScenarioOutcome, ScenarioError> {
+        match &mut self.operation {
+            PreparedOperation::Get(request) => Ok(ScenarioOutcome::Get(request.execute().await?)),
+            PreparedOperation::Set(request) => {
+                request.execute().await?;
+                Ok(ScenarioOutcome::SetAcknowledged)
+            }
+            PreparedOperation::RequestPhase {
+                controller,
+                stage,
+                value,
+            } => {
+                controller.send_phase(value.clone()).await?;
+                Ok(ScenarioOutcome::PhaseAcknowledged {
+                    stage: stage.clone(),
+                })
+            }
+            PreparedOperation::PhaseCycle(cycle) => {
+                cycle.execute().await?;
+                Ok(ScenarioOutcome::PhaseCycleCompleted)
+            }
+        }
+    }
 }
 
 pub(super) async fn prepare_get_items(
@@ -74,6 +177,34 @@ pub(super) async fn prepare_get_items(
     Ok(PreparedGet::new(client, plan))
 }
 
+pub(super) async fn prepare_set_items(
+    target: Target,
+    access: SnmpWriteAccess,
+    mut items: Vec<(PlannedOid, SetBinding)>,
+    profile: Option<&'static DeviceProfile>,
+    options: SnmpRequestOptions,
+) -> Result<PreparedSet, SnmpError> {
+    let discovery = discovery_profile(profile, items.iter().map(|(oid, _)| oid))?;
+    let clients = prepare_write_clients(target, access, options, discovery.is_some()).await?;
+    if let Some(profile) = discovery {
+        tracing::info!(profile = profile.name(), "Discovering SNMP site identifier");
+        let scn = profile.discover_scn(clients.reader()).await?;
+        for (oid, _) in &mut items {
+            oid.bind_utc_scn(&scn)?;
+        }
+    }
+    let items = items
+        .into_iter()
+        .enumerate()
+        .map(|(pos, (oid, binding))| {
+            let oid = oid.into_oid();
+            let value = binding.finish(pos, &oid, profile)?;
+            Ok((oid, value))
+        })
+        .collect::<Result<Vec<_>, SnmpInputError>>()?;
+    Ok(PreparedSet::new(clients.writer, items))
+}
+
 pub(crate) struct WriteClients {
     pub(crate) writer: SnmpClient,
     pub(crate) reader: Option<SnmpClient>,
@@ -92,12 +223,11 @@ pub(crate) async fn prepare_write_clients(
     needs_reader: bool,
 ) -> Result<WriteClients, SnmpError> {
     tracing::info!("Creating SNMP write client");
-    let target = target.into();
-    let writer = connect(target.clone(), access.write, options).await?;
+    let writer = connect(target, access.write, options).await?;
     let reader = match access.read {
         Some(community) if needs_reader && community != writer.config().community => {
             tracing::info!("Creating a separate SNMP read client");
-            Some(connect(target, community, options).await?)
+            Some(connect(writer.socket_addr(), community, options).await?)
         }
         _ => None,
     };
@@ -121,7 +251,7 @@ async fn connect(
 
 /// An SNMP GET with its client, instance OIDs, and response parsers prepared.
 #[derive(derive_more::Debug)]
-pub struct PreparedGet {
+pub(crate) struct PreparedGet {
     #[debug(skip)]
     client: SnmpClient,
     oids: Vec<async_snmp::Oid>,
@@ -194,32 +324,19 @@ impl PreparedGet {
 
 /// An SNMP SET with its client and instance OIDs prepared.
 #[derive(derive_more::Debug)]
-pub struct PreparedSet {
+pub(crate) struct PreparedSet {
     #[debug(skip)]
     client: SnmpClient,
-    oids: Vec<SnmpOid>,
     bindings: Vec<(async_snmp::Oid, async_snmp::Value)>,
 }
 
 impl PreparedSet {
     pub(super) fn new(client: SnmpClient, items: Vec<(SnmpOid, async_snmp::Value)>) -> Self {
-        let (oids, bindings) = items
+        let bindings = items
             .into_iter()
-            .map(|(oid, value)| {
-                let binding = (oid.inner().clone(), value);
-                (oid, binding)
-            })
-            .unzip();
-        Self {
-            client,
-            oids,
-            bindings,
-        }
-    }
-
-    /// Returns the OIDs that will be written, in request order.
-    pub fn resolved_oids(&self) -> &[SnmpOid] {
-        &self.oids
+            .map(|(oid, value)| (oid.inner().clone(), value))
+            .collect();
+        Self { client, bindings }
     }
 
     /// Sends the prepared OIDs and values. Each call issues a new SET operation.

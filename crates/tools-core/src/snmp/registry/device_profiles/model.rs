@@ -196,12 +196,6 @@ impl Address {
 }
 
 impl ScnIndex {
-    pub(in crate::snmp) fn encode(self, scn: &Scn) -> Result<SnmpOid, &'static str> {
-        match self {
-            Self::UtcNow => UtcTimestamp::NOW.encode(scn),
-        }
-    }
-
     pub(in crate::snmp) fn decode(self, index: &SnmpOid) -> Result<Scn, crate::scn::ScnError> {
         match self {
             Self::UtcNow => {

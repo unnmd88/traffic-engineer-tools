@@ -1,46 +1,108 @@
-use super::{
-    prepare::SnmpRequestOptions,
-    target::{SnmpWriteAccess, Target},
+use super::target::{SnmpWriteAccess, Target};
+use crate::{
+    snmp::{Community, OidValueDisplayFn, PhaseStep, SnmpValue},
+    stage::Stage,
 };
-use crate::snmp::{Community, OidValueDisplayFn, SnmpValue};
 
-/// A declarative SNMP GET scenario for one agent.
+/// A declarative scenario for one SNMP agent.
 ///
-/// Use [Self::plan] to validate it without network access, or
-/// [`crate::snmp::get`] to run the whole scenario.
+/// Use [Self::plan] to start with offline validation or [`crate::snmp::run`]
+/// to plan, prepare, and execute the scenario in one call.
 #[derive(Debug, Clone)]
-pub struct SnmpGetScenarioSpecification {
-    /// The agent's IP address or hostname, with an optional port.
-    pub target: Target,
-    /// The community to send.
-    pub community: Community,
-    /// The name of the selected device profile.
-    pub profile: Option<String>,
-    /// A known SCN for all indexed items. When omitted, preparation discovers
-    /// the SCN if an item requires it.
-    pub scn: Option<String>,
-    /// The requested items, in order.
-    pub items: Vec<GetItemSpec>,
-    /// Transport settings for this request.
-    pub options: SnmpRequestOptions,
+pub struct ScenarioSpec {
+    /// The agent and its addressing settings.
+    pub target: TargetSpec,
+    /// The operation to perform in one pass.
+    pub operation: Operation,
 }
 
-impl SnmpGetScenarioSpecification {
-    /// Describes one GET with default transport settings.
-    pub fn new(
-        target: impl Into<Target>,
+impl ScenarioSpec {
+    /// Describes a GET with the supplied endpoint, community, and items.
+    pub fn get(
+        endpoint: impl Into<Target>,
         community: impl Into<Community>,
         items: impl IntoIterator<Item: Into<GetItemSpec>>,
     ) -> Self {
         Self {
-            target: target.into(),
-            community: community.into(),
-            profile: None,
-            scn: None,
-            items: items.into_iter().map(Into::into).collect(),
-            options: SnmpRequestOptions::default(),
+            target: TargetSpec::new(endpoint),
+            operation: Operation::Get {
+                community: community.into(),
+                items: items.into_iter().map(Into::into).collect(),
+            },
         }
     }
+
+    /// Describes a SET with the supplied endpoint, access, and items.
+    pub fn set(
+        endpoint: impl Into<Target>,
+        access: impl Into<SnmpWriteAccess>,
+        items: impl IntoIterator<Item = SetItemSpec>,
+    ) -> Self {
+        Self {
+            target: TargetSpec::new(endpoint),
+            operation: Operation::Set {
+                access: access.into(),
+                items: items.into_iter().collect(),
+            },
+        }
+    }
+}
+
+/// An SNMP agent and the inputs that determine its instance OIDs.
+#[derive(Debug, Clone)]
+pub struct TargetSpec {
+    /// An IP address or hostname. The default port is 161.
+    pub endpoint: Target,
+    /// The name of the device profile, when needed for addressing or encoding.
+    pub profile: Option<String>,
+    /// A known SCN. When omitted, indexed OIDs can use an SCN supplied to the
+    /// plan or discovered during preparation.
+    pub scn: Option<String>,
+}
+
+impl TargetSpec {
+    /// Describes an agent by its endpoint.
+    pub fn new(endpoint: impl Into<Target>) -> Self {
+        Self {
+            endpoint: endpoint.into(),
+            profile: None,
+            scn: None,
+        }
+    }
+}
+
+/// The scenarios available for one SNMP agent.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum Operation {
+    /// Read the given objects in a single GET.
+    Get {
+        /// The community to send.
+        community: Community,
+        /// Objects to read, in request order.
+        items: Vec<GetItemSpec>,
+    },
+    /// Write the given values in a single SET.
+    Set {
+        /// Write credentials and optional separate credentials for discovery.
+        access: SnmpWriteAccess,
+        /// Object and value bindings in request order.
+        items: Vec<SetItemSpec>,
+    },
+    /// Request a phase using the controller's profile.
+    RequestPhase {
+        /// Credentials for phase commands and associated reads.
+        access: SnmpWriteAccess,
+        /// The phase to request.
+        stage: Stage,
+    },
+    /// Request each phase in order and wait after each acknowledgement.
+    PhaseCycle {
+        /// Credentials for phase commands and associated reads.
+        access: SnmpWriteAccess,
+        /// One pass through these steps, including the final wait.
+        steps: Vec<PhaseStep>,
+    },
 }
 
 /// One item in a declarative GET request.
@@ -97,45 +159,6 @@ pub enum ValueDecoder {
     Profile,
     /// Use the consumer's decoder.
     Custom(OidValueDisplayFn),
-}
-
-/// A declarative SNMP SET scenario for one agent.
-///
-/// Use [Self::plan] to validate it without network access, or
-/// [`crate::snmp::set`] to run the whole scenario.
-#[derive(Debug, Clone)]
-pub struct SnmpSetScenarioSpecification {
-    /// The agent's IP address or hostname, with an optional port.
-    pub target: Target,
-    /// The write community and optional separate community for SCN discovery.
-    pub access: SnmpWriteAccess,
-    /// The name of the selected device profile.
-    pub profile: Option<String>,
-    /// A known SCN for all indexed items. When omitted, preparation discovers
-    /// the SCN if an item requires it.
-    pub scn: Option<String>,
-    /// The requested items, in order.
-    pub items: Vec<SetItemSpec>,
-    /// Transport settings for this request.
-    pub options: SnmpRequestOptions,
-}
-
-impl SnmpSetScenarioSpecification {
-    /// Describes one SET with default transport settings.
-    pub fn new(
-        target: impl Into<Target>,
-        access: impl Into<SnmpWriteAccess>,
-        items: impl IntoIterator<Item = SetItemSpec>,
-    ) -> Self {
-        Self {
-            target: target.into(),
-            access: access.into(),
-            profile: None,
-            scn: None,
-            items: items.into_iter().collect(),
-            options: SnmpRequestOptions::default(),
-        }
-    }
 }
 
 /// One item in a declarative SET request.

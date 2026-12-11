@@ -4,12 +4,12 @@ use serde_json::{Value, json};
 use tools_core::{
     monitor::{
         EventData, Monitor, MonitorEvent, PollSchedule, RunLimit, ScenarioDescription,
-        ScenarioSpec, SpecRevision, TaskConfig, TaskConfigurationSnapshot, TaskDescription,
+        ScheduledScenario, SpecRevision, TaskConfig, TaskConfigurationSnapshot, TaskDescription,
     },
     polling::AttemptConfig,
     snmp::{
-        BusinessValue, GetItemSpec, SetItemSpec, SnmpGetRequestSpecification,
-        SnmpSetScenarioSpecification, SnmpValue, SnmpWriteAccess, ValueDecoder,
+        BusinessValue, GetItemSpec, ScenarioSpec, SetItemSpec, SnmpValue, SnmpWriteAccess,
+        UtcIndexSpec, ValueDecoder,
     },
 };
 
@@ -18,7 +18,7 @@ const SET_READ_COMMUNITY: &str = "set-read-secret-sentinel";
 const SET_WRITE_COMMUNITY: &str = "set-write-secret-sentinel";
 
 fn get_task(name: &str) -> TaskConfig {
-    let mut request = SnmpGetRequestSpecification::new(
+    let mut request = ScenarioSpec::get(
         "[2001:db8::7]:1161",
         GET_COMMUNITY,
         [GetItemSpec {
@@ -26,10 +26,10 @@ fn get_task(name: &str) -> TaskConfig {
             ..GetItemSpec::new("stage")
         }],
     );
-    request.profile = Some("potok_ug405".into());
-    request.scn = Some("CO101".into());
-    let scenario = ScenarioSpec::snmp_get(
-        request,
+    request.target.profile = Some("potok_ug405".into());
+    request.target.scn = Some("CO101".into());
+    let scenario = ScheduledScenario::snmp(
+        request.plan().unwrap(),
         PollSchedule::fixed_delay(Duration::from_secs(2)).unwrap(),
         AttemptConfig::try_new(Duration::from_millis(750), 2, Duration::from_millis(100)).unwrap(),
     )
@@ -38,7 +38,7 @@ fn get_task(name: &str) -> TaskConfig {
 }
 
 fn set_task(name: &str) -> TaskConfig {
-    let mut request = SnmpSetScenarioSpecification::new(
+    let mut request = ScenarioSpec::set(
         "127.0.0.2:1162",
         SnmpWriteAccess::new(SET_WRITE_COMMUNITY).with_read_community(SET_READ_COMMUNITY),
         [
@@ -49,9 +49,9 @@ fn set_task(name: &str) -> TaskConfig {
             SetItemSpec::profile_text("operation_mode", "3"),
         ],
     );
-    request.profile = Some("potok_ug405".into());
-    let scenario = ScenarioSpec::snmp_set(
-        request,
+    request.target.profile = Some("potok_ug405".into());
+    let scenario = ScheduledScenario::snmp(
+        request.plan().unwrap(),
         PollSchedule::fixed_rate(Duration::from_millis(250)).unwrap(),
         AttemptConfig::try_new(Duration::from_millis(50), 1, Duration::ZERO).unwrap(),
     )
@@ -65,6 +65,36 @@ fn assert_no_credentials(record: &Value) {
         assert!(!text.contains(secret));
     }
     assert!(!text.contains("community"));
+}
+
+#[test]
+fn monitor_accepts_a_plan_with_an_externally_supplied_scn() {
+    let plan = ScenarioSpec::get(
+        "127.0.0.1:1162",
+        GET_COMMUNITY,
+        [GetItemSpec {
+            utc_index: Some(UtcIndexSpec::default()),
+            ..GetItemSpec::new("1.3.6.1.4.1.13267.3.2.5.1.1.3")
+        }],
+    )
+    .plan()
+    .unwrap()
+    .with_scn(&"CO101".parse().unwrap())
+    .unwrap();
+    let scenario = ScheduledScenario::snmp(
+        plan,
+        PollSchedule::fixed_delay(Duration::from_secs(2)).unwrap(),
+        AttemptConfig::try_new(Duration::from_secs(1), 0, Duration::ZERO).unwrap(),
+    )
+    .unwrap();
+    let ScenarioDescription::SnmpGet {
+        scn, discover_scn, ..
+    } = ScenarioDescription::from(&scenario)
+    else {
+        panic!("expected a GET scenario");
+    };
+    assert_eq!(scn.as_deref(), Some("CO101"));
+    assert!(!discover_scn);
 }
 
 #[test]
@@ -217,7 +247,7 @@ async fn queued_descriptions_keep_each_revision_after_consecutive_updates_and_re
 
 #[test]
 fn task_snapshot_describes_custom_requests_and_owns_its_configuration() {
-    let request = SnmpGetRequestSpecification::new(
+    let request = ScenarioSpec::get(
         "[2001:db8::7]:1161",
         GET_COMMUNITY,
         [GetItemSpec {
@@ -228,8 +258,8 @@ fn task_snapshot_describes_custom_requests_and_owns_its_configuration() {
     );
     let config = TaskConfig::try_new(
         "custom GET".to_string(),
-        ScenarioSpec::snmp_get(
-            request,
+        ScheduledScenario::snmp(
+            request.plan().unwrap(),
             PollSchedule::fixed_delay(Duration::from_secs(2)).unwrap(),
             AttemptConfig::try_new(Duration::from_secs(1), 0, Duration::ZERO).unwrap(),
         )

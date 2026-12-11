@@ -1,17 +1,13 @@
 use std::net::{Ipv6Addr, SocketAddrV6};
 
 use super::{
-    plan::{plan_get_items, plan_profile_oid},
-    set::{SnmpSetScenarioPlan, SnmpSetValue},
-    specifications::{
-        GetItemSpec, SetItemSpec, SnmpGetScenarioSpecification, SnmpSetScenarioSpecification,
-        UtcIndexSpec,
-    },
+    plan::{PlannedOperation, ScenarioPlan, SnmpSetValue, plan_get_items, plan_profile_oid},
+    specifications::{GetItemSpec, ScenarioSpec, SetItemSpec, UtcIndexSpec},
     target::{SnmpTarget, SnmpTargetInput, parse_target},
 };
 use crate::snmp::{
-    DeviceProfile, SnmpError, SnmpInputError, SnmpOid, SnmpValue, SnmpValueType, encode_set_value,
-    get,
+    DeviceProfile, ScenarioError, SnmpInputError, SnmpOid, SnmpValue, SnmpValueType,
+    encode_set_value, run,
 };
 
 fn utc_item(oid: impl Into<String>) -> GetItemSpec {
@@ -31,20 +27,22 @@ fn raw_set(oid: &str, value: &str, value_type: Option<&str>) -> SetItemSpec {
 fn set_from_raw(
     profile: Option<&str>,
     oids: impl IntoIterator<Item = SetItemSpec>,
-) -> Result<SnmpSetScenarioPlan, SnmpInputError> {
-    let mut spec = SnmpSetScenarioSpecification::new("127.0.0.1", "write", oids);
-    spec.profile = profile.map(str::to_owned);
-    spec.plan()
+) -> Result<ScenarioPlan, SnmpInputError> {
+    let mut spec = ScenarioSpec::set("127.0.0.1", "write", oids);
+    spec.target.profile = profile.map(str::to_owned);
+    match spec.plan() {
+        Ok(plan) => Ok(plan),
+        Err(ScenarioError::Input(error)) => Err(error),
+        Err(error) => panic!("unexpected error: {error}"),
+    }
 }
 
 #[test]
 fn specs_keep_scoped_addresses_and_allow_empty_items() {
     let address: std::net::SocketAddr = SocketAddrV6::new(Ipv6Addr::LOCALHOST, 1161, 0, 3).into();
-    let get = SnmpGetScenarioSpecification::new(address, "read", std::iter::empty::<&str>());
-    let set = SnmpSetScenarioSpecification::new(address, "write", [])
-        .plan()
-        .unwrap();
-    assert_eq!(parse_target(&get.target).unwrap(), address);
+    let get = ScenarioSpec::get(address, "read", std::iter::empty::<&str>());
+    let set = ScenarioSpec::set(address, "write", []).plan().unwrap();
+    assert_eq!(parse_target(&get.target.endpoint).unwrap(), address);
     assert_eq!(parse_target(&set.target).unwrap(), address);
 }
 
@@ -56,7 +54,7 @@ fn set_reports_missing_discovery_support_at_the_indexed_item() {
         ..SetItemSpec::new(oid, SnmpValue::Integer(3))
     };
     assert!(matches!(
-        set_from_raw(None, [item]),
+        set_from_raw(None, [item]).unwrap().validate_discovery(),
         Err(SnmpInputError::Oid {
             pos: Some(0), oid: input, reason,
         }) if input == oid && reason.contains("requires a known SCN")
@@ -66,21 +64,25 @@ fn set_reports_missing_discovery_support_at_the_indexed_item() {
 #[tokio::test]
 async fn discovery_requires_profile_support_only_for_indexed_oids() {
     let base = "1.3.6.1.4.1.32473.42";
-    let mut request = SnmpGetScenarioSpecification::new("127.0.0.1", "read", [utc_item(base)]);
-    request.scn = Some("CO1".into());
+    let mut request = ScenarioSpec::get("127.0.0.1", "read", [utc_item(base)]);
+    request.target.scn = Some("CO1".into());
     assert!(request.clone().plan().is_ok());
 
-    request.scn = None;
-    request.profile = Some("swarco".into());
-    let error = request.clone().plan().unwrap_err();
+    request.target.scn = None;
+    request.target.profile = Some("swarco".into());
+    let plan = request.clone().plan().unwrap();
+    let error = plan.validate_discovery().unwrap_err();
     assert!(matches!(
         &error,
         SnmpInputError::Oid {
             pos: Some(0), oid, reason,
         } if oid == base && reason.contains("SCN discovery is unavailable")
     ));
-    assert_eq!(get(request.clone()).await.unwrap_err(), SnmpError::Input(error));
-    request.items = vec![GetItemSpec::new(base)];
+    assert!(
+        matches!(run(request, Default::default()).await, Err(ScenarioError::Input(actual)) if actual == error)
+    );
+    let mut request = ScenarioSpec::get("127.0.0.1", "read", [base]);
+    request.target.profile = Some("swarco".into());
     assert!(request.plan().is_ok());
 }
 
@@ -168,12 +170,11 @@ fn validates_raw_phase_target_fields_and_scenario_profiles() {
         Err(SnmpInputError::Target { field, value: None, reason })
             if field == "scn" && reason.contains("scn or discover_scn")
     ));
-    let mut request =
-        SnmpGetScenarioSpecification::new("127.0.0.1", "read", std::iter::empty::<&str>());
-    request.profile = Some("unknown".into());
+    let mut request = ScenarioSpec::get("127.0.0.1", "read", std::iter::empty::<&str>());
+    request.target.profile = Some("unknown".into());
     assert!(matches!(
         request.plan(),
-        Err(SnmpInputError::Target { field, .. }) if field == "profile"
+        Err(ScenarioError::Input(SnmpInputError::Target { field, .. })) if field == "profile"
     ));
 }
 
@@ -182,14 +183,14 @@ fn validates_set_text_ports_and_get_default_port() {
     for port in ["", "snmp", "-1", "0", "65536"] {
         let address = format!("127.0.0.1:{port}");
         assert!(matches!(
-            SnmpSetScenarioSpecification::new(address, "write", []).plan(),
-            Err(SnmpInputError::Target { field, value: Some(input), .. })
+            ScenarioSpec::set(address, "write", []).plan(),
+            Err(ScenarioError::Input(SnmpInputError::Target { field, value: Some(input), .. }))
                 if field == "port" && input == port
         ));
     }
 
     assert_eq!(parse_target(&"127.0.0.1".into()).unwrap().port(), 161);
-    let set = SnmpSetScenarioSpecification::new("[::1]:65535", "write", [])
+    let set = ScenarioSpec::set("[::1]:65535", "write", [])
         .plan()
         .unwrap();
     assert_eq!(parse_target(&set.target).unwrap().port(), 65535);
@@ -199,8 +200,11 @@ fn validates_set_text_ports_and_get_default_port() {
 fn text_set_encodes_explicit_types_and_reports_unsupported_values() {
     let oid = "1.3.6.1.2.1.1.4.0";
     let set = set_from_raw(None, vec![raw_set(oid, "01", Some("octet_string"))]).unwrap();
+    let PlannedOperation::Set { items, .. } = set.operation else {
+        panic!("expected SET plan")
+    };
     assert!(matches!(
-        &set.sets().next().unwrap().value,
+        &items[0].1.input.value,
         SnmpSetValue::Explicit(SnmpValue::OctetString(bytes)) if bytes == &[1]
     ));
 

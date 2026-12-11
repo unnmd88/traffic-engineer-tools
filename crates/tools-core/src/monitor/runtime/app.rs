@@ -415,29 +415,26 @@ mod tests {
         monitor::{
             event::EventData,
             runtime::{Monitor, error::MonitorCommandError},
-            scenario::{PollSchedule, ScenarioSpec, SnmpGetScenarioSpec},
+            scenario::{PollSchedule, ScheduledScenario},
             task::{RunLimit, TaskConfig, TaskStatus},
         },
         polling::AttemptConfig,
-        snmp::SnmpGetRequestSpecification,
+        snmp::ScenarioSpec,
     };
 
     fn spec(name: &str) -> TaskConfig {
-        let request =
-            SnmpGetRequestSpecification::new("127.0.0.1", "public", std::iter::empty::<&str>());
+        let request = ScenarioSpec::get("127.0.0.1", "public", std::iter::empty::<&str>());
         let attempt =
             AttemptConfig::try_new(Duration::from_millis(100), 0, Duration::from_millis(0))
                 .unwrap();
-        let scenario = ScenarioSpec::SnmpGet(
-            SnmpGetScenarioSpec::try_new(
-                request,
-                PollSchedule::FixedDelay {
-                    delay: Duration::from_secs(1),
-                },
-                attempt,
-            )
-            .unwrap(),
-        );
+        let scenario = ScheduledScenario::snmp(
+            request.plan().unwrap(),
+            PollSchedule::FixedDelay {
+                delay: Duration::from_secs(1),
+            },
+            attempt,
+        )
+        .unwrap();
         TaskConfig::try_new(name.to_string(), scenario, 3).unwrap()
     }
 

@@ -1,18 +1,18 @@
-use crate::monitor::scenario::ScenarioSpec;
+use crate::monitor::scenario::ScheduledScenario;
 
 use super::error::TaskError;
 
 #[derive(Clone, Debug)]
 pub struct TaskConfig {
     name: String,
-    scenario: ScenarioSpec,
+    scenario: ScheduledScenario,
     deep_history: u8,
 }
 
 impl TaskConfig {
     pub fn try_new(
         name: String,
-        scenario: ScenarioSpec,
+        scenario: ScheduledScenario,
         deep_history: u8,
     ) -> Result<Self, TaskError> {
         if name.trim().is_empty() {
@@ -30,7 +30,7 @@ impl TaskConfig {
         &self.name
     }
 
-    pub const fn scenario(&self) -> &ScenarioSpec {
+    pub const fn scenario(&self) -> &ScheduledScenario {
         &self.scenario
     }
 
@@ -42,29 +42,22 @@ impl TaskConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        monitor::scenario::{PollSchedule, SnmpGetScenarioSpec},
-        polling::AttemptConfig,
-        snmp::SnmpGetRequestSpecification,
-    };
+    use crate::{monitor::scenario::PollSchedule, polling::AttemptConfig, snmp::ScenarioSpec};
     use tokio::time::Duration;
 
-    fn valid_scenario() -> ScenarioSpec {
+    fn valid_scenario() -> ScheduledScenario {
         let attempt =
             AttemptConfig::try_new(Duration::from_millis(100), 0, Duration::from_millis(0))
                 .unwrap();
-        let request =
-            SnmpGetRequestSpecification::new("127.0.0.1", "public", std::iter::empty::<&str>());
-        ScenarioSpec::SnmpGet(
-            SnmpGetScenarioSpec::try_new(
-                request,
-                PollSchedule::FixedDelay {
-                    delay: Duration::from_secs(1),
-                },
-                attempt,
-            )
-            .unwrap(),
+        let request = ScenarioSpec::get("127.0.0.1", "public", std::iter::empty::<&str>());
+        ScheduledScenario::snmp(
+            request.plan().unwrap(),
+            PollSchedule::FixedDelay {
+                delay: Duration::from_secs(1),
+            },
+            attempt,
         )
+        .unwrap()
     }
 
     #[test]

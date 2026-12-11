@@ -7,7 +7,7 @@ mod scenario;
 mod snapshot;
 mod task;
 
-pub use crate::snmp::{SnmpGetRequestSpecification, SnmpInputError, SnmpSetScenarioSpecification};
+pub use crate::snmp::SnmpInputError;
 pub use coordination::{CoordinationError, Cycle, Epoch, Phase, PhaseState};
 pub use event::{EventData, EventMeta, MonitorEvent, OperationFinished, OperationStarted};
 pub use operation::{
@@ -20,8 +20,8 @@ pub use runtime::{
 };
 pub use scenario::{
     Generation, OutcomeStatus, PanicStage, PollSchedule, ScenarioBuildError, ScenarioDescription,
-    ScenarioExecution, ScenarioExecutionError, ScenarioOutcome, ScenarioSpec, ScenarioSpecError,
-    SnmpGetItemDescription, SnmpGetScenarioSpec, SnmpSetItemDescription, SnmpSetScenarioSpec,
+    ScenarioExecution, ScenarioExecutionError, ScenarioOutcome, ScenarioSpecError,
+    ScheduledScenario, SnmpGetItemDescription, SnmpSetItemDescription,
 };
 pub use snapshot::MonitorSnapshot;
 pub use task::{

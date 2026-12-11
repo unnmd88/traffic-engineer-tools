@@ -5,11 +5,11 @@ use tools_core::{
         EventData, EventMeta, ExecutionMetrics, Generation, Monitor, MonitorCommandError,
         MonitorConfigError, MonitorError, MonitorEvent, MonitorHandle, MonitorId, MonitorSnapshot,
         MonitorSubscription, PollSchedule, RunLimit, RunningMonitor, ScenarioDescription,
-        ScenarioExecution, ScenarioSpec, SnmpGetRequestSpecification, SnmpGetScenarioSpec,
-        SnmpSetScenarioSpec, SnmpSetScenarioSpecification, SpecRevision, TaskConfig,
-        TaskConfigurationSnapshot, TaskId, TaskSnapshot, TaskStatus,
+        ScenarioExecution, ScheduledScenario, SpecRevision, TaskConfig, TaskConfigurationSnapshot,
+        TaskId, TaskSnapshot, TaskStatus,
     },
     polling::AttemptConfig,
+    snmp::ScenarioSpec,
 };
 
 fn task(name: &str, set: bool) -> TaskConfig {
@@ -18,15 +18,11 @@ fn task(name: &str, set: bool) -> TaskConfig {
     };
     let attempt = AttemptConfig::try_new(Duration::from_millis(10), 0, Duration::ZERO).unwrap();
     let scenario = if set {
-        let request = SnmpSetScenarioSpecification::new("127.0.0.1:1161", "public", []);
-        ScenarioSpec::SnmpSet(SnmpSetScenarioSpec::try_new(request, schedule, attempt).unwrap())
+        let request = ScenarioSpec::set("127.0.0.1:1161", "public", []);
+        ScheduledScenario::snmp(request.plan().unwrap(), schedule, attempt).unwrap()
     } else {
-        let request = SnmpGetRequestSpecification::new(
-            "127.0.0.1:1161",
-            "public",
-            std::iter::empty::<&str>(),
-        );
-        ScenarioSpec::SnmpGet(SnmpGetScenarioSpec::try_new(request, schedule, attempt).unwrap())
+        let request = ScenarioSpec::get("127.0.0.1:1161", "public", std::iter::empty::<&str>());
+        ScheduledScenario::snmp(request.plan().unwrap(), schedule, attempt).unwrap()
     };
     TaskConfig::try_new(name.to_string(), scenario, 3).unwrap()
 }
@@ -153,13 +149,9 @@ async fn one_registered_task_can_start_again_with_a_different_limit() {
     use tools_core::monitor::TaskTransitionCause;
 
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let request = SnmpGetRequestSpecification::new(
-        peer.local_addr().unwrap(),
-        "public",
-        ["1.3.6.1.2.1.1.1.0"],
-    );
-    let scenario = ScenarioSpec::snmp_get(
-        request,
+    let request = ScenarioSpec::get(peer.local_addr().unwrap(), "public", ["1.3.6.1.2.1.1.1.0"]);
+    let scenario = ScheduledScenario::snmp(
+        request.plan().unwrap(),
         PollSchedule::fixed_delay(Duration::from_secs(1)).unwrap(),
         AttemptConfig::try_new(Duration::from_secs(1), 0, Duration::ZERO).unwrap(),
     )
@@ -247,10 +239,10 @@ async fn one_registered_task_can_start_again_with_a_different_limit() {
 }
 
 fn task_requiring_scn(target: SocketAddr, attempt: AttemptConfig) -> TaskConfig {
-    let mut request = SnmpGetRequestSpecification::new(target, "public", ["stage"]);
-    request.profile = Some("potok_ug405".into());
-    let scenario = ScenarioSpec::snmp_get(
-        request,
+    let mut request = ScenarioSpec::get(target, "public", ["stage"]);
+    request.target.profile = Some("potok_ug405".into());
+    let scenario = ScheduledScenario::snmp(
+        request.plan().unwrap(),
         PollSchedule::FixedDelay {
             delay: Duration::from_secs(1),
         },

@@ -5,6 +5,9 @@ use thiserror::Error;
 pub enum Error {
     #[error(transparent)]
     Snmp(#[from] crate::snmp::SnmpError),
+    /// An SNMP scenario could not be planned, prepared, or executed.
+    #[error(transparent)]
+    SnmpScenario(#[from] crate::snmp::ScenarioError),
     /// An SNMP target, OID, or SET value could not be validated or encoded.
     #[error(transparent)]
     SnmpInput(#[from] crate::snmp::SnmpInputError),

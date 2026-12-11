@@ -121,29 +121,24 @@ fn clear_screen() {
 #[cfg(test)]
 mod tests {
     use tools_core::{
-        monitor::{
-            Monitor, PollSchedule, ScenarioSpec, SnmpGetRequestSpecification, SnmpGetScenarioSpec,
-            TaskConfig,
-        },
+        monitor::{Monitor, PollSchedule, ScheduledScenario, TaskConfig},
         polling::AttemptConfig,
+        snmp::ScenarioSpec,
     };
 
     use super::*;
 
     fn task(name: &str) -> TaskConfig {
-        let request =
-            SnmpGetRequestSpecification::new("127.0.0.1", "public", std::iter::empty::<&str>());
+        let request = ScenarioSpec::get("127.0.0.1", "public", std::iter::empty::<&str>());
         let attempt = AttemptConfig::try_new(Duration::from_millis(10), 0, Duration::ZERO).unwrap();
-        let scenario = ScenarioSpec::SnmpGet(
-            SnmpGetScenarioSpec::try_new(
-                request,
-                PollSchedule::FixedDelay {
-                    delay: Duration::from_secs(1),
-                },
-                attempt,
-            )
-            .unwrap(),
-        );
+        let scenario = ScheduledScenario::snmp(
+            request.plan().unwrap(),
+            PollSchedule::FixedDelay {
+                delay: Duration::from_secs(1),
+            },
+            attempt,
+        )
+        .unwrap();
         TaskConfig::try_new(name.to_string(), scenario, 0).unwrap()
     }
 

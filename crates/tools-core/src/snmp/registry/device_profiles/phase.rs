@@ -61,6 +61,19 @@ impl<T> PhaseProcedure<T> {
         addresses.into_iter().flatten()
     }
 
+    pub(in crate::snmp) fn addresses(&self) -> impl Iterator<Item = &T> {
+        let addresses = match self {
+            Self::Direct { command, .. } => [Some(command), None, None],
+            Self::Ug405 {
+                command,
+                operation_mode,
+                take_over,
+                ..
+            } => [Some(command), Some(operation_mode), Some(take_over)],
+        };
+        addresses.into_iter().flatten()
+    }
+
     pub(in crate::snmp) fn checks_mode(&self) -> bool {
         matches!(
             self,

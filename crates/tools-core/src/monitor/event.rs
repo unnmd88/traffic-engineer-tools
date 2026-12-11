@@ -102,7 +102,7 @@ mod tests {
     use crate::{
         monitor::{
             OutcomeStatus, PanicStage, PollSchedule, RestartPlan, ScenarioBuildError,
-            ScenarioFailure, ScenarioOutcome, ScenarioSpec, TaskConfig, TaskStatus,
+            ScenarioFailure, ScenarioOutcome, ScheduledScenario, TaskConfig, TaskStatus,
             TaskTransitionCause,
         },
         polling::{AttemptConfig, AttemptOutcome, AttemptReport, PollOutcome, PollReport},
@@ -213,12 +213,10 @@ mod tests {
     fn event_data(at: DateTime<Utc>, elapsed: Duration) -> Vec<EventData> {
         let config = TaskConfig::try_new(
             "request".to_string(),
-            ScenarioSpec::snmp_get(
-                crate::snmp::SnmpGetRequestSpecification::new(
-                    "127.0.0.1",
-                    "public",
-                    std::iter::empty::<&str>(),
-                ),
+            ScheduledScenario::snmp(
+                crate::snmp::ScenarioSpec::get("127.0.0.1", "public", std::iter::empty::<&str>())
+                    .plan()
+                    .unwrap(),
                 PollSchedule::fixed_delay(elapsed).unwrap(),
                 AttemptConfig::try_new(elapsed, 1, Duration::ZERO).unwrap(),
             )

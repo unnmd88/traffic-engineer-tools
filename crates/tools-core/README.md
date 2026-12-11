@@ -31,24 +31,26 @@ the UTC index to append to an OID in a MIB browser. [Example source](examples/fe
 cargo run -p tools-core --example scn -- str CO101
 ```
 
-### Direct SNMP requests
+### SNMP scenarios
 
-Use [`SnmpGetScenarioSpecification::new`](crate::snmp::SnmpGetScenarioSpecification::new)
-to describe a GET with an agent address, community, and items. [`get`](crate::snmp::get)
-plans, prepares, and executes the scenario. To control the stages, call
-[`plan`](crate::snmp::SnmpGetScenarioSpecification::plan) to validate the specification
-offline, [`prepare`](crate::snmp::SnmpGetScenarioPlan::prepare) to open the transport,
-and [`execute`](crate::snmp::PreparedGet::execute) to send the request.
-For SET, supply a [`SnmpSetScenarioSpecification`](crate::snmp::SnmpSetScenarioSpecification)
-to [`set`](crate::snmp::set) or use the same `plan`, `prepare`, and `execute` stages.
-See the [complete GET and SET examples in the SNMP
-module guide](mod@crate::snmp).
+Use [`ScenarioSpec`](crate::snmp::ScenarioSpec) to describe an SNMP agent and
+select an [`Operation`](crate::snmp::Operation). [`run`](crate::snmp::run) plans,
+prepares, and executes one pass. To control the stages, call
+[`plan`](crate::snmp::ScenarioSpec::plan) to validate the specification offline,
+[`with_scn`](crate::snmp::ScenarioPlan::with_scn) if you supply an SCN yourself,
+[`prepare`](crate::snmp::ScenarioPlan::prepare) to open the transport, and
+[`execute`](crate::snmp::PreparedScenario::execute) to run the operation.
+See the [SNMP module guide](mod@crate::snmp) for complete examples.
 
 - **GET** reads the current stage from a Potok UG405 test agent at `127.0.0.1:1162`
   with community `public`. Preparation discovers the SCN and resolves the indexed
   OID. [GET example source](examples/features/snmp_get.rs)
 - **SET** writes `Traffic lab` to `sysContact.0` on a writable SNMPv2c test agent
   at `127.0.0.1:1163` with community `private`. [SET example source](examples/features/snmp_set.rs)
+- **Request phase** sends a phase command using the controller's profile and
+  reports its acknowledgement. [Phase request example](examples/features/snmp_request_phase.rs)
+- **Phase cycle** runs one pass through a timed sequence of phase requests.
+  [Phase cycle example](examples/features/snmp_phase_cycle.rs)
 
 ```bash
 cargo run -p tools-core --example snmp_get
@@ -68,6 +70,11 @@ cargo run -p tools-core --example potok_log -- input.log > annotated.log
 ```
 
 ### Monitor
+
+Describe a GET or SET with the same [`snmp::ScenarioSpec`](crate::snmp::ScenarioSpec)
+used for standalone execution. Pass its validated plan to
+[`ScheduledScenario::snmp`](crate::monitor::ScheduledScenario::snmp) to add a
+schedule and attempt policy, then supply it to `TaskConfig`.
 
 ```rust
 use tools_core::monitor::Monitor;

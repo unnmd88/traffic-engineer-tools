@@ -8,11 +8,11 @@ use tokio::{
 use tools_core::{
     Scn,
     snmp::{
-        BusinessValue, Community, DeviceProfile, GetItemSpec, PhaseControlError, PhaseCycle,
-        PhaseCycleError, PhaseStep, PreparedGet, ScnSource, SetItemSpec, SnmpClient,
-        SnmpClientConfig, SnmpError, SnmpGetScenarioSpecification, SnmpInputError, SnmpOid,
-        SnmpPhaseControlSpec, SnmpSetScenarioSpecification, SnmpTarget, SnmpValue, SnmpWriteAccess,
-        UtcIndexSpec, ValueDecoder, get, prepare_phase_control, prepare_phase_cycle, set,
+        BusinessValue, Community, DeviceProfile, GetItemSpec, Operation, PhaseControlError,
+        PhaseCycle, PhaseCycleError, PhaseStep, PreparedScenario, ScenarioError, ScenarioOutcome,
+        ScenarioSpec, ScnSource, SetItemSpec, SnmpClient, SnmpClientConfig, SnmpError,
+        SnmpInputError, SnmpOid, SnmpPhaseControlSpec, SnmpTarget, SnmpValue, SnmpWriteAccess,
+        TargetSpec, UtcIndexSpec, ValueDecoder, prepare_phase_control, prepare_phase_cycle, run,
     },
     stage::Stage,
 };
@@ -29,13 +29,13 @@ const SWARCO_PHASE_COMMAND: &str = "1.3.6.1.4.1.1618.3.7.2.11.1.0";
 
 #[test]
 fn get_planning_and_set_construction_validate_inputs() {
-    let spec = SnmpGetScenarioSpecification::new("127.0.0.1", "read", ["1.3..6"]);
+    let spec = ScenarioSpec::get("127.0.0.1", "read", ["1.3..6"]);
     assert!(matches!(
         spec.plan(),
-        Err(SnmpInputError::Oid { pos: Some(0), oid, .. }) if oid == "1.3..6"
+        Err(ScenarioError::Input(SnmpInputError::Oid { pos: Some(0), oid, .. })) if oid == "1.3..6"
     ));
 
-    let set = SnmpSetScenarioSpecification::new(
+    let set = ScenarioSpec::set(
         "127.0.0.1",
         "write",
         [SetItemSpec::typed_text(
@@ -47,7 +47,7 @@ fn get_planning_and_set_construction_validate_inputs() {
     .plan();
     assert!(matches!(
         set,
-        Err(SnmpInputError::SetValue { pos: Some(0), oid: Some(oid), reason })
+        Err(ScenarioError::Input(SnmpInputError::SetValue { pos: Some(0), oid: Some(oid), reason }))
             if oid == OPERATION_MODE && reason.contains("invalid i32 for Integer")
     ));
 }
@@ -60,20 +60,19 @@ fn get_scenario_validates_target_and_scn_without_network_access() {
         ("127.0.0.1:0", "port"),
         ("example.invalid:65536", "port"),
     ] {
-        let spec = SnmpGetScenarioSpecification::new(target, "read", [OPERATION_MODE]);
+        let spec = ScenarioSpec::get(target, "read", [OPERATION_MODE]);
         assert!(matches!(
             spec.plan(),
-            Err(SnmpInputError::Target { field, .. }) if field == invalid_field
+            Err(ScenarioError::Input(SnmpInputError::Target { field, .. })) if field == invalid_field
         ));
     }
 
-    let mut spec =
-        SnmpGetScenarioSpecification::new("example.invalid:1161", "read", [OPERATION_MODE]);
+    let mut spec = ScenarioSpec::get("example.invalid:1161", "read", [OPERATION_MODE]);
     assert!(spec.clone().plan().is_ok());
-    spec.scn = Some(String::new());
+    spec.target.scn = Some(String::new());
     assert!(matches!(
         spec.plan(),
-        Err(SnmpInputError::Target { field, .. }) if field == "scn"
+        Err(ScenarioError::Input(SnmpInputError::Target { field, .. })) if field == "scn"
     ));
 }
 
@@ -115,8 +114,15 @@ fn target(peer: &UdpSocket, profile: &str) -> SnmpTarget {
         .with_profile(DeviceProfile::by_name(profile).unwrap())
 }
 
-async fn prepare_request(request: SnmpGetScenarioSpecification) -> Result<PreparedGet, SnmpError> {
-    request.plan()?.prepare().await
+async fn prepare_request(request: ScenarioSpec) -> Result<PreparedScenario, ScenarioError> {
+    request.plan()?.prepare(Default::default()).await
+}
+
+fn get_samples(outcome: ScenarioOutcome) -> Vec<tools_core::snmp::SnmpGetSample> {
+    let ScenarioOutcome::Get(samples) = outcome else {
+        panic!("expected GET samples");
+    };
+    samples
 }
 
 fn write_access() -> SnmpWriteAccess {
@@ -128,7 +134,7 @@ async fn swarco_get_uses_the_decoder_only_for_the_final_instance() {
     const BASE: &str = "1.3.6.1.4.1.1618.3.7.2.11.2";
     const INSTANCE: &str = "1.3.6.1.4.1.1618.3.7.2.11.2.0";
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let mut request = SnmpGetScenarioSpecification::new(
+    let mut request = ScenarioSpec::get(
         peer.local_addr().unwrap(),
         "",
         [
@@ -141,8 +147,8 @@ async fn swarco_get_uses_the_decoder_only_for_the_final_instance() {
             },
         ],
     );
-    request.profile = Some("swarco".into());
-    let prepared = prepare_request(request).await.unwrap();
+    request.target.profile = Some("swarco".into());
+    let mut prepared = prepare_request(request).await.unwrap();
     let (samples, ()) = tokio::join!(
         prepared.execute(),
         exchange(
@@ -162,7 +168,7 @@ async fn swarco_get_uses_the_decoder_only_for_the_final_instance() {
             },
         ),
     );
-    let samples = samples.unwrap();
+    let samples = get_samples(samples.unwrap());
     for sample in &samples[..2] {
         assert!(
             matches!(&sample.value, Some(BusinessValue::Stage(stage)) if *stage == Stage::new(2))
@@ -180,13 +186,10 @@ async fn signal_get_decodes_anonymous_instances_and_an_oid_with_a_ring_index() {
     const RING_PHASE: &str = "1.3.6.1.4.1.54182.6.6.2.1.3.7.2.11.2.0";
     const UNKNOWN: &str = "1.3.6.1.4.1.54182.3.7.2.11.2.0";
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let mut spec = SnmpGetScenarioSpecification::new(
-        peer.local_addr().unwrap(),
-        "read",
-        [VERSION, RING_PHASE, UNKNOWN],
-    );
-    spec.profile = Some("signal_sxtp".into());
-    let prepared = prepare_request(spec).await.unwrap();
+    let mut spec =
+        ScenarioSpec::get(peer.local_addr().unwrap(), "read", [VERSION, RING_PHASE, UNKNOWN]);
+    spec.target.profile = Some("signal_sxtp".into());
+    let mut prepared = prepare_request(spec).await.unwrap();
     let (samples, ()) = tokio::join!(
         prepared.execute(),
         exchange(
@@ -205,7 +208,7 @@ async fn signal_get_decodes_anonymous_instances_and_an_oid_with_a_ring_index() {
             },
         ),
     );
-    let samples = samples.unwrap();
+    let samples = get_samples(samples.unwrap());
     assert!(matches!(&samples[0].value, Some(BusinessValue::Text(version)) if version == "v2.1"));
     assert!(
         matches!(&samples[1].value, Some(BusinessValue::Stage(stage)) if *stage == Stage::new(3))
@@ -218,18 +221,15 @@ async fn signal_get_decodes_anonymous_instances_and_an_oid_with_a_ring_index() {
 #[tokio::test]
 async fn exact_get_preserves_known_bases_and_skips_scn_discovery() {
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let mut spec = SnmpGetScenarioSpecification::new(
-        peer.local_addr().unwrap(),
-        "read",
-        [REPLY_STAGE, OPERATION_MODE_BASE],
-    );
-    spec.profile = Some("potok_ug405".into());
+    let mut spec =
+        ScenarioSpec::get(peer.local_addr().unwrap(), "read", [REPLY_STAGE, OPERATION_MODE_BASE]);
+    spec.target.profile = Some("potok_ug405".into());
 
     timeout(Duration::from_secs(3), async {
         tokio::join!(
             async {
-                let request = prepare_request(spec).await.unwrap();
-                let samples = request.execute().await.unwrap();
+                let mut request = prepare_request(spec).await.unwrap();
+                let samples = get_samples(request.execute().await.unwrap());
                 let sample = &samples[0];
                 assert_eq!(sample.oid.to_string(), REPLY_STAGE);
                 assert_eq!(sample.raw_value.as_bytes(), Some(&[1][..]));
@@ -267,7 +267,7 @@ async fn declarative_and_manual_get_apply_per_item_timestamps_with_one_lookup_ea
     const REPLY_STAGE_AT_MIDNIGHT: &str = "1.3.6.1.4.1.13267.3.2.5.1.1.3.2.3.67.79.49";
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let address = peer.local_addr().unwrap();
-    let mut request = SnmpGetScenarioSpecification::new(
+    let mut request = ScenarioSpec::get(
         address,
         "read",
         [
@@ -282,17 +282,19 @@ async fn declarative_and_manual_get_apply_per_item_timestamps_with_one_lookup_ea
             GetItemSpec::new(REPLY_STAGE),
         ],
     );
-    request.profile = Some("potok_ug405".into());
+    request.target.profile = Some("potok_ug405".into());
     timeout(Duration::from_secs(3), async {
         tokio::join!(
             async {
-                let direct = get(request.clone()).await.unwrap();
-                let manual = prepare_request(request)
-                    .await
-                    .unwrap()
-                    .execute()
-                    .await
-                    .unwrap();
+                let direct = get_samples(run(request.clone(), Default::default()).await.unwrap());
+                let manual = get_samples(
+                    prepare_request(request)
+                        .await
+                        .unwrap()
+                        .execute()
+                        .await
+                        .unwrap(),
+                );
                 for samples in [direct, manual] {
                     assert_eq!(samples[0].oid.to_string(), REPLY_STAGE_CO1);
                     assert_eq!(samples[1].oid.to_string(), REPLY_STAGE_AT_MIDNIGHT);
@@ -342,23 +344,40 @@ async fn prepared_get_binds_mixed_oids_with_supplied_scn() {
 #[tokio::test]
 async fn supplied_scn_builds_utc_oid_using_the_profile_without_discovery() {
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let mut spec = SnmpGetScenarioSpecification::new(
-        peer.local_addr().unwrap(),
-        "read",
-        [GetItemSpec {
-            utc_index: Some(UtcIndexSpec::default()),
-            ..GetItemSpec::new(REPLY_STAGE)
-        }],
+    let spec = ScenarioSpec {
+        target: TargetSpec {
+            profile: Some("potok_ug405".into()),
+            ..TargetSpec::new(peer.local_addr().unwrap())
+        },
+        operation: Operation::Get {
+            community: "read".into(),
+            items: vec![GetItemSpec {
+                utc_index: Some(UtcIndexSpec::default()),
+                ..GetItemSpec::new(REPLY_STAGE)
+            }],
+        },
+    };
+    let plan = spec.plan().unwrap();
+    assert!(plan.can_discover_scn());
+    assert_eq!(
+        plan.oids().next().unwrap().pending_scn(),
+        Some((&SnmpOid::parse(REPLY_STAGE).unwrap(), 1))
     );
-    spec.scn = Some("CO1".into());
-    spec.profile = Some("potok_ug405".into());
+    let plan = plan.with_scn(&"CO1".parse().unwrap()).unwrap();
+    assert!(!plan.needs_scn());
+    assert_eq!(
+        plan.oids().next().unwrap().instance_oid(),
+        Some(&SnmpOid::parse(REPLY_STAGE_CO1).unwrap())
+    );
 
     timeout(Duration::from_secs(3), async {
         tokio::join!(
             async {
-                let prepared = prepare_request(spec).await.unwrap();
+                let mut prepared = plan.prepare(Default::default()).await.unwrap();
                 for _ in 0..2 {
-                    let samples = prepared.execute().await.unwrap();
+                    let ScenarioOutcome::Get(samples) = prepared.execute().await.unwrap() else {
+                        panic!("expected GET samples");
+                    };
                     assert_eq!(samples[0].oid.to_string(), REPLY_STAGE_CO1);
                     assert_eq!(samples[0].raw_value.as_i32(), Some(1));
                 }
@@ -386,7 +405,7 @@ async fn check_prepared_get_with_scn(scn: Option<Scn>) {
     const UNKNOWN_CO1: &str = "1.3.6.1.4.1.32473.42.1.3.67.79.49";
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let needs_discovery = scn.is_none();
-    let mut request = SnmpGetScenarioSpecification::new(
+    let mut request = ScenarioSpec::get(
         peer.local_addr().unwrap(),
         "read",
         [
@@ -401,13 +420,13 @@ async fn check_prepared_get_with_scn(scn: Option<Scn>) {
             REPLY_STAGE.into(),
         ],
     );
-    request.scn = scn.map(|scn| scn.to_string());
-    request.profile = Some("potok_ug405".into());
+    request.target.scn = scn.map(|scn| scn.to_string());
+    request.target.profile = Some("potok_ug405".into());
     timeout(Duration::from_secs(3), async {
         tokio::join!(
             async {
-                let request = prepare_request(request).await.unwrap();
-                let samples = request.execute().await.unwrap();
+                let mut request = prepare_request(request).await.unwrap();
+                let samples = get_samples(request.execute().await.unwrap());
                 assert_eq!(samples[0].oid.to_string(), REPLY_STAGE_CO1);
                 assert_eq!(samples[1].oid.to_string(), UNKNOWN_CO1);
                 assert!(samples[1].value.is_none());
@@ -419,7 +438,7 @@ async fn check_prepared_get_with_scn(scn: Option<Scn>) {
                 assert_eq!(samples[4].oid.to_string(), UNKNOWN_BASE);
                 assert_eq!(samples[5].oid.to_string(), REPLY_STAGE);
                 assert!(samples[5].value.is_none());
-                let next_samples = request.execute().await.unwrap();
+                let next_samples = get_samples(request.execute().await.unwrap());
                 assert_eq!(
                     next_samples
                         .iter()
@@ -474,7 +493,7 @@ async fn check_prepared_get_with_scn(scn: Option<Scn>) {
 #[tokio::test]
 async fn prepared_set_skips_discovery_but_uses_the_profile_encoder() {
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let mut request = SnmpSetScenarioSpecification::new(
+    let mut request = ScenarioSpec::set(
         peer.local_addr().unwrap(),
         write_access(),
         [
@@ -483,12 +502,17 @@ async fn prepared_set_skips_discovery_but_uses_the_profile_encoder() {
             SetItemSpec::new(OPERATION_MODE_BASE, SnmpValue::Integer(3)),
         ],
     );
-    request.profile = Some("potok_ug405".into());
+    request.target.profile = Some("potok_ug405".into());
 
     timeout(Duration::from_secs(3), async {
         tokio::join!(
             async {
-                let request = request.plan().unwrap().prepare().await.unwrap();
+                let mut request = request
+                    .plan()
+                    .unwrap()
+                    .prepare(Default::default())
+                    .await
+                    .unwrap();
                 request.execute().await.unwrap();
             },
             async {
@@ -515,23 +539,33 @@ async fn prepared_set_skips_discovery_but_uses_the_profile_encoder() {
 async fn set_applies_an_explicit_utc_index_with_a_known_scn_and_no_profile() {
     const FORCE_CO1_AT_MIDNIGHT: &str = "1.3.6.1.4.1.13267.3.2.4.2.1.5.2.3.67.79.49";
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let mut request = SnmpSetScenarioSpecification::new(
-        peer.local_addr().unwrap(),
-        "write",
-        [
-            SetItemSpec::new(FORCE_BASE, SnmpValue::Integer(1)),
-            SetItemSpec {
-                utc_index: Some(UtcIndexSpec {
-                    timestamp: Some("2".into()),
-                }),
-                ..SetItemSpec::new(FORCE_BASE, SnmpValue::Integer(2))
-            },
-        ],
-    );
-    request.scn = Some("CO1".into());
+    let spec = ScenarioSpec {
+        target: TargetSpec::new(peer.local_addr().unwrap()),
+        operation: Operation::Set {
+            access: "write".into(),
+            items: vec![
+                SetItemSpec::new(FORCE_BASE, SnmpValue::Integer(1)),
+                SetItemSpec {
+                    utc_index: Some(UtcIndexSpec {
+                        timestamp: Some("2".into()),
+                    }),
+                    ..SetItemSpec::new(FORCE_BASE, SnmpValue::Integer(2))
+                },
+            ],
+        },
+    };
+    let plan = spec.plan().unwrap();
+    assert!(plan.needs_scn());
+    assert!(!plan.can_discover_scn());
+    assert!(matches!(
+        plan.clone().prepare(Default::default()).await,
+        Err(ScenarioError::Input(SnmpInputError::Oid { pos: Some(1), .. }))
+    ));
+    let plan = plan.with_scn(&"CO1".parse().unwrap()).unwrap();
+    let mut prepared = plan.prepare(Default::default()).await.unwrap();
     let (result, ()) = timeout(Duration::from_secs(3), async {
         tokio::join!(
-            set(request),
+            prepared.execute(),
             exchange(
                 &peer,
                 b"write",
@@ -546,14 +580,34 @@ async fn set_applies_an_explicit_utc_index_with_a_known_scn_and_no_profile() {
     })
     .await
     .unwrap();
-    result.unwrap();
+    assert!(matches!(result.unwrap(), ScenarioOutcome::SetAcknowledged));
+}
+
+#[test]
+fn supplying_scn_validates_the_deferred_set_value_offline() {
+    let spec = ScenarioSpec {
+        target: TargetSpec {
+            profile: Some("potok_ug405".into()),
+            ..TargetSpec::new("example.invalid")
+        },
+        operation: Operation::Set {
+            access: "write".into(),
+            items: vec![SetItemSpec::profile_text("force_stage", "invalid")],
+        },
+    };
+    let plan = spec.plan().unwrap();
+    assert!(plan.needs_scn());
+    assert!(matches!(
+        plan.with_scn(&"CO1".parse().unwrap()),
+        Err(SnmpInputError::SetValue { pos: Some(0), .. })
+    ));
 }
 
 #[tokio::test]
 async fn declarative_and_manual_set_discover_scn_once_with_the_read_community() {
     const WRITE_COMMUNITY: &str = "  тестовая community longer than 32 bytes  ";
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let mut request = SnmpSetScenarioSpecification::new(
+    let mut request = ScenarioSpec::set(
         peer.local_addr().unwrap(),
         SnmpWriteAccess::new(WRITE_COMMUNITY).with_read_community(""),
         [SetItemSpec {
@@ -561,14 +615,20 @@ async fn declarative_and_manual_set_discover_scn_once_with_the_read_community() 
             ..SetItemSpec::profile_text(FORCE_BASE, "3")
         }],
     );
-    request.profile = Some("potok_ug405".into());
-
+    request.target.profile = Some("potok_ug405".into());
     timeout(Duration::from_secs(3), async {
         tokio::join!(
             async {
-                set(request.clone()).await.unwrap();
-                let prepared = request.plan().unwrap().prepare().await.unwrap();
-                assert_eq!(prepared.resolved_oids(), &[SnmpOid::parse(FORCE_CO1).unwrap()]);
+                assert!(matches!(
+                    run(request.clone(), Default::default()).await.unwrap(),
+                    ScenarioOutcome::SetAcknowledged
+                ));
+                let mut prepared = request
+                    .plan()
+                    .unwrap()
+                    .prepare(Default::default())
+                    .await
+                    .unwrap();
                 prepared.execute().await.unwrap();
             },
             async {
@@ -608,7 +668,7 @@ async fn prepared_set_binds_peek_control_oids_from_one_getnext() {
 #[tokio::test]
 async fn set_preparation_reports_the_resolved_instance_when_profile_encoding_fails() {
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let mut request = SnmpSetScenarioSpecification::new(
+    let mut request = ScenarioSpec::set(
         peer.local_addr().unwrap(),
         write_access(),
         [
@@ -616,10 +676,10 @@ async fn set_preparation_reports_the_resolved_instance_when_profile_encoding_fai
             SetItemSpec::profile_text("set_stage", "65"),
         ],
     );
-    request.profile = Some("potok_ug405".into());
+    request.target.profile = Some("potok_ug405".into());
     let (result, ()) = timeout(Duration::from_secs(3), async {
         tokio::join!(
-            request.plan().unwrap().prepare(),
+            request.plan().unwrap().prepare(Default::default()),
             exchange(&peer, b"read", PduType::GetRequest, &[(SITE_ID, Value::Null)], |response| {
                 response.varbinds[0].value = Value::OctetString(b"CO1".as_slice().into());
             },),
@@ -629,7 +689,7 @@ async fn set_preparation_reports_the_resolved_instance_when_profile_encoding_fai
     .unwrap();
     assert!(matches!(
         result,
-        Err(SnmpError::Input(SnmpInputError::SetValue { pos: Some(1), oid: Some(oid), reason }))
+        Err(ScenarioError::Input(SnmpInputError::SetValue { pos: Some(1), oid: Some(oid), reason }))
             if oid == FORCE_CO1 && reason.contains("stage must be in range 1..64")
     ));
 }
@@ -642,7 +702,7 @@ async fn prepared_set_binds_peek_control_oids_with_supplied_scn() {
 async fn check_prepared_peek_set_with_scn(scn: Option<Scn>) {
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let needs_discovery = scn.is_none();
-    let mut request = SnmpSetScenarioSpecification::new(
+    let mut request = ScenarioSpec::set(
         peer.local_addr().unwrap(),
         write_access(),
         [
@@ -652,12 +712,17 @@ async fn check_prepared_peek_set_with_scn(scn: Option<Scn>) {
         ]
         .map(|(oid, value)| SetItemSpec::profile_text(oid, value)),
     );
-    request.profile = Some("peek".into());
-    request.scn = scn.map(|scn| scn.to_string());
+    request.target.profile = Some("peek".into());
+    request.target.scn = scn.map(|scn| scn.to_string());
     timeout(Duration::from_secs(3), async {
         tokio::join!(
             async {
-                let prepared = request.plan().unwrap().prepare().await.unwrap();
+                let mut prepared = request
+                    .plan()
+                    .unwrap()
+                    .prepare(Default::default())
+                    .await
+                    .unwrap();
                 prepared.execute().await.unwrap();
             },
             async {
@@ -792,34 +857,47 @@ async fn peek_with_known_scn_skips_discovery_but_still_verifies_monitor_mode() {
 #[tokio::test]
 async fn potok_phase_requests_send_one_set_each_after_discovering_scn() {
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let spec = SnmpPhaseControlSpec::try_new(
-        target(&peer, "potok_ug405").with_scn_source(ScnSource::Discover),
-        write_access(),
-    )
+    let target = TargetSpec {
+        profile: Some("potok_ug405".into()),
+        ..TargetSpec::new(peer.local_addr().unwrap())
+    };
+    let spec = |stage| ScenarioSpec {
+        target: target.clone(),
+        operation: Operation::RequestPhase {
+            access: write_access(),
+            stage: Stage::new(stage),
+        },
+    };
+    assert!(matches!(
+        spec(65).plan(),
+        Err(ScenarioError::PhaseControl(PhaseControlError::InvalidStage(_)))
+    ));
+    let plan = spec(4).plan().unwrap();
+    assert!(plan.can_discover_scn());
+    let (prepared, ()) = timeout(Duration::from_secs(3), async {
+        tokio::join!(
+            plan.prepare(Default::default()),
+            exchange(&peer, b"read", PduType::GetRequest, &[(SITE_ID, Value::Null)], |response| {
+                response.varbinds[0].value = Value::OctetString(b"CO1".as_slice().into());
+            },),
+        )
+    })
+    .await
     .unwrap();
+    let mut prepared = prepared.unwrap();
 
     timeout(Duration::from_secs(3), async {
         tokio::join!(
             async {
-                let mut prepared = prepare_phase_control(spec, Default::default())
-                    .await
-                    .unwrap();
-                for stage in [4, 12] {
-                    prepared.request_phase(&Stage::new(stage)).await.unwrap();
+                for _ in 0..2 {
+                    assert!(matches!(
+                        prepared.execute().await.unwrap(),
+                        ScenarioOutcome::PhaseAcknowledged { stage } if stage == Stage::new(4)
+                    ));
                 }
             },
             async {
-                exchange(
-                    &peer,
-                    b"read",
-                    PduType::GetRequest,
-                    &[(SITE_ID, Value::Null)],
-                    |response| {
-                        response.varbinds[0].value = Value::OctetString(b"CO1".as_slice().into());
-                    },
-                )
-                .await;
-                for mask in [vec![8], vec![8, 0]] {
+                for _ in 0..2 {
                     exchange(
                         &peer,
                         b"write",
@@ -827,7 +905,7 @@ async fn potok_phase_requests_send_one_set_each_after_discovering_scn() {
                         &[
                             (OPERATION_MODE, Value::Integer(3)),
                             (TAKE_OVER_CO1, Value::Integer(1)),
-                            (FORCE_CO1, Value::OctetString(mask.into())),
+                            (FORCE_CO1, Value::OctetString(vec![8].into())),
                         ],
                         |_| {},
                     )
@@ -883,17 +961,25 @@ async fn swarco_phase_requests_use_only_the_scalar_command() {
 async fn phase_cycle_waits_from_each_acknowledgement_and_includes_the_final_wait() {
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let hold = Duration::from_millis(40);
-    let cycle = PhaseCycle {
-        target: target(&peer, "swarco"),
-        access: write_access(),
-        steps: [2, 4]
-            .map(|stage| PhaseStep {
-                stage: Stage::new(stage),
-                duration: hold,
-            })
-            .to_vec(),
+    let cycle = ScenarioSpec {
+        target: TargetSpec {
+            profile: Some("swarco".into()),
+            ..TargetSpec::new(peer.local_addr().unwrap())
+        },
+        operation: Operation::PhaseCycle {
+            access: write_access(),
+            steps: [2, 4]
+                .map(|stage| PhaseStep {
+                    stage: Stage::new(stage),
+                    duration: hold,
+                })
+                .to_vec(),
+        },
     };
-    let mut prepared = prepare_phase_cycle(cycle, Default::default())
+    let mut prepared = cycle
+        .plan()
+        .unwrap()
+        .prepare(Default::default())
         .await
         .unwrap();
     let (result, last_acknowledged) = timeout(Duration::from_secs(3), async {
@@ -930,7 +1016,7 @@ async fn phase_cycle_waits_from_each_acknowledgement_and_includes_the_final_wait
     })
     .await
     .unwrap();
-    result.unwrap();
+    assert!(matches!(result.unwrap(), ScenarioOutcome::PhaseCycleCompleted));
     assert!(last_acknowledged.elapsed() >= hold);
 }
 

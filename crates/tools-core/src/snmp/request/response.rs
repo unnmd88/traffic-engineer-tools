@@ -1,6 +1,24 @@
 use serde::{Deserialize, Serialize};
 
 use crate::snmp::{ParseError, business_value::BusinessValue, oid::SnmpOid, value::SnmpValue};
+use crate::stage::Stage;
+
+/// The result of executing one pass of a declarative SNMP scenario.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum ScenarioOutcome {
+    /// The values returned by a GET, in request order.
+    Get(Vec<SnmpGetSample>),
+    /// The agent acknowledged the SET.
+    SetAcknowledged,
+    /// The controller acknowledged the phase command. The active phase can be read separately.
+    PhaseAcknowledged {
+        /// The phase requested by the command.
+        stage: Stage,
+    },
+    /// All phase commands were acknowledged and their configured waits elapsed.
+    PhaseCycleCompleted,
+}
 
 /// An OID and value pair returned by an SNMP exchange.
 #[derive(Debug, Clone, Serialize, Deserialize)]

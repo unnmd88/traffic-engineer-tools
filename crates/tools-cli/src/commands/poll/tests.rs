@@ -2,12 +2,9 @@ use std::{num::NonZeroU64, time::Duration};
 
 use chrono::Local;
 use tools_core::{
-    monitor::{Monitor, PollSchedule, RunLimit, ScenarioSpec, TaskConfig},
+    monitor::{Monitor, PollSchedule, RunLimit, ScheduledScenario, TaskConfig},
     polling::AttemptConfig,
-    snmp::{
-        GetItemSpec, SetItemSpec, SnmpGetRequestSpecification, SnmpSetScenarioSpecification,
-        SnmpValue, SnmpWriteAccess,
-    },
+    snmp::{GetItemSpec, ScenarioSpec, SetItemSpec, SnmpValue, SnmpWriteAccess},
 };
 
 use super::{compact, render};
@@ -17,7 +14,7 @@ async fn both_renderers_display_task_configuration_and_run_limits() {
     let attempt =
         AttemptConfig::try_new(Duration::from_millis(750), 2, Duration::from_millis(100)).unwrap();
     let schedule = PollSchedule::fixed_delay(Duration::from_secs(2)).unwrap();
-    let mut get = SnmpGetRequestSpecification::new(
+    let mut get = ScenarioSpec::get(
         "[2001:db8::7]:1161",
         "get-secret-sentinel",
         [GetItemSpec {
@@ -25,8 +22,8 @@ async fn both_renderers_display_task_configuration_and_run_limits() {
             ..GetItemSpec::new("1.3.6.1.4.1.999.123.0")
         }],
     );
-    get.profile = Some("potok_ug405".into());
-    let mut set = SnmpSetScenarioSpecification::new(
+    get.target.profile = Some("potok_ug405".into());
+    let mut set = ScenarioSpec::set(
         "127.0.0.2:1162",
         SnmpWriteAccess::new("set-write-secret-sentinel")
             .with_read_community("set-read-secret-sentinel"),
@@ -35,12 +32,12 @@ async fn both_renderers_display_task_configuration_and_run_limits() {
             ..SetItemSpec::new("1.3.6.1.4.1.999.124.0", SnmpValue::Integer(7))
         }],
     );
-    set.profile = Some("potok_ug405".into());
+    set.target.profile = Some("potok_ug405".into());
     let mut monitor = Monitor::new();
     monitor.add_initial_task(
         TaskConfig::try_new(
             "read phase".to_string(),
-            ScenarioSpec::snmp_get(get, schedule, attempt).unwrap(),
+            ScheduledScenario::snmp(get.plan().unwrap(), schedule, attempt).unwrap(),
             4,
         )
         .unwrap(),
@@ -49,7 +46,7 @@ async fn both_renderers_display_task_configuration_and_run_limits() {
     monitor.add_initial_task(
         TaskConfig::try_new(
             "write phase".to_string(),
-            ScenarioSpec::snmp_set(set, schedule, attempt).unwrap(),
+            ScheduledScenario::snmp(set.plan().unwrap(), schedule, attempt).unwrap(),
             5,
         )
         .unwrap(),

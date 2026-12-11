@@ -609,18 +609,16 @@ mod tests {
         monitor::{
             Monitor, OperationCompletion, OperationContext, OperationId, OperationReport,
             PollSchedule, ScenarioBuildError, ScenarioExecutionError, ScenarioOutcome,
-            ScenarioSpec, SnmpGetRequestSpecification,
-            runtime::app::DEFAULT_ORDERED_QUEUE_CAPACITY,
+            ScheduledScenario, runtime::app::DEFAULT_ORDERED_QUEUE_CAPACITY,
         },
         polling::{AttemptConfig, AttemptOutcome, PollOutcome},
-        snmp::SnmpError,
+        snmp::{ScenarioSpec, SnmpError},
     };
 
     fn config() -> TaskConfig {
-        let request =
-            SnmpGetRequestSpecification::new("127.0.0.1", "public", std::iter::empty::<&str>());
-        let scenario = ScenarioSpec::snmp_get(
-            request,
+        let request = ScenarioSpec::get("127.0.0.1", "public", std::iter::empty::<&str>());
+        let scenario = ScheduledScenario::snmp(
+            request.plan().unwrap(),
             PollSchedule::fixed_delay(Duration::from_secs(1)).unwrap(),
             AttemptConfig::try_new(Duration::from_secs(1), 0, Duration::ZERO).unwrap(),
         )

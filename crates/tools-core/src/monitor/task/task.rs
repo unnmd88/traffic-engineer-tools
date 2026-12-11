@@ -183,9 +183,9 @@ mod tests {
     use super::*;
     use crate::monitor::OperationReport;
     use crate::{
-        monitor::scenario::{PollSchedule, ScenarioOutcome, ScenarioSpec, SnmpGetScenarioSpec},
+        monitor::scenario::{PollSchedule, ScenarioOutcome, ScheduledScenario},
         polling::{AttemptConfig, AttemptOutcome, AttemptReport, PollOutcome, PollReport},
-        snmp::SnmpGetRequestSpecification,
+        snmp::ScenarioSpec,
     };
     use tokio::time::Duration;
 
@@ -194,20 +194,17 @@ mod tests {
     }
 
     fn config_with_history(name: &str, deep_history: u8) -> TaskConfig {
-        let request =
-            SnmpGetRequestSpecification::new("127.0.0.1", "public", std::iter::empty::<&str>());
+        let request = ScenarioSpec::get("127.0.0.1", "public", std::iter::empty::<&str>());
         let attempt =
             AttemptConfig::try_new(Duration::from_millis(100), 2, Duration::ZERO).unwrap();
-        let scenario = ScenarioSpec::SnmpGet(
-            SnmpGetScenarioSpec::try_new(
-                request,
-                PollSchedule::FixedDelay {
-                    delay: Duration::from_secs(1),
-                },
-                attempt,
-            )
-            .unwrap(),
-        );
+        let scenario = ScheduledScenario::snmp(
+            request.plan().unwrap(),
+            PollSchedule::FixedDelay {
+                delay: Duration::from_secs(1),
+            },
+            attempt,
+        )
+        .unwrap();
         TaskConfig::try_new(name.to_string(), scenario, deep_history).unwrap()
     }
 

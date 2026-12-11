@@ -13,9 +13,8 @@ use crate::{
     monitor::{channel::ChannelSender, task::TaskId},
     polling::{AttemptConfig, AttemptOutcome, PollDetails, PollOutcome},
     snmp::{
-        GetItemSpec, SetItemSpec, SnmpError, SnmpGetRequestSpecification,
-        SnmpSetScenarioSpecification, SnmpWriteAccess, SwarcoSignalState, ValueDecoder,
-        business_value::BusinessValue, value::SnmpValue,
+        GetItemSpec, ScenarioSpec, SetItemSpec, SnmpError, SnmpWriteAccess, SwarcoSignalState,
+        ValueDecoder, business_value::BusinessValue, value::SnmpValue,
     },
 };
 
@@ -83,17 +82,13 @@ impl Operation {
     }
 }
 
-fn request(peer: &UdpSocket, profile: Option<&str>, oid: &str) -> SnmpGetRequestSpecification {
-    let mut request = SnmpGetRequestSpecification::new(peer.local_addr().unwrap(), "public", [oid]);
-    request.profile = profile.map(str::to_owned);
+fn request(peer: &UdpSocket, profile: Option<&str>, oid: &str) -> ScenarioSpec {
+    let mut request = ScenarioSpec::get(peer.local_addr().unwrap(), "public", [oid]);
+    request.target.profile = profile.map(str::to_owned);
     request
 }
 
-fn set_request(
-    peer: &UdpSocket,
-    profile: Option<&str>,
-    community_r: Option<&str>,
-) -> SnmpSetScenarioSpecification {
+fn set_request(peer: &UdpSocket, profile: Option<&str>, community_r: Option<&str>) -> ScenarioSpec {
     let item = match profile {
         Some(_) => SetItemSpec::profile_text("set_stage", "3"),
         None => SetItemSpec::typed_text("1.3.6.1.4.1.999.1.0", "integer", "42"),
@@ -102,8 +97,8 @@ fn set_request(
         Some(read) => SnmpWriteAccess::new("private").with_read_community(read),
         None => SnmpWriteAccess::new("private"),
     };
-    let mut request = SnmpSetScenarioSpecification::new(peer.local_addr().unwrap(), access, [item]);
-    request.profile = profile.map(str::to_owned);
+    let mut request = ScenarioSpec::set(peer.local_addr().unwrap(), access, [item]);
+    request.target.profile = profile.map(str::to_owned);
     request
 }
 
@@ -111,37 +106,22 @@ fn attempt(retries: u8) -> AttemptConfig {
     AttemptConfig::try_new(Duration::from_secs(1), retries, Duration::from_secs(1)).unwrap()
 }
 
-fn get_scenario(request: SnmpGetRequestSpecification, retries: u8) -> ScenarioSpec {
-    ScenarioSpec::SnmpGet(
-        SnmpGetScenarioSpec::try_new(
-            request,
-            PollSchedule::FixedDelay {
-                delay: Duration::from_secs(10),
-            },
-            attempt(retries),
-        )
-        .unwrap(),
+fn scheduled(request: ScenarioSpec, retries: u8) -> ScheduledScenario {
+    ScheduledScenario::snmp(
+        request.plan().unwrap(),
+        PollSchedule::FixedDelay {
+            delay: Duration::from_secs(10),
+        },
+        attempt(retries),
     )
+    .unwrap()
 }
 
-fn set_scenario(request: SnmpSetScenarioSpecification, retries: u8) -> ScenarioSpec {
-    ScenarioSpec::SnmpSet(
-        SnmpSetScenarioSpec::try_new(
-            request,
-            PollSchedule::FixedDelay {
-                delay: Duration::from_secs(10),
-            },
-            attempt(retries),
-        )
-        .unwrap(),
-    )
-}
-
-fn spawn(scenario: ScenarioSpec) -> Session {
+fn spawn(scenario: ScheduledScenario) -> Session {
     spawn_with_budget(scenario, RunBudget::Unlimited)
 }
 
-fn spawn_with_budget(scenario: ScenarioSpec, budget: RunBudget) -> Session {
+fn spawn_with_budget(scenario: ScheduledScenario, budget: RunBudget) -> Session {
     let (report_tx, reports) = mpsc::unbounded_channel();
     let (mode_tx, mode_rx) = watch::channel(RunMode::Running);
     let join = tokio::spawn(execute(
@@ -177,8 +157,8 @@ async fn start_with_budget(
 ) -> (Session, UdpSocket) {
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let scenario = match operation {
-        Operation::Get => get_scenario(request(&peer, None, "1.3.6.1.2.1.1.1.0"), retries),
-        Operation::Set => set_scenario(set_request(&peer, None, None), retries),
+        Operation::Get => scheduled(request(&peer, None, "1.3.6.1.2.1.1.1.0"), retries),
+        Operation::Set => scheduled(set_request(&peer, None, None), retries),
     };
     let mut session = spawn_with_budget(scenario, budget);
     let report = session.next_update().await.unwrap();
@@ -383,7 +363,7 @@ async fn closed_channels_end_active_and_paused_scenarios() {
 #[tokio::test(start_paused = true)]
 async fn resolves_scn_before_reporting_built() {
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let mut session = spawn(get_scenario(request(&peer, Some("potok_ug405"), "stage"), 0));
+    let mut session = spawn(scheduled(request(&peer, Some("potok_ug405"), "stage"), 0));
     let (message, source) = receive(&peer).await;
     assert!(matches!(session.reports.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
     let mut response = message.pdu.standard().unwrap().to_response();
@@ -418,7 +398,7 @@ async fn resolves_scn_before_reporting_built() {
 async fn peek_discovers_scn_from_getnext_oid_before_polling_stage() {
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let mut session = spawn_with_budget(
-        get_scenario(request(&peer, Some("peek"), "stage"), 0),
+        scheduled(request(&peer, Some("peek"), "stage"), 0),
         RunBudget::Remaining(1),
     );
     let (message, source) = receive(&peer).await;
@@ -463,7 +443,7 @@ async fn peek_rejects_getnext_outside_the_column_or_with_a_malformed_index() {
         ("1.3.6.1.4.1.13267.3.2.5.1.1.3.1.2.65", "invalid SCN index"),
     ] {
         let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let mut session = spawn(get_scenario(request(&peer, Some("peek"), "stage"), 0));
+        let mut session = spawn(scheduled(request(&peer, Some("peek"), "stage"), 0));
         let (message, source) = receive(&peer).await;
         let mut response = message.pdu.standard().unwrap().to_response();
         response.varbinds[0].oid = instance.parse().unwrap();
@@ -486,7 +466,7 @@ async fn peek_rejects_getnext_outside_the_column_or_with_a_malformed_index() {
 #[tokio::test(start_paused = true)]
 async fn swarco_group_state_get_decodes_each_response_byte() {
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let mut session = spawn(get_scenario(request(&peer, Some("swarco"), "group_state"), 0));
+    let mut session = spawn(scheduled(request(&peer, Some("swarco"), "group_state"), 0));
     assert!(matches!(session.next_update().await, Some(UpdateData::Built)));
 
     let (message, source) = receive(&peer).await;
@@ -553,8 +533,8 @@ async fn failed_scn_resolution_ends_scenario_without_built() {
     for operation in [Operation::Get, Operation::Set] {
         let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let scenario = match operation {
-            Operation::Get => get_scenario(request(&peer, Some("potok_ug405"), "stage"), 0),
-            Operation::Set => set_scenario(set_request(&peer, Some("potok_ug405"), None), 0),
+            Operation::Get => scheduled(request(&peer, Some("potok_ug405"), "stage"), 0),
+            Operation::Set => scheduled(set_request(&peer, Some("potok_ug405"), None), 0),
         };
         let mut session = spawn(scenario);
         let (message, source) = receive(&peer).await;
@@ -633,8 +613,8 @@ async fn parser_panic_is_reported_as_execution_panic() {
         decoder: ValueDecoder::Custom(|_| panic!("test parser panic")),
         ..GetItemSpec::new("1.3.6.1.2.1.1.1.0")
     };
-    let request = SnmpGetRequestSpecification::new(peer.local_addr().unwrap(), "public", [item]);
-    let mut session = spawn(get_scenario(request, 0));
+    let request = ScenarioSpec::get(peer.local_addr().unwrap(), "public", [item]);
+    let mut session = spawn(scheduled(request, 0));
     assert!(matches!(session.next_update().await, Some(UpdateData::Built)));
     let (message, source) = receive(&peer).await;
     let response = message.pdu.standard().unwrap().to_response();
@@ -653,7 +633,7 @@ async fn parser_panic_is_reported_as_execution_panic() {
 async fn set_resolves_scn_with_read_community_and_sends_with_write_community() {
     for community_r in [Some("public"), Some("private"), None] {
         let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let scenario = set_scenario(set_request(&peer, Some("potok_ug405"), community_r), 0);
+        let scenario = scheduled(set_request(&peer, Some("potok_ug405"), community_r), 0);
         let mut session = spawn(scenario);
         let (message, read_source) = receive(&peer).await;
         assert!(matches!(session.reports.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
@@ -695,7 +675,7 @@ async fn set_resolves_scn_with_read_community_and_sends_with_write_community() {
 async fn set_preparation_with_scalar_oid_skips_scn_discovery() {
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let request = set_request(&peer, Some("swarco"), Some("public"));
-    let mut session = spawn_with_budget(set_scenario(request, 0), RunBudget::Remaining(1));
+    let mut session = spawn_with_budget(scheduled(request, 0), RunBudget::Remaining(1));
     assert!(matches!(session.next_update().await, Some(UpdateData::Built)));
     let (message, source) = receive(&peer).await;
     let pdu = message.pdu.standard().unwrap();
@@ -712,8 +692,8 @@ async fn scenario_clone_resolves_scn_independently_for_each_run() {
     for operation in [Operation::Get, Operation::Set] {
         let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let scenario = match operation {
-            Operation::Get => get_scenario(request(&peer, Some("potok_ug405"), "stage"), 0),
-            Operation::Set => set_scenario(set_request(&peer, Some("potok_ug405"), None), 0),
+            Operation::Get => scheduled(request(&peer, Some("potok_ug405"), "stage"), 0),
+            Operation::Set => scheduled(set_request(&peer, Some("potok_ug405"), None), 0),
         };
         for (scenario, scn, index) in [
             (scenario.clone(), "CO1", "1.3.67.79.49"),
@@ -778,8 +758,8 @@ async fn completed_nonfinal_operation_is_sent_before_stop_without_draining_repor
     for operation in [Operation::Get, Operation::Set] {
         let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let spec = match operation {
-            Operation::Get => get_scenario(request(&peer, None, "1.3.6.1.2.1.1.1.0"), 0),
-            Operation::Set => set_scenario(set_request(&peer, None, None), 0),
+            Operation::Get => scheduled(request(&peer, None, "1.3.6.1.2.1.1.1.0"), 0),
+            Operation::Set => scheduled(set_request(&peer, None, None), 0),
         };
         let (tx, mut updates) = mpsc::unbounded_channel::<ScenarioUpdate>();
         let (_mode_tx, mode) = watch::channel(RunMode::Running);
@@ -841,7 +821,7 @@ async fn completed_nonfinal_operation_is_sent_before_stop_without_draining_repor
     }
 }
 
-fn scenario_with_panicking_parser(peer: &UdpSocket) -> ScenarioSpec {
+fn scenario_with_panicking_parser(peer: &UdpSocket) -> ScheduledScenario {
     let item = GetItemSpec {
         decoder: ValueDecoder::Custom(|value| {
             assert!(!matches!(value, SnmpValue::Integer(2)), "invalid sample");
@@ -849,8 +829,8 @@ fn scenario_with_panicking_parser(peer: &UdpSocket) -> ScenarioSpec {
         }),
         ..GetItemSpec::new("1.3.6.1.2.1.1.1.0")
     };
-    let request = SnmpGetRequestSpecification::new(peer.local_addr().unwrap(), "public", [item]);
-    get_scenario(request, 0)
+    let request = ScenarioSpec::get(peer.local_addr().unwrap(), "public", [item]);
+    scheduled(request, 0)
 }
 
 async fn reply_with_sample(peer: &UdpSocket, value: i32) {
@@ -1013,7 +993,7 @@ async fn pause_during_set_preserves_the_result_and_resumes_the_same_run() {
     use crate::monitor::{EventData, Monitor, RunLimit, TaskConfig, TaskStatus};
 
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let spec = set_scenario(set_request(&peer, None, None), 0);
+    let spec = scheduled(set_request(&peer, None, None), 0);
     let config = TaskConfig::try_new("writer".into(), spec, 1).unwrap();
     let mut monitor = Monitor::new();
     let id = monitor.add_initial_task(config, RunLimit::Runs(2.try_into().unwrap()));

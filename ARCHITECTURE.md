@@ -30,11 +30,10 @@ color, for example `GREEN restGreen`.
 [OID definitions](crates/tools-core/src/snmp/registry/device_profiles/profiles.rs) ·
 [Swarco group states](crates/tools-core/src/snmp/group_state_swarco.rs)
 
-SET and phase control use `SnmpTarget`, which holds a socket address,
-an optional reference to a `DeviceProfile` entry, and an optional SCN source.
-`SnmpTargetInput` resolves the configured profile name during validation. Rust
-callers can also use `DeviceProfile::by_name` and `SnmpTarget::with_profile`.
-GET uses a `Community`, and SET and phase control use `SnmpWriteAccess`. With omitted
+Declarative scenarios use `snmp::TargetSpec` for the agent endpoint, profile name,
+and optional known SCN. An endpoint can be an IP address or hostname and defaults
+to port 161. Hostname resolution runs during preparation. GET uses a `Community`.
+SET and both phase operations use `SnmpWriteAccess`. With omitted
 read credentials, `SnmpWriteAccess` uses the write community for associated
 reads. An explicitly empty read community is sent as an empty value.
 
@@ -46,15 +45,16 @@ message size constrains the length, and the agent controls access.
 [RFC 3584](https://www.rfc-editor.org/rfc/rfc3584.html#section-5.3) ·
 [Community type](crates/tools-core/src/snmp/community.rs)
 
-A declarative `SnmpGetScenarioSpecification` holds the endpoint, community,
-profile name, optional SCN string, item specs, and transport options. Its
-`plan` method validates the full specification without network access and
-returns a `SnmpGetScenarioPlan`. GET accepts an IP address or hostname and
-defaults to port 161. Hostname resolution runs during preparation.
-`SnmpGetScenarioPlan::prepare` prepares the client and remaining OIDs, and
-`PreparedGet::execute` sends the GET. `snmp::get` uses those same steps.
-For OID resolution alone, `plan_get_items` returns a `GetItemsPlan` in input
-order from items, profile name, and known SCN.
+`snmp::ScenarioSpec` combines that target with one `Operation`. The operations
+are GET, SET, an individual phase request, and one pass through a timed phase
+cycle. `ScenarioSpec::plan` validates everything that can be checked offline,
+including phase numbers and durations. `ScenarioPlan::prepare` takes transport
+options, opens the client, and can read the SCN. `PreparedScenario::execute`
+performs one pass and returns a `ScenarioOutcome`. Every call starts another
+pass. `snmp::run` calls the same three stages in order. All writes, including
+phase procedure mode changes, happen during execution.
+[Scenario inputs](crates/tools-core/src/snmp/request/specifications.rs) ·
+[Preparation and execution](crates/tools-core/src/snmp/request/prepare.rs)
 
 GET and SET share the OID planner. Names and aliases use the profile object's
 addressing rule. A numeric OID
@@ -66,35 +66,33 @@ timestamp of a UTC profile object. Omitting the timestamp selects index
 `GetItemSpec::label` overrides the catalog name in the response.
 [UTMC Objects Registry, UTCType2TimeStamp](https://img1.wsimg.com/blobby/go/95c7434a-9932-4705-a27f-9ee92d8138be/downloads/UTMC-TS004.006%20Objects%20-%20Main%20Mar10.pdf?ver=1603730512041#page=103)
 
-Each planned item has a complete OID or a base and timestamp awaiting an
-SCN. A supplied SCN completes the OID during planning, even for an explicit
-UTC base without a profile. Callers can apply a known SCN later with
-`GetItemsPlan::with_scn` when planning GET items independently. Scenario
-planning rejects an indexed item that
-needs discovery when the profile cannot provide it. When a pending item
-requires discovery, preparation gets one SCN using the selected profile and
-completes all pending OIDs. Invalid final OIDs produce item errors.
+`ScenarioPlan::oids` shows complete OIDs and any base OIDs and timestamps still
+awaiting an SCN. `ScenarioPlan::with_scn` completes those OIDs and dependent SET
+encodings offline, including for explicit UTC bases without a profile.
+Preparation discovers one SCN when required and supported by the selected
+profile. If discovery is unavailable, the caller can supply an SCN before
+preparation. For OID resolution alone, `plan_get_items` returns a `GetItemsPlan`
+from items, a profile name, and an optional known SCN.
 [Request and response module](crates/tools-core/src/snmp/request/mod.rs) ·
 [OID resolution](crates/tools-core/src/snmp/request/plan.rs) ·
 [Preparation](crates/tools-core/src/snmp/request/prepare.rs)
 
-`SnmpSetScenarioSpecification::plan` validates the target and items without
-opening a socket and returns a `SnmpSetScenarioPlan`. A SET value can be
-supplied as a typed value, text for an explicit SNMP type, or text for the
-profile encoder. `SnmpSetScenarioPlan::prepare` completes any addressing or
-value encoding that depends on discovery. `PreparedSet::execute` sends the
-SET. `snmp::set` runs the same stages. `SnmpInputError` records the affected
-field or address and, for request items, the zero-based position.
+A SET item can supply a typed SNMP value, text for an explicit SNMP type, or
+text for the profile encoder. The first two can be validated independently of
+SCN discovery. A profile encoder can depend on the resolved instance OID.
+`SnmpInputError` records the affected field or address and the zero-based
+position of a request item.
 
-`PreparedGet` and `PreparedSet` own a client and instance OIDs for repeated
-`execute()` calls. GET selects the catalog decoder using the final instance
-OID, retains the raw value, and supports a caller-supplied decoder. Decoder
+GET selects the catalog decoder using the final instance OID, retains the
+raw value, and supports a caller-supplied decoder. Decoder
 errors are available in the item's `decode_error` alongside the raw value.
 Custom value parsers use `ParseError::new` to report a diagnostic.
 
-Monitor scenario specs contain validated requests. Monitor uses the same
-preparation and execution, applies one deadline to preparation, and reports
-its lifecycle through task state changes. SNMP agent rejections retain the
+`monitor::ScheduledScenario::snmp` takes a `snmp::ScenarioPlan` for GET or SET
+and adds the schedule and attempt policy. Monitor prepares it with the same
+SNMP API used by a standalone caller. Its worker reuses the prepared operation
+for scheduled runs, applies one deadline to preparation, and reports its
+lifecycle through task state changes. SNMP agent rejections retain the
 numeric status and wire error-index in `SnmpError::Protocol`. Network failures
 and timeouts remain distinct so Monitor can retry them. SET opens a separate
 client for discovery if it needs reads with a different community.
@@ -111,8 +109,8 @@ UG405 sends `GETNEXT` for the base `utcReplyGn` OID and decodes the index of the
 returned instance. One SCN applies to all OIDs the operation builds. An
 already formed exact OID is used as supplied, including its index.
 
-The CLI owns the YAML schema and constructs the public GET and SET
-specifications. YAML items use `with_scn: true` to request a UTC index for
+The CLI owns the YAML schema and builds an `snmp::ScenarioSpec` for each GET
+or SET before scheduling its plan in Monitor. YAML items use `with_scn: true` to request a UTC index for
 a numeric base. GET and SET discover a missing SCN when an item requires it.
 Set `query.target.scn` to use a known SCN. Flat queries with target fields
 directly under `query` use the same addressing rules. SET queries accept the
@@ -130,17 +128,20 @@ interface module version and the current phase inside a ring. The ring
 number occupies one arc between fixed portions of the instance OID.
 [Device profiles](crates/tools-core/src/snmp/registry/device_profiles/profiles.rs)
 
-Applications can send a phase command with `snmp::prepare_phase_control` and
-`PreparedPhaseControl::request_phase`. For Peek UG405 and Potok UG405,
-preparation uses the selected SCN source and resolves the operation mode,
+`Operation::RequestPhase` validates one phase against the selected profile.
+For Peek UG405 and Potok UG405, preparation resolves the operation mode,
 takeover, and force OIDs. Both send the command in one SET with three varbinds. Peek
 first checks the mode and verifies entry into monitor mode if starting in
 standalone mode. A separate read community can be used for SCN discovery and
 Peek operation-mode reads. Swarco sends one SET to the scalar phase command
 OID using the existing ITC-2 encoder. The result reports the SNMP
 acknowledgement, which can precede the controller's actual phase change.
+`Operation::PhaseCycle` uses the same phase procedure for its ordered steps.
+One pass waits for each step's duration after acknowledgement, including the
+last step, and reports the step position if a phase request fails.
 [Phase control API](crates/tools-core/src/snmp/phase_control.rs) ·
-[Phase request example](crates/tools-core/examples/features/snmp_request_phase.rs)
+[Phase request example](crates/tools-core/examples/features/snmp_request_phase.rs) ·
+[Phase cycle example](crates/tools-core/examples/features/snmp_phase_cycle.rs)
 
 `tctl scan-scn` compares the SCN in `GET utcReplySiteID.0` with the SCN in OIDs
 returned by `GETNEXT` from `utcReplySiteID.0` and `utcReplyGn`. It then reads

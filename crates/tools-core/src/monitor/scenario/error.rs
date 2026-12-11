@@ -30,6 +30,9 @@ pub enum ScenarioBuildError {
 pub enum ScenarioSpecError {
     #[error("poll schedule duration must be greater than zero")]
     ScheduleDurationMustBePositive,
+    /// Scheduling is supported for SNMP GET and SET.
+    #[error("only SNMP GET and SET can be scheduled")]
+    UnsupportedSnmpOperation,
     /// The request could not be planned without network access.
     #[error(transparent)]
     SnmpInput(#[from] Box<crate::snmp::SnmpInputError>),

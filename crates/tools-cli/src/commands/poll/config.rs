@@ -5,12 +5,11 @@ use serde::{Deserialize, Deserializer, de::Error};
 use serde_norway::{Mapping, Value};
 
 use tools_core::{
-    monitor::{Monitor, PollSchedule, RunLimit, ScenarioSpec, ScenarioSpecError, TaskConfig},
+    monitor::{Monitor, PollSchedule, RunLimit, ScenarioSpecError, ScheduledScenario, TaskConfig},
     polling::AttemptConfig,
     snmp::{
-        GetItemSpec, SetItemSpec, SnmpGetScenarioSpecification, SnmpInputError,
-        SnmpSetScenarioSpecification, SnmpTarget, SnmpTargetInput, SnmpWriteAccess, UtcIndexSpec,
-        ValueDecoder,
+        GetItemSpec, ScenarioError, ScenarioSpec, SetItemSpec, SnmpInputError, SnmpTarget,
+        SnmpTargetInput, SnmpWriteAccess, UtcIndexSpec, ValueDecoder,
     },
 };
 
@@ -244,20 +243,20 @@ impl TryFrom<TaskConfigDto> for InitialTask {
         };
         let limit = NonZeroU64::new(dto.limit).map_or(RunLimit::Unlimited, RunLimit::Runs);
 
-        let scenario = match dto.query {
+        let request = match dto.query {
             QueryDto::SnmpGet {
                 target,
                 community,
                 oids,
             } => {
-                let mut request = SnmpGetScenarioSpecification::new(
+                let mut request = ScenarioSpec::get(
                     target.endpoint()?,
                     community,
                     oids.into_iter().map(GetItemDto::into_item),
                 );
-                request.profile = target.profile;
-                request.scn = target.scn;
-                ScenarioSpec::snmp_get(request, schedule, attempt)
+                request.target.profile = target.profile;
+                request.target.scn = target.scn;
+                request
             }
             QueryDto::SnmpSet {
                 target,
@@ -269,22 +268,29 @@ impl TryFrom<TaskConfigDto> for InitialTask {
                 if let Some(read_community) = read_community {
                     access = access.with_read_community(read_community);
                 }
-                let mut request = SnmpSetScenarioSpecification::new(
+                let mut request = ScenarioSpec::set(
                     target.endpoint()?,
                     access,
                     oids.into_iter().map(SetItemDto::into_item),
                 );
-                request.profile = target.profile;
-                request.scn = target.scn;
-                ScenarioSpec::snmp_set(request, schedule, attempt)
+                request.target.profile = target.profile;
+                request.target.scn = target.scn;
+                request
             }
-        }
-        .map_err(|error| -> anyhow::Error {
+        };
+        let plan = request.plan().map_err(|error| -> anyhow::Error {
             match error {
-                ScenarioSpecError::SnmpInput(error) => (*error).into(),
+                ScenarioError::Input(error) => error.into(),
                 error => error.into(),
             }
         })?;
+        let scenario =
+            ScheduledScenario::snmp(plan, schedule, attempt).map_err(|error| -> anyhow::Error {
+                match error {
+                    ScenarioSpecError::SnmpInput(error) => (*error).into(),
+                    error => error.into(),
+                }
+            })?;
 
         Ok(Self {
             config: TaskConfig::try_new(dto.name, scenario, dto.deep_history.unwrap_or_default())?,
@@ -554,7 +560,10 @@ tasks:
             .replace(".1.3.6.1.4.1.13267.3.2.5.1.1.3", "operation_mode")
             + "          value: '3'\n";
         let config = load_from_yaml(&set).unwrap();
-        assert!(matches!(config.tasks[0].config.scenario(), ScenarioSpec::SnmpSet(_)));
+        assert!(matches!(
+            ScenarioDescription::from(config.tasks[0].config.scenario()),
+            ScenarioDescription::SnmpSet { .. }
+        ));
     }
 
     #[test]
@@ -638,9 +647,7 @@ tasks:
             ),
         ] {
             let tasks = load_from_yaml(&task_yaml(mode, "100ms")).unwrap().tasks;
-            let ScenarioSpec::SnmpGet(spec) = tasks[0].config.scenario() else {
-                panic!("expected SNMP GET scenario");
-            };
+            let spec = tasks[0].config.scenario();
             assert_eq!(spec.schedule(), expected);
         }
     }

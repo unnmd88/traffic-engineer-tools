@@ -5,14 +5,11 @@
 //!
 //! `cargo run -p tools-core --example snmp_request_phase -- peek 127.0.0.1:1163 2`
 
-use std::{env, net::SocketAddr};
+use std::env;
 
 use anyhow::{Context, Result, bail};
 use tools_core::{
-    snmp::{
-        DeviceProfile, ScnSource, SnmpPhaseControlSpec, SnmpTarget, SnmpWriteAccess,
-        prepare_phase_control,
-    },
+    snmp::{Operation, ScenarioOutcome, ScenarioSpec, SnmpWriteAccess, TargetSpec, run},
     stage::Stage,
 };
 
@@ -24,9 +21,6 @@ async fn main() -> Result<()> {
             "usage: snmp_request_phase <peek|potok_ug405|swarco> <controller-ip:port> <phase-number>"
         );
     };
-    let profile = DeviceProfile::by_name(profile)
-        .with_context(|| format!("unknown SNMP profile '{profile}'"))?;
-    let target: SocketAddr = target.parse().context("invalid controller address")?;
     let stage: Stage = stage.parse().context("invalid phase number")?;
     let write_community = env::var("SNMP_WRITE_COMMUNITY")
         .context("set SNMP_WRITE_COMMUNITY to the controller's write community")?;
@@ -36,13 +30,15 @@ async fn main() -> Result<()> {
         Err(env::VarError::NotPresent) => access,
         Err(error) => return Err(error).context("could not read SNMP_READ_COMMUNITY"),
     };
-    let mut device = SnmpTarget::new(target).with_profile(profile);
-    if profile.supports_scn_discovery() {
-        device = device.with_scn_source(ScnSource::Discover);
+    let spec = ScenarioSpec {
+        target: TargetSpec {
+            profile: Some(profile.clone()),
+            ..TargetSpec::new(target.as_str())
+        },
+        operation: Operation::RequestPhase { access, stage },
+    };
+    if let ScenarioOutcome::PhaseAcknowledged { stage } = run(spec, Default::default()).await? {
+        println!("{target} acknowledged the request for phase {stage}");
     }
-    let spec = SnmpPhaseControlSpec::try_new(device, access)?;
-    let mut controller = prepare_phase_control(spec, Default::default()).await?;
-    controller.request_phase(&stage).await?;
-    println!("{target} acknowledged the request for phase {stage}");
     Ok(())
 }

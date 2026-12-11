@@ -15,7 +15,7 @@ use crate::{
 };
 
 use super::{
-    Generation, ScenarioBuildError, ScenarioExecution, ScenarioExecutionError, ScenarioSpec,
+    Generation, ScenarioBuildError, ScenarioExecution, ScenarioExecutionError, ScheduledScenario,
     schedule::PollTimer,
 };
 
@@ -95,23 +95,14 @@ pub(in crate::monitor) struct ScenarioChannels<M> {
 }
 
 pub(in crate::monitor) async fn execute<M: From<ScenarioUpdate> + Send>(
-    spec: ScenarioSpec,
+    spec: ScheduledScenario,
     context: ScenarioContext,
     budget: RunBudget,
     channels: ScenarioChannels<M>,
     stop: impl std::future::Future<Output = ()>,
 ) -> ScenarioExit {
     let ScenarioChannels { reports, mode } = channels;
-    let execution = async {
-        match spec {
-            ScenarioSpec::SnmpGet(spec) => {
-                super::impls::repeat_snmp_get::run(spec, context, budget, &reports, mode).await
-            }
-            ScenarioSpec::SnmpSet(spec) => {
-                super::impls::repeat_snmp_set::run(spec, context, budget, &reports, mode).await
-            }
-        }
-    };
+    let execution = super::impls::repeat_snmp::run(spec, context, budget, &reports, mode);
     tokio::select! {
         biased;
         () = stop => ScenarioExit::Cancelled,

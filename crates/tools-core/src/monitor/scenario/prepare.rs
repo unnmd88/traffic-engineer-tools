@@ -4,7 +4,7 @@ use futures_util::FutureExt;
 use tokio::time::{Instant, timeout_at};
 use tracing::Instrument;
 
-use crate::{polling::AttemptConfig, snmp::SnmpError};
+use crate::polling::AttemptConfig;
 
 use super::{
     ScenarioBuildError,
@@ -14,7 +14,7 @@ use super::{
 pub(super) async fn run<T>(
     context: ScenarioContext,
     attempt: &AttemptConfig,
-    preparation: impl Future<Output = Result<T, SnmpError>>,
+    preparation: impl Future<Output = Result<T, ScenarioBuildError>>,
 ) -> Result<T, ScenarioBuildError> {
     let started = Instant::now();
     let span = tracing::info_span!(
@@ -28,7 +28,7 @@ pub(super) async fn run<T>(
     .catch_unwind()
     .await;
     let result = match executed {
-        Ok(Ok(result)) => result.map_err(ScenarioBuildError::from),
+        Ok(Ok(result)) => result,
         Ok(Err(_)) => Err(ScenarioBuildError::Timeout),
         Err(panic) => Err(ScenarioBuildError::Panicked(panic_message(panic.as_ref()))),
     };
@@ -67,7 +67,8 @@ mod tests {
         };
         let attempt = AttemptConfig::try_new(Duration::from_millis(10), 0, Duration::ZERO).unwrap();
 
-        let timed_out = run(context, &attempt, std::future::pending::<Result<(), SnmpError>>());
+        let timed_out =
+            run(context, &attempt, std::future::pending::<Result<(), ScenarioBuildError>>());
         assert_eq!(timed_out.await, Err(ScenarioBuildError::Timeout));
 
         let panicked = run::<()>(context, &attempt, async {

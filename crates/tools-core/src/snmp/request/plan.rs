@@ -1,16 +1,28 @@
-use crate::Scn;
+use itertools::Either::{Left, Right};
+use serde::{Deserialize, Serialize};
+
+use crate::{Scn, stage::Stage};
 
 use super::{
-    specifications::{GetItemSpec, UtcIndexSpec, ValueDecoder},
-    target::{ScnSource, parse_scn, resolve_profile},
+    specifications::{
+        GetItemSpec, Operation, ScenarioSpec, SetItemSpec, SnmpSetValueSpecification, UtcIndexSpec,
+        ValueDecoder,
+    },
+    target::{SnmpWriteAccess, Target, parse_scn, resolve_profile, validate_target},
 };
 use crate::snmp::{
-    DeviceProfile, SnmpClient, SnmpError, SnmpInputError, SnmpOid, SnmpTarget,
-    registry::device_profiles::{Address, ProfileObject, ScnIndex, UtcTimestamp, oid_from_arcs},
+    Community, DeviceProfile, PhaseCycleError, ScenarioError, SnmpInputError, SnmpOid, SnmpValue,
+    builders::{encode_profile_value, encode_typed_value},
+    phase_control::{encode_phase, plan_phase_control},
+    phase_cycle::{PlannedPhaseStep, plan_steps},
+    registry::device_profiles::{
+        Address, PhaseProcedure, ProfileObject, UtcTimestamp, oid_from_arcs,
+    },
 };
 
+/// An instance OID resolved as far as the scenario inputs allow.
 #[derive(Debug, Clone)]
-pub(crate) struct PlannedOid {
+pub struct PlannedOid {
     oid: SnmpOid,
     scn_input: Option<ItemInput>,
     timestamp: UtcTimestamp,
@@ -29,24 +41,31 @@ impl PlannedOid {
         })
     }
 
-    pub(super) fn instance_oid(&self) -> Option<&SnmpOid> {
+    /// Returns the complete instance OID, when available.
+    pub fn instance_oid(&self) -> Option<&SnmpOid> {
         self.scn_input.is_none().then_some(&self.oid)
     }
 
-    pub(super) fn bind_utc_scn(&mut self, scn: &Scn) -> Result<(), SnmpInputError> {
+    /// Returns the base OID and wire timestamp if this instance still needs an SCN.
+    pub fn pending_scn(&self) -> Option<(&SnmpOid, u32)> {
+        self.scn_input
+            .as_ref()
+            .map(|_| (&self.oid, self.timestamp.index()))
+    }
+
+    pub(in crate::snmp) fn missing_scn(&self, reason: &str) -> Option<SnmpInputError> {
+        self.scn_input
+            .as_ref()
+            .map(|input| input.invalid_oid(reason))
+    }
+
+    pub(in crate::snmp) fn bind_utc_scn(&mut self, scn: &Scn) -> Result<(), SnmpInputError> {
         if let Some(input) = &self.scn_input {
             let suffix = self
                 .timestamp
                 .encode(scn)
                 .map_err(|reason| input.invalid_oid(reason))?;
-            self.bind_scn(&suffix)?;
-        }
-        Ok(())
-    }
-
-    fn bind_scn(&mut self, suffix: &SnmpOid) -> Result<(), SnmpInputError> {
-        if let Some(input) = &self.scn_input {
-            let instance = self.oid.with_suffix(suffix);
+            let instance = self.oid.with_suffix(&suffix);
             instance
                 .validate()
                 .map_err(|error| error.at_item(input.pos, &input.oid))?;
@@ -164,8 +183,7 @@ fn validate_utc_base(
 #[derive(Debug, Clone)]
 pub struct PlannedGetItem {
     oid: PlannedOid,
-    label: Option<String>,
-    decoder: ValueDecoder,
+    pub(crate) input: GetItemSpec,
 }
 
 impl PlannedGetItem {
@@ -176,19 +194,16 @@ impl PlannedGetItem {
 
     /// Returns the base OID and wire timestamp if this item still needs an SCN.
     pub fn pending_scn(&self) -> Option<(&SnmpOid, u32)> {
-        self.oid
-            .scn_input
-            .as_ref()
-            .map(|_| (&self.oid.oid, self.oid.timestamp.index()))
+        self.oid.pending_scn()
     }
 
     /// Returns the caller-supplied result label, if any.
     pub fn label(&self) -> Option<&str> {
-        self.label.as_deref()
+        self.input.label.as_deref()
     }
 
     pub(crate) fn into_parts(self) -> (SnmpOid, Option<String>, ValueDecoder) {
-        (self.oid.into_oid(), self.label, self.decoder)
+        (self.oid.into_oid(), self.input.label, self.input.decoder)
     }
 }
 
@@ -221,10 +236,15 @@ impl GetItemsPlan {
     ///
     /// Returns an item error if the resulting instance OID is invalid.
     pub fn with_scn(mut self, scn: &Scn) -> Result<Self, SnmpInputError> {
+        self.bind_scn(scn)?;
+        Ok(self)
+    }
+
+    fn bind_scn(&mut self, scn: &Scn) -> Result<(), SnmpInputError> {
         for item in &mut self.items {
             item.oid.bind_utc_scn(scn)?;
         }
-        Ok(self)
+        Ok(())
     }
 
     pub(crate) fn discovery_profile(
@@ -242,7 +262,7 @@ impl GetItemsPlan {
 ///
 /// Numeric OIDs are used as supplied unless an explicit UTC index is requested.
 /// Names and aliases use the selected profile. If an item needs an SCN and none
-/// is supplied, use [`GetItemsPlan::with_scn`] or [`crate::snmp::prepare_get`] to finish it.
+/// is supplied, use [`GetItemsPlan::with_scn`] to finish it.
 ///
 /// # Errors
 ///
@@ -254,16 +274,23 @@ pub fn plan_get_items(
 ) -> Result<GetItemsPlan, SnmpInputError> {
     let profile = resolve_profile(profile)?;
     let scn = scn.map(parse_scn).transpose()?;
-    let items = items
-        .into_iter()
-        .enumerate()
-        .map(|(pos, item)| plan_get_item(profile, pos, item.into()))
-        .collect::<Result<_, _>>()?;
-    let plan = GetItemsPlan { profile, items };
+    let plan = plan_get(profile, items.into_iter().map(Into::into))?;
     match scn {
         Some(scn) => plan.with_scn(&scn),
         None => Ok(plan),
     }
+}
+
+fn plan_get(
+    profile: Option<&'static DeviceProfile>,
+    items: impl IntoIterator<Item = GetItemSpec>,
+) -> Result<GetItemsPlan, SnmpInputError> {
+    let items = items
+        .into_iter()
+        .enumerate()
+        .map(|(pos, item)| plan_get_item(profile, pos, item))
+        .collect::<Result<_, _>>()?;
+    Ok(GetItemsPlan { profile, items })
 }
 
 fn plan_get_item(
@@ -273,12 +300,11 @@ fn plan_get_item(
 ) -> Result<PlannedGetItem, SnmpInputError> {
     Ok(PlannedGetItem {
         oid: plan_item_oid(profile, pos, &item.oid, item.utc_index.as_ref())?,
-        label: item.label,
-        decoder: item.decoder,
+        input: item,
     })
 }
 
-pub(super) fn discovery_profile<'a>(
+pub(in crate::snmp) fn discovery_profile<'a>(
     profile: Option<&'static DeviceProfile>,
     oids: impl IntoIterator<Item = &'a PlannedOid>,
 ) -> Result<Option<&'static DeviceProfile>, SnmpInputError> {
@@ -297,69 +323,293 @@ pub(super) fn discovery_profile<'a>(
     }
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct ScnDiscoveryPlan {
-    profile: &'static DeviceProfile,
-    index: ScnIndex,
-    first_item: ItemInput,
+impl ScenarioSpec {
+    /// Validates the scenario and resolves everything possible without network access.
+    ///
+    /// Any OIDs that still need an SCN can be completed with [ScenarioPlan::with_scn]
+    /// or, if the selected profile supports discovery, [ScenarioPlan::prepare].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid input or an unsupported operation for the profile.
+    pub fn plan(self) -> Result<ScenarioPlan, ScenarioError> {
+        let target = validate_target(self.target.endpoint)?;
+        let profile = resolve_profile(self.target.profile.as_deref())?;
+        let scn = self.target.scn.as_deref().map(parse_scn).transpose()?;
+        let operation = match self.operation {
+            Operation::Get { community, items } => PlannedOperation::Get {
+                community,
+                items: plan_get(profile, items)?,
+            },
+            Operation::Set { access, items } => PlannedOperation::Set {
+                access,
+                items: plan_set(profile, items)?,
+            },
+            Operation::RequestPhase { access, stage } => {
+                let procedure = plan_phase_control(profile)?;
+                let value = encode_phase(&procedure, &stage)?;
+                PlannedOperation::Phase(Box::new(PlannedPhase {
+                    access,
+                    procedure,
+                    phases: PlannedPhases::Single { stage, value },
+                }))
+            }
+            Operation::PhaseCycle { access, steps } => {
+                if steps.is_empty() {
+                    return Err(PhaseCycleError::Empty.into());
+                }
+                let procedure = plan_phase_control(profile).map_err(PhaseCycleError::from)?;
+                let steps = plan_steps(&procedure, steps)?;
+                PlannedOperation::Phase(Box::new(PlannedPhase {
+                    access,
+                    procedure,
+                    phases: PlannedPhases::Cycle(steps),
+                }))
+            }
+        };
+        let mut plan = ScenarioPlan {
+            target,
+            profile,
+            scn: scn.as_ref().map(ToString::to_string),
+            operation,
+        };
+        plan.resolve_scn(scn.as_ref())?;
+        Ok(plan)
+    }
 }
 
-impl ScnDiscoveryPlan {
-    /// Binds a supplied SCN or plans one discovery for every indexed OID.
-    pub(crate) fn for_oids<'a>(
-        target: &SnmpTarget,
-        oids: impl IntoIterator<Item = &'a mut PlannedOid>,
-    ) -> Result<Option<Self>, SnmpInputError> {
-        let mut oids = oids.into_iter();
-        while let Some(oid) = oids.next() {
-            let Some(input) = &oid.scn_input else {
-                continue;
-            };
-            let (profile, support) = target
-                .profile()
-                .and_then(|profile| Some((profile, profile.scn?)))
-                .ok_or_else(|| input.invalid_oid("OID requires a profile with SCN indexing"))?;
+/// A scenario validated without network access, with any pending SCN bindings.
+#[derive(Debug, Clone)]
+pub struct ScenarioPlan {
+    pub(crate) target: Target,
+    profile: Option<&'static DeviceProfile>,
+    pub(crate) scn: Option<String>,
+    pub(crate) operation: PlannedOperation,
+}
 
-            return match target.scn_source() {
-                Some(ScnSource::Known(scn)) => {
-                    let suffix = support
-                        .index
-                        .encode(scn)
-                        .map_err(|reason| input.invalid_oid(reason))?;
-                    for oid in std::iter::once(oid).chain(oids) {
-                        oid.bind_scn(&suffix)?;
-                    }
-                    Ok(None)
-                }
-                Some(ScnSource::Discover) if support.discovery.is_some() => Ok(Some(Self {
-                    profile,
-                    index: support.index,
-                    first_item: input.clone(),
-                })),
-                Some(ScnSource::Discover) => Err(input.invalid_oid(format!(
-                    "SCN discovery is unavailable with profile '{}'",
-                    profile.name()
-                ))),
-                None => Err(input.invalid_oid("OID requires a known SCN or explicit discovery")),
-            };
+#[derive(Debug, Clone)]
+pub(crate) enum PlannedOperation {
+    Get {
+        community: Community,
+        items: GetItemsPlan,
+    },
+    Set {
+        access: SnmpWriteAccess,
+        items: Vec<(PlannedOid, SetBinding)>,
+    },
+    Phase(Box<PlannedPhase>),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PlannedPhase {
+    pub(super) access: SnmpWriteAccess,
+    pub(super) procedure: PhaseProcedure<PlannedOid>,
+    pub(super) phases: PlannedPhases,
+}
+
+#[derive(Debug, Clone)]
+#[expect(clippy::large_enum_variant, reason = "The phase plan is already boxed")]
+pub(super) enum PlannedPhases {
+    Single { stage: Stage, value: SnmpValue },
+    Cycle(Vec<PlannedPhaseStep>),
+}
+
+impl ScenarioPlan {
+    /// Returns the OIDs in item order for GET and SET or procedure order for phases.
+    pub fn oids(&self) -> impl Iterator<Item = &PlannedOid> {
+        match &self.operation {
+            PlannedOperation::Get { items, .. } => Left(items.items.iter().map(|item| &item.oid)),
+            PlannedOperation::Set { items, .. } => Right(Left(items.iter().map(|(oid, _)| oid))),
+            PlannedOperation::Phase(phase) => Right(Right(phase.procedure.addresses())),
         }
-        Ok(None)
     }
 
-    pub(crate) async fn bind<'a>(
-        &self,
-        reader: &SnmpClient,
-        oids: impl IntoIterator<Item = &'a mut PlannedOid>,
-    ) -> Result<(), SnmpError> {
-        tracing::info!(profile = self.profile.name(), "Discovering SNMP site identifier");
-        let scn = self.profile.discover_scn(reader).await?;
-        let suffix = self
-            .index
-            .encode(&scn)
-            .map_err(|reason| self.first_item.invalid_oid(reason))?;
-        for oid in oids {
-            oid.bind_scn(&suffix)?;
+    /// Whether one or more OIDs are waiting for an SCN.
+    pub fn needs_scn(&self) -> bool {
+        self.oids().any(|oid| oid.scn_input.is_some())
+    }
+
+    /// Whether preparation can discover the SCN for the pending OIDs.
+    pub fn can_discover_scn(&self) -> bool {
+        self.needs_scn()
+            && self
+                .profile
+                .is_some_and(DeviceProfile::supports_scn_discovery)
+    }
+
+    /// Completes pending OIDs and any dependent SET values without opening a transport.
+    ///
+    /// Already resolved OIDs retain their indices.
+    ///
+    /// # Errors
+    ///
+    /// Returns an item error if the resulting instance OID or value is invalid.
+    pub fn with_scn(mut self, scn: &Scn) -> Result<Self, SnmpInputError> {
+        if self.needs_scn() {
+            self.resolve_scn(Some(scn))?;
+            self.scn = Some(scn.to_string());
+        }
+        Ok(self)
+    }
+
+    pub(crate) const fn profile(&self) -> Option<&'static DeviceProfile> {
+        self.profile
+    }
+
+    pub(crate) fn validate_discovery(&self) -> Result<(), SnmpInputError> {
+        discovery_profile(self.profile, self.oids()).map(|_| ())
+    }
+
+    fn resolve_scn(&mut self, scn: Option<&Scn>) -> Result<(), SnmpInputError> {
+        match &mut self.operation {
+            PlannedOperation::Get { items, .. } => {
+                if let Some(scn) = scn {
+                    items.bind_scn(scn)?;
+                }
+            }
+            PlannedOperation::Set { items, .. } => {
+                for (pos, (oid, binding)) in items.iter_mut().enumerate() {
+                    if let Some(scn) = scn {
+                        oid.bind_utc_scn(scn)?;
+                    }
+                    binding.encode_available(pos, oid, self.profile)?;
+                }
+            }
+            PlannedOperation::Phase(phase) => {
+                if let Some(scn) = scn {
+                    for oid in phase.procedure.addresses_mut() {
+                        oid.bind_utc_scn(scn)?;
+                    }
+                }
+            }
         }
         Ok(())
     }
+}
+
+fn plan_set(
+    profile: Option<&DeviceProfile>,
+    items: Vec<SetItemSpec>,
+) -> Result<Vec<(PlannedOid, SetBinding)>, SnmpInputError> {
+    items
+        .into_iter()
+        .enumerate()
+        .map(|(pos, item)| {
+            let oid = plan_item_oid(profile, pos, &item.oid, item.utc_index.as_ref())?;
+            Ok((oid, SetBinding::new(item, pos)?))
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SetBinding {
+    pub(crate) input: SetValueBinding,
+    wire_value: Option<async_snmp::Value>,
+}
+
+impl SetBinding {
+    fn new(item: SetItemSpec, pos: usize) -> Result<Self, SnmpInputError> {
+        let value = match item.value {
+            SnmpSetValueSpecification::Explicit(value) => SnmpSetValue::Explicit(value),
+            SnmpSetValueSpecification::ProfileText(profile_text) => {
+                SnmpSetValue::ProfileText { profile_text }
+            }
+            SnmpSetValueSpecification::TypedText { syntax, text } => {
+                let value = encode_typed_value(&syntax, &text)
+                    .map_err(|error| SnmpInputError::set_value_at(pos, &item.oid, error))?;
+                SnmpSetValue::Explicit(value)
+            }
+        };
+        Ok(Self {
+            input: SetValueBinding {
+                oid: item.oid,
+                label: item.label,
+                utc_index: item.utc_index,
+                value,
+            },
+            wire_value: None,
+        })
+    }
+
+    fn encode_available(
+        &mut self,
+        pos: usize,
+        oid: &PlannedOid,
+        profile: Option<&DeviceProfile>,
+    ) -> Result<(), SnmpInputError> {
+        if self.wire_value.is_some() {
+            return Ok(());
+        }
+        self.wire_value = match &self.input.value {
+            SnmpSetValue::Explicit(value) => Some(wire_value(pos, &self.input.oid, value)?),
+            SnmpSetValue::ProfileText { .. } => oid
+                .instance_oid()
+                .or_else(|| profile.is_none().then_some(&oid.oid))
+                .map(|instance| self.encode_at(pos, instance, profile))
+                .transpose()?,
+        };
+        Ok(())
+    }
+
+    fn encode_at(
+        &self,
+        pos: usize,
+        oid: &SnmpOid,
+        profile: Option<&DeviceProfile>,
+    ) -> Result<async_snmp::Value, SnmpInputError> {
+        match &self.input.value {
+            SnmpSetValue::Explicit(value) => wire_value(pos, &self.input.oid, value),
+            SnmpSetValue::ProfileText { profile_text } => {
+                let value = encode_profile_value(oid, profile_text, profile)
+                    .map_err(|source| SnmpInputError::set_value_at(pos, oid, source))?;
+                async_snmp::Value::try_from(&value).map_err(|error| error.at_item(pos, oid))
+            }
+        }
+    }
+
+    pub(super) fn finish(
+        self,
+        pos: usize,
+        oid: &SnmpOid,
+        profile: Option<&DeviceProfile>,
+    ) -> Result<async_snmp::Value, SnmpInputError> {
+        match self.wire_value {
+            Some(value) => Ok(value),
+            None => self.encode_at(pos, oid, profile),
+        }
+    }
+}
+
+fn wire_value(
+    pos: usize,
+    oid: &str,
+    value: &SnmpValue,
+) -> Result<async_snmp::Value, SnmpInputError> {
+    async_snmp::Value::try_from(value).map_err(|error| error.at_item(pos, oid))
+}
+
+/// How a SET item supplies its value.
+#[derive(Debug, Clone, derive_more::Display, Serialize, Deserialize)]
+#[serde(untagged)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Keep explicit SNMP values inline"
+)]
+pub enum SnmpSetValue {
+    /// Send an explicitly typed SNMP value.
+    Explicit(SnmpValue),
+    /// Encode text using the profile entry for the resolved instance OID.
+    #[display("{profile_text} (profile)")]
+    ProfileText {
+        /// Text passed to the instance's profile encoder.
+        profile_text: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SetValueBinding {
+    pub(crate) oid: String,
+    pub(crate) label: Option<String>,
+    pub(crate) utc_index: Option<UtcIndexSpec>,
+    pub(crate) value: SnmpSetValue,
 }

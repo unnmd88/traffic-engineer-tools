@@ -7,7 +7,8 @@ use crate::stage::Stage;
 
 use super::{
     PhaseControlError, PreparedPhaseControl, SnmpPhaseControlSpec, SnmpRequestOptions, SnmpTarget,
-    SnmpValue, SnmpWriteAccess, prepare_phase_control,
+    SnmpValue, SnmpWriteAccess, phase_control::encode_phase, prepare_phase_control,
+    registry::device_profiles::PhaseProcedure, request::plan::PlannedOid,
 };
 
 /// One pass through an ordered list of timed phase requests on a controller.
@@ -34,11 +35,11 @@ pub struct PhaseStep {
 #[derive(Debug)]
 pub struct PreparedPhaseCycle {
     controller: PreparedPhaseControl,
-    steps: Vec<PreparedPhaseStep>,
+    steps: Vec<PlannedPhaseStep>,
 }
 
-#[derive(Debug)]
-struct PreparedPhaseStep {
+#[derive(Debug, Clone)]
+pub(super) struct PlannedPhaseStep {
     step: PhaseStep,
     value: SnmpValue,
 }
@@ -100,8 +101,16 @@ pub async fn prepare_phase_cycle(
         return Err(PhaseCycleError::Empty);
     }
     let control = SnmpPhaseControlSpec::try_new(cycle.target, cycle.access)?;
-    let steps = cycle
-        .steps
+    let steps = plan_steps(control.procedure(), cycle.steps)?;
+    let controller = prepare_phase_control(control, options).await?;
+    Ok(PreparedPhaseCycle::new(controller, steps))
+}
+
+pub(super) fn plan_steps(
+    procedure: &PhaseProcedure<PlannedOid>,
+    steps: Vec<PhaseStep>,
+) -> Result<Vec<PlannedPhaseStep>, PhaseCycleError> {
+    steps
         .into_iter()
         .enumerate()
         .map(|(position, step)| {
@@ -111,21 +120,23 @@ pub async fn prepare_phase_cycle(
                     stage: step.stage,
                 });
             }
-            let value = control.encode_phase(&step.stage).map_err(|source| {
+            let value = encode_phase(procedure, &step.stage).map_err(|source| {
                 PhaseCycleError::InvalidPhase {
                     position,
                     stage: step.stage.clone(),
                     source,
                 }
             })?;
-            Ok(PreparedPhaseStep { step, value })
+            Ok(PlannedPhaseStep { step, value })
         })
-        .collect::<Result<Vec<_>, _>>()?;
-    let controller = prepare_phase_control(control, options).await?;
-    Ok(PreparedPhaseCycle { controller, steps })
+        .collect()
 }
 
 impl PreparedPhaseCycle {
+    pub(super) fn new(controller: PreparedPhaseControl, steps: Vec<PlannedPhaseStep>) -> Self {
+        Self { controller, steps }
+    }
+
     /// Requests each phase once and waits its duration from acknowledgement.
     ///
     /// The pass includes the final wait. Each call starts at the first phase.
