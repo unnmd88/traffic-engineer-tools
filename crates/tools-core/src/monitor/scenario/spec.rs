@@ -5,9 +5,35 @@ use crate::{
 
 use super::{PollSchedule, ScenarioSpecError};
 
-/// A validated scenario and the policy for running it in Monitor.
+/// A scenario available in the Monitor's built-in catalog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ScenarioKind {
+    /// Periodic SNMP reads.
+    SnmpGet,
+    /// Periodic SNMP writes.
+    SnmpSet,
+}
+
+impl ScenarioKind {
+    /// All scenarios available for task configuration.
+    pub const ALL: &[Self] = &[Self::SnmpGet, Self::SnmpSet];
+}
+
+/// A validated scenario that can be assigned to a Monitor task.
 #[derive(Clone, Debug)]
 pub struct ScheduledScenario {
+    pub(super) implementation: ScenarioImplementation,
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum ScenarioImplementation {
+    SnmpGet(SnmpPoll),
+    SnmpSet(SnmpPoll),
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct SnmpPoll {
     pub(super) plan: ScenarioPlan,
     pub(super) schedule: PollSchedule,
     pub(super) attempt: AttemptConfig,
@@ -26,30 +52,28 @@ impl ScheduledScenario {
         attempt: AttemptConfig,
     ) -> Result<Self, ScenarioSpecError> {
         schedule.validate()?;
-        if !matches!(plan.kind(), OperationKind::Get | OperationKind::Set) {
-            return Err(ScenarioSpecError::UnsupportedSnmpOperation);
-        }
+        let implementation: fn(SnmpPoll) -> ScenarioImplementation = match plan.kind() {
+            OperationKind::Get => ScenarioImplementation::SnmpGet,
+            OperationKind::Set => ScenarioImplementation::SnmpSet,
+            _ => return Err(ScenarioSpecError::UnsupportedSnmpOperation),
+        };
         plan.validate_discovery().map_err(Box::new)?;
-        Ok(Self {
+        let poll = SnmpPoll {
             plan,
             schedule,
             attempt,
+        };
+        Ok(Self {
+            implementation: implementation(poll),
         })
     }
 
-    /// Returns the validated target address.
-    pub fn target(&self) -> String {
-        self.plan.target().to_string()
-    }
-
-    /// Returns the schedule for complete operations.
-    pub const fn schedule(&self) -> PollSchedule {
-        self.schedule
-    }
-
-    /// Returns the policy for attempts within one operation.
-    pub const fn attempt(&self) -> AttemptConfig {
-        self.attempt
+    /// Identifies the selected catalog entry.
+    pub const fn kind(&self) -> ScenarioKind {
+        match self.implementation {
+            ScenarioImplementation::SnmpGet(_) => ScenarioKind::SnmpGet,
+            ScenarioImplementation::SnmpSet(_) => ScenarioKind::SnmpSet,
+        }
     }
 }
 

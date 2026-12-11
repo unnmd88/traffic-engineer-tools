@@ -20,7 +20,7 @@ pub use runtime::{
 };
 pub use scenario::{
     Generation, OutcomeStatus, PanicStage, PollSchedule, ScenarioBuildError, ScenarioDescription,
-    ScenarioExecution, ScenarioExecutionError, ScenarioOutcome, ScenarioSpecError,
+    ScenarioExecution, ScenarioExecutionError, ScenarioKind, ScenarioOutcome, ScenarioSpecError,
     ScheduledScenario, SnmpGetItemDescription, SnmpSetItemDescription,
 };
 pub use snapshot::MonitorSnapshot;

@@ -5,11 +5,12 @@ use tools_core::{
         EventData, EventMeta, ExecutionMetrics, Generation, Monitor, MonitorCommandError,
         MonitorConfigError, MonitorError, MonitorEvent, MonitorHandle, MonitorId, MonitorSnapshot,
         MonitorSubscription, PollSchedule, RunLimit, RunningMonitor, ScenarioDescription,
-        ScenarioExecution, ScheduledScenario, SpecRevision, TaskConfig, TaskConfigurationSnapshot,
-        TaskId, TaskSnapshot, TaskStatus,
+        ScenarioExecution, ScenarioKind, ScenarioSpecError, ScheduledScenario, SpecRevision,
+        TaskConfig, TaskConfigurationSnapshot, TaskId, TaskSnapshot, TaskStatus,
     },
     polling::AttemptConfig,
-    snmp::{ScenarioSpec, SetItemSpec, SnmpValue},
+    snmp::{Operation, PhaseStep, ScenarioSpec, SetItemSpec, SnmpValue, TargetSpec},
+    stage::Stage,
 };
 
 fn task(name: &str, set: bool) -> TaskConfig {
@@ -38,9 +39,14 @@ fn task(name: &str, set: bool) -> TaskConfig {
 fn prepared_monitor_exposes_configuration_and_snapshot_types() {
     let mut monitor = Monitor::new();
     assert!(monitor.add_initial_tasks([]).is_empty());
+    assert_eq!(ScenarioKind::ALL, &[ScenarioKind::SnmpGet, ScenarioKind::SnmpSet]);
+    let get = task("get", false);
+    let set = task("set", true);
+    assert_eq!(get.scenario().kind(), ScenarioKind::SnmpGet);
+    assert_eq!(set.scenario().kind(), ScenarioKind::SnmpSet);
     let ids = monitor.add_initial_tasks([
-        (task("get", false), RunLimit::Unlimited),
-        (task("set", true), RunLimit::Runs(NonZeroU64::MIN)),
+        (get, RunLimit::Unlimited),
+        (set, RunLimit::Runs(NonZeroU64::MIN)),
     ]);
     let id: &MonitorId = monitor.id();
     let subscription: MonitorSubscription = monitor.subscribe_with_snapshot();
@@ -68,14 +74,42 @@ fn prepared_monitor_exposes_configuration_and_snapshot_types() {
         assert_eq!(metrics.consecutive_failures, 0);
         assert!(history.is_empty());
     }
-    assert!(matches!(
-        snapshot.tasks[0].configuration.description.scenario,
-        ScenarioDescription::SnmpGet { .. }
-    ));
-    assert!(matches!(
-        snapshot.tasks[1].configuration.description.scenario,
-        ScenarioDescription::SnmpSet { .. }
-    ));
+    for (task, kind) in snapshot.tasks.iter().zip(ScenarioKind::ALL) {
+        assert_eq!(task.configuration.description.scenario.kind(), *kind);
+    }
+}
+
+#[test]
+fn snmp_phase_plans_are_outside_the_monitor_catalog() {
+    let target = TargetSpec {
+        profile: Some("swarco".into()),
+        ..TargetSpec::new("127.0.0.1")
+    };
+    let duration = Duration::from_secs(1);
+    let schedule = PollSchedule::fixed_delay(duration).unwrap();
+    let attempt = AttemptConfig::try_new(duration, 0, Duration::ZERO).unwrap();
+    let stage = Stage::new(2);
+    for operation in [
+        Operation::RequestPhase {
+            access: "write".into(),
+            stage: stage.clone(),
+        },
+        Operation::PhaseCycle {
+            access: "write".into(),
+            steps: vec![PhaseStep { stage, duration }],
+        },
+    ] {
+        let plan = ScenarioSpec {
+            target: target.clone(),
+            operation,
+        }
+        .plan()
+        .unwrap();
+        assert!(matches!(
+            ScheduledScenario::snmp(plan, schedule, attempt),
+            Err(ScenarioSpecError::UnsupportedSnmpOperation)
+        ));
+    }
 }
 
 #[test]

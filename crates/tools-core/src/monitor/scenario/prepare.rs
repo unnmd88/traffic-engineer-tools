@@ -1,19 +1,17 @@
 use std::{future::Future, panic::AssertUnwindSafe};
 
 use futures_util::FutureExt;
-use tokio::time::{Instant, timeout_at};
+use tokio::time::{Duration, Instant, timeout_at};
 use tracing::Instrument;
-
-use crate::polling::AttemptConfig;
 
 use super::{
     ScenarioBuildError,
-    runtime::{ScenarioContext, build_timeout, panic_message},
+    runtime::{ScenarioContext, panic_message},
 };
 
 pub(super) async fn run<T>(
     context: ScenarioContext,
-    attempt: &AttemptConfig,
+    timeout: Duration,
     preparation: impl Future<Output = Result<T, ScenarioBuildError>>,
 ) -> Result<T, ScenarioBuildError> {
     let started = Instant::now();
@@ -22,11 +20,9 @@ pub(super) async fn run<T>(
         task_id = %context.task_id,
         generation = ?context.generation,
     );
-    let executed = AssertUnwindSafe(
-        timeout_at(started + build_timeout(attempt), preparation).instrument(span),
-    )
-    .catch_unwind()
-    .await;
+    let executed = AssertUnwindSafe(timeout_at(started + timeout, preparation).instrument(span))
+        .catch_unwind()
+        .await;
     let result = match executed {
         Ok(Ok(result)) => result,
         Ok(Err(_)) => Err(ScenarioBuildError::Timeout),
@@ -53,8 +49,6 @@ pub(super) async fn run<T>(
 
 #[cfg(test)]
 mod tests {
-    use tokio::time::Duration;
-
     use super::*;
     use crate::monitor::{Generation, SpecRevision, TaskId};
 
@@ -65,13 +59,13 @@ mod tests {
             generation: Generation::first(),
             revision: SpecRevision::new(1),
         };
-        let attempt = AttemptConfig::try_new(Duration::from_millis(10), 0, Duration::ZERO).unwrap();
+        let timeout = Duration::from_millis(10);
 
         let timed_out =
-            run(context, &attempt, std::future::pending::<Result<(), ScenarioBuildError>>());
+            run(context, timeout, std::future::pending::<Result<(), ScenarioBuildError>>());
         assert_eq!(timed_out.await, Err(ScenarioBuildError::Timeout));
 
-        let panicked = run::<()>(context, &attempt, async {
+        let panicked = run::<()>(context, timeout, async {
             panic!("preparation test panic");
         })
         .await;

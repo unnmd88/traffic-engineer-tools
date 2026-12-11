@@ -11,7 +11,7 @@ pub use description::{ScenarioDescription, SnmpGetItemDescription, SnmpSetItemDe
 pub use error::{ScenarioBuildError, ScenarioExecutionError, ScenarioSpecError};
 pub use execution::{Generation, OutcomeStatus, PanicStage, ScenarioExecution, ScenarioOutcome};
 pub use schedule::PollSchedule;
-pub use spec::ScheduledScenario;
+pub use spec::{ScenarioKind, ScheduledScenario};
 
 pub(super) use runtime::{
     RunBudget, RunMode, ScenarioChannels, ScenarioContext, ScenarioExit, ScenarioUpdate,

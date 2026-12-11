@@ -4,7 +4,7 @@ use crate::{polling::AttemptConfig, snmp::OperationDescription};
 
 pub use crate::snmp::{SnmpGetItemDescription, SnmpSetItemDescription};
 
-use super::{PollSchedule, ScheduledScenario};
+use super::{PollSchedule, ScenarioKind, ScheduledScenario, spec::ScenarioImplementation};
 
 /// A serializable scenario description that contains no transport credentials.
 ///
@@ -55,21 +55,34 @@ pub enum ScenarioDescription {
     },
 }
 
+impl ScenarioDescription {
+    /// Identifies the catalog entry described by these parameters.
+    pub const fn kind(&self) -> ScenarioKind {
+        match self {
+            Self::SnmpGet { .. } => ScenarioKind::SnmpGet,
+            Self::SnmpSet { .. } => ScenarioKind::SnmpSet,
+        }
+    }
+}
+
 const fn is_false(value: &bool) -> bool {
     !*value
 }
 
 impl From<&ScheduledScenario> for ScenarioDescription {
     fn from(spec: &ScheduledScenario) -> Self {
+        let poll = match &spec.implementation {
+            ScenarioImplementation::SnmpGet(poll) | ScenarioImplementation::SnmpSet(poll) => poll,
+        };
         let crate::snmp::ScenarioDescription {
             target,
             profile,
             scn,
             discover_scn,
             operation,
-        } = spec.plan.description();
-        let schedule = spec.schedule();
-        let attempt = spec.attempt();
+        } = poll.plan.description();
+        let schedule = poll.schedule;
+        let attempt = poll.attempt;
         match operation {
             OperationDescription::Get(oids) => Self::SnmpGet {
                 target,

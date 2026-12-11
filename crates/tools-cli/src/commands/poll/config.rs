@@ -472,7 +472,13 @@ tasks:
         let config = load_from_yaml(&without_ports).unwrap();
         assert_eq!(config.tasks.len(), 2);
         for task in config.tasks {
-            assert_eq!(task.config.scenario().target(), "127.0.0.1:161");
+            let description = ScenarioDescription::from(task.config.scenario());
+            assert!(matches!(
+                description,
+                ScenarioDescription::SnmpGet { target, .. }
+                    | ScenarioDescription::SnmpSet { target, .. }
+                    if target == "127.0.0.1:161"
+            ));
         }
     }
 
@@ -643,8 +649,11 @@ tasks:
             ),
         ] {
             let tasks = load_from_yaml(&task_yaml(mode, "100ms")).unwrap().tasks;
-            let spec = tasks[0].config.scenario();
-            assert_eq!(spec.schedule(), expected);
+            let description = ScenarioDescription::from(tasks[0].config.scenario());
+            assert!(matches!(
+                description,
+                ScenarioDescription::SnmpGet { schedule, .. } if schedule == expected
+            ));
         }
     }
 

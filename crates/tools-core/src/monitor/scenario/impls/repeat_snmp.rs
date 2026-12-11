@@ -4,39 +4,44 @@ use std::panic::AssertUnwindSafe;
 
 use async_trait::async_trait;
 use futures_util::FutureExt;
-use tokio::{sync::watch, time::Instant};
+use tokio::{
+    sync::watch,
+    time::{Duration, Instant},
+};
 
 use crate::{
-    polling::{AttemptConfig, AttemptError, PollDetails, Pollable},
+    polling::{AttemptConfig, AttemptError, PollDetails, PollReport, Pollable},
     snmp::{PreparedGet, PreparedSet, ScenarioError, SnmpError, SnmpGetSample, SnmpRequestOptions},
 };
 
 use crate::monitor::scenario::{
-    PanicStage, PollSchedule, ScenarioBuildError, ScenarioExecution, ScenarioExit, ScenarioOutcome,
-    ScheduledScenario, prepare,
+    PanicStage, PollSchedule, ScenarioBuildError, ScenarioExecution, ScenarioExecutionError,
+    ScenarioExit, ScenarioOutcome, prepare,
     runtime::{
-        Operations, RunBudget, RunMode, ScenarioContext, ScenarioUpdate, UpdateData,
-        classify_error, fatal_request_error, panic_message, transport_timeout,
+        Operations, RunBudget, RunMode, ScenarioContext, ScenarioUpdate, UpdateData, panic_message,
         wait_for_next_operation,
     },
     schedule::PollTimer,
+    spec::SnmpPoll,
 };
 use crate::monitor::{OperationReport, channel::ChannelSender};
 
 pub(in crate::monitor::scenario) async fn run<M: From<ScenarioUpdate> + Send>(
-    spec: ScheduledScenario,
+    poll: SnmpPoll,
     context: ScenarioContext,
     budget: RunBudget,
     reports: &ChannelSender<M>,
     mode_rx: watch::Receiver<RunMode>,
 ) -> ScenarioExit {
-    let ScheduledScenario {
+    let SnmpPoll {
         plan,
         schedule,
         attempt,
-    } = spec;
+    } = poll;
+    let transport_timeout = attempt.timeout().saturating_add(Duration::from_secs(1));
+    let preparation_timeout = transport_timeout.saturating_mul(2);
     let options = SnmpRequestOptions {
-        timeout: transport_timeout(&attempt),
+        timeout: transport_timeout,
     };
     let preparation = async {
         plan.prepare(options).await.map_err(|error| match error {
@@ -45,7 +50,7 @@ pub(in crate::monitor::scenario) async fn run<M: From<ScenarioUpdate> + Send>(
             error => ScenarioBuildError::Other(error.to_string()),
         })
     };
-    let prepared = match prepare::run(context, &attempt, preparation).await {
+    let prepared = match prepare::run(context, preparation_timeout, preparation).await {
         Ok(prepared) => prepared,
         Err(error) => return ScenarioExit::build_failed(error),
     };
@@ -139,6 +144,22 @@ impl<M: From<ScenarioUpdate> + Send> ScheduledRun<'_, M> {
         }
         ScenarioExit::Cancelled
     }
+}
+
+fn classify_error(error: SnmpError) -> AttemptError<SnmpError> {
+    match error {
+        SnmpError::Network { .. } | SnmpError::Timeout { .. } => AttemptError::Retryable(error),
+        _ => AttemptError::NonRetryable(error),
+    }
+}
+
+/// An error response from the device is a negative result of the request.
+fn fatal_request_error<T>(report: &PollReport<T, SnmpError>) -> Option<ScenarioExecutionError> {
+    report
+        .non_retryable_error()
+        .filter(|error| !matches!(error, SnmpError::Protocol { .. }))
+        .cloned()
+        .map(ScenarioExecutionError::from)
 }
 
 #[async_trait]

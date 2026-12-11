@@ -7,7 +7,8 @@ use std::{num::NonZeroU64, time::Duration};
 
 use tools_core::{
     monitor::{
-        EventData, Monitor, PollSchedule, RunLimit, ScheduledScenario, TaskConfig, TaskStatus,
+        EventData, Monitor, PollSchedule, RunLimit, ScenarioKind, ScheduledScenario, TaskConfig,
+        TaskStatus,
     },
     polling::AttemptConfig,
     snmp::ScenarioSpec,
@@ -15,6 +16,8 @@ use tools_core::{
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    println!("Available Monitor scenarios: {:?}", ScenarioKind::ALL);
+
     // 1. Describe one task: a repeating SNMP GET of a single OID.
     let request = ScenarioSpec::get("127.0.0.1", "public", ["1.3.6.1.2.1.1.1.0"]);
     let scenario = ScheduledScenario::snmp(
@@ -22,6 +25,7 @@ async fn main() -> anyhow::Result<()> {
         PollSchedule::fixed_delay(Duration::from_secs(1))?,
         AttemptConfig::try_new(Duration::from_millis(500), 2, Duration::from_millis(100))?,
     )?;
+    println!("Selected scenario: {:?}", scenario.kind());
     let task = TaskConfig::try_new("sysDescr".to_string(), scenario, 3)?;
 
     // 2. Register the task and subscribe before starting to observe startup events.

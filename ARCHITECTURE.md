@@ -99,9 +99,10 @@ errors are available in the item's `decode_error` alongside the raw value.
 Custom value parsers use `ParseError::new` to report a diagnostic.
 
 `monitor::ScheduledScenario::snmp` takes a `snmp::ScenarioPlan` for GET or SET
-and adds the schedule and attempt policy. Monitor reads the configured operation
-through `ScenarioPlan::description`, which omits communities and decoder callbacks.
-Each worker calls `ScenarioPlan::prepare` with a preparation deadline and reuses
+and binds it to a built-in periodic scenario. The schedule and attempt policy
+belong to that SNMP implementation. Its task description uses
+`ScenarioPlan::description`, which omits communities and decoder callbacks.
+Each SNMP worker calls `ScenarioPlan::prepare` with a preparation deadline and reuses
 `PreparedScenario::as_get` or `as_set` for scheduled attempts. Successful
 preparation sends `Built` internally. The orchestrator publishes `ScenarioReady`
 for the active generation before publishing the first scheduled operation's
@@ -200,7 +201,11 @@ prints the summary and destination to stderr.
 The Monitor is an embedded asynchronous service in `tools_core::monitor`. It
 helps traffic engineers test and operate traffic controllers and other roadside
 network devices by running configurable scenarios and exposing their state and
-results. The implemented scenarios send repeated SNMP GET or SET requests.
+results. `ScenarioKind::ALL` lists the built-in catalog entries. It contains
+periodic SNMP GET and SET. `ScheduledScenario::kind` and
+`ScenarioDescription::kind` identify the entry used by a task. A
+`ScheduledScenario` holds validated parameters for the selected implementation,
+and `TaskConfig` assigns it to a task.
 The CLI hosts the service through `tctl poll`, loads its configuration, and
 displays live results. The `tctl --version` option reports the CLI package
 version. [Monitor API](crates/tools-core/src/monitor/mod.rs) ·
@@ -279,14 +284,15 @@ admission limit. A closed channel or a dropped reply returns
 | [Orchestrator](crates/tools-core/src/monitor/runtime/orchestrator/actor.rs) | Owns the task registry. Processes commands and scenario reports through one FIFO with admission control for requests, spawns workers and timers, publishes events, and replies to commands. |
 | [Task lifecycle](crates/tools-core/src/monitor/runtime/orchestrator/entry.rs) | Applies commands and reports for one task, checks worker generations, and decides when to restart. Its internal state distinguishes a paused live worker from a paused task that needs a new worker on resume. |
 | [Task model](crates/tools-core/src/monitor/task/mod.rs) | Defines task configuration, lifecycle types, results, metrics, and local history. A configured task selects a scenario. |
-| [Scenario execution](crates/tools-core/src/monitor/scenario/mod.rs) | Prepares requests, schedules and performs device operations, and reports progress and results to the orchestrator. |
+| [Scenario catalog](crates/tools-core/src/monitor/scenario/spec.rs) | Lists supported kinds and holds the validated configuration of the selected implementation. |
+| [Scenario execution](crates/tools-core/src/monitor/scenario/runtime.rs) | Dispatches the selected scenario and supervises its cancellation. The SNMP implementation prepares requests, schedules attempts and operations, and reports progress and results. |
 | [Events](crates/tools-core/src/monitor/event.rs) and [snapshots](crates/tools-core/src/monitor/snapshot.rs) | Give consumers the stream of changes and the current state of the Monitor, respectively. |
 
 ```mermaid
 flowchart LR
     Host[Host application] -->|commands| Queue[FIFO]
     Queue --> Actor[Orchestrator]
-    Actor -->|starts and manages| Scenario[Scenario]
+    Actor -->|starts and manages| Scenario[Selected scenario]
     Scenario -->|updates and exit reports| Queue
     Scenario --> Polling[Polling and retries]
     Polling --> SNMP[SNMP client]

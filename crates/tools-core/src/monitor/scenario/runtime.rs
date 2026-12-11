@@ -1,22 +1,18 @@
 use std::panic::AssertUnwindSafe;
 
 use futures_util::FutureExt;
-use tokio::{
-    sync::watch,
-    time::{Duration, Instant},
-};
+use tokio::{sync::watch, time::Instant};
 
 use crate::{
     monitor::{
         OperationContext, OperationId, RunLimit, SpecRevision, channel::ChannelSender, task::TaskId,
     },
-    polling::{AttemptConfig, AttemptError, PollProgress, PollReport, Pollable, poll_observed},
-    snmp::SnmpError,
+    polling::{AttemptConfig, PollProgress, PollReport, Pollable, poll_observed},
 };
 
 use super::{
     Generation, ScenarioBuildError, ScenarioExecution, ScenarioExecutionError, ScheduledScenario,
-    schedule::PollTimer,
+    impls::repeat_snmp, schedule::PollTimer, spec::ScenarioImplementation,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -102,7 +98,13 @@ pub(in crate::monitor) async fn execute<M: From<ScenarioUpdate> + Send>(
     stop: impl std::future::Future<Output = ()>,
 ) -> ScenarioExit {
     let ScenarioChannels { reports, mode } = channels;
-    let execution = super::impls::repeat_snmp::run(spec, context, budget, &reports, mode);
+    let execution = async {
+        match spec.implementation {
+            ScenarioImplementation::SnmpGet(poll) | ScenarioImplementation::SnmpSet(poll) => {
+                repeat_snmp::run(poll, context, budget, &reports, mode).await
+            }
+        }
+    };
     tokio::select! {
         biased;
         () = stop => ScenarioExit::Cancelled,
@@ -226,32 +228,6 @@ impl<M: From<ScenarioUpdate>> Operations<M> {
     }
 }
 
-pub(super) fn transport_timeout(attempt: &AttemptConfig) -> Duration {
-    attempt.timeout().saturating_add(Duration::from_secs(1))
-}
-
-pub(super) fn build_timeout(attempt: &AttemptConfig) -> Duration {
-    transport_timeout(attempt).saturating_mul(2)
-}
-
-pub(super) fn classify_error(error: SnmpError) -> AttemptError<SnmpError> {
-    match error {
-        SnmpError::Network { .. } | SnmpError::Timeout { .. } => AttemptError::Retryable(error),
-        _ => AttemptError::NonRetryable(error),
-    }
-}
-
-/// An error response from the device is a negative result of the request.
-pub(super) fn fatal_request_error<T>(
-    report: &PollReport<T, SnmpError>,
-) -> Option<ScenarioExecutionError> {
-    report
-        .non_retryable_error()
-        .filter(|error| !matches!(error, SnmpError::Protocol { .. }))
-        .cloned()
-        .map(ScenarioExecutionError::from)
-}
-
 pub(super) fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
     panic
         .downcast_ref::<&str>()
@@ -265,10 +241,16 @@ mod tests {
     use std::{collections::VecDeque, sync::Mutex};
 
     use async_trait::async_trait;
-    use tokio::{sync::mpsc, time::sleep};
+    use tokio::{
+        sync::mpsc,
+        time::{Duration, sleep},
+    };
 
     use super::*;
-    use crate::polling::{AttemptOutcome, PollOutcome};
+    use crate::{
+        polling::{AttemptError, AttemptOutcome, PollOutcome},
+        snmp::SnmpError,
+    };
 
     struct Step {
         elapsed: Duration,
