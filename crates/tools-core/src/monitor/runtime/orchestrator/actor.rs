@@ -1,3 +1,5 @@
+use std::future::Future;
+
 use chrono::Utc;
 use tokio::{
     sync::{broadcast, mpsc, oneshot, watch},
@@ -7,27 +9,17 @@ use tokio::{
 use tracing::Instrument;
 
 use super::{
-    super::{
-        command::Command,
-        event_output::log_event,
-        restart_policy::{
-            EXECUTION_FAILURE_LIMIT, EXECUTION_RECOVERY_RUNS, EXECUTION_RESTART_DELAY,
-        },
-    },
-    entry::{Entry, Execution, LiveRun},
+    super::{command::Command, event_output::log_event},
+    entry::{Launch, LiveRun},
     queue_pressure::QueuePressure,
     task_registry::TaskRegistry,
 };
 use crate::monitor::{
-    EventData, EventMeta, Generation, MonitorCommandError, MonitorEvent, MonitorHandle, MonitorId,
-    MonitorSnapshot, MonitorSubscription, OperationFinished, RestartPlan, RestartPolicy, RunLimit,
-    ScenarioExecution, ScenarioFailure, TaskCommandKind, TaskConfig, TaskDescription, TaskId,
-    TaskStatus, TaskTransitionCause,
+    EventData, EventMeta, MonitorCommandError, MonitorEvent, MonitorHandle, MonitorId,
+    MonitorSnapshot, MonitorSubscription, RestartPolicy, RunLimit, TaskCommandKind, TaskConfig,
+    TaskId, TaskTransitionCause,
     channel::ChannelSender,
-    scenario::{
-        RunBudget, RunMode, ScenarioChannels, ScenarioContext, ScenarioExit, ScenarioUpdate,
-        UpdateData, execute,
-    },
+    scenario::{RunMode, ScenarioChannels, ScenarioContext, ScenarioExit, ScenarioUpdate, execute},
 };
 
 pub(super) enum Message {
@@ -125,7 +117,7 @@ impl Orchestrator {
                     .tasks
                     .entries
                     .values()
-                    .all(|entry| !matches!(entry.execution, Execution::Live(_)))
+                    .all(|entry| !entry.has_live_worker())
             {
                 break;
             }
@@ -164,8 +156,8 @@ impl Orchestrator {
             task_id: id,
             seq: self.seq,
             at: Utc::now(),
-            generation: entry.generation.unwrap_or(Generation::first()),
-            revision: entry.task.revision(),
+            generation: entry.generation(),
+            revision: entry.revision(),
         };
         self.seq += 1;
         let event = MonitorEvent { metadata, data };
@@ -174,46 +166,27 @@ impl Orchestrator {
     }
 
     fn registered(&mut self, id: TaskId) {
-        let description = TaskDescription::from(self.tasks.entries[&id].task.config());
+        let description = self.tasks.entries[&id].description();
         self.publish(id, EventData::TaskRegistered(Box::new(description)));
     }
 
-    fn transition(
-        &mut self,
-        id: TaskId,
-        status: TaskStatus,
-        cause: TaskTransitionCause,
-        plan: Option<RestartPlan>,
-    ) {
-        if let Some(event) = self
-            .tasks
-            .entries
-            .get_mut(&id)
-            .expect("registered task")
-            .transition(status, cause, plan)
-        {
-            self.publish(id, event);
+    fn publish_if_present(&mut self, id: TaskId, data: Option<EventData>) {
+        if let Some(data) = data {
+            self.publish(id, data);
         }
-    }
-
-    fn entry(&mut self, id: TaskId) -> Result<&mut Entry, MonitorCommandError> {
-        self.tasks
-            .entries
-            .get_mut(&id)
-            .ok_or(MonitorCommandError::TaskNotFound(id))
     }
 
     fn command(&mut self, command: Command) {
-        if let Some(id) = task_id(&command)
+        let command = if let Some(id) = task_id(&command)
             && let Some(entry) = self.tasks.entries.get_mut(&id)
-            && let Execution::Live(run) = &mut entry.execution
-            && (run.is_closing()
-                || matches!(command, Command::StopTask { .. } | Command::RemoveTask { .. }))
         {
-            run.cancel();
-            run.pending.push(command);
-            return;
-        }
+            let Some(command) = entry.defer_command(command) else {
+                return;
+            };
+            command
+        } else {
+            command
+        };
         match command {
             Command::RegisterTask { config, reply } => {
                 let _ = reply.send(self.register_task(config));
@@ -256,7 +229,7 @@ impl Orchestrator {
                         .entries
                         .remove(&task_id)
                         .expect("registered task")
-                        .cancel_timer();
+                        .remove();
                     Ok(())
                 } else {
                     Err(MonitorCommandError::TaskNotFound(task_id))
@@ -285,11 +258,13 @@ impl Orchestrator {
                 generation,
                 attempt,
             } => {
-                if self.tasks.entries.get(&task_id).is_some_and(|entry| {
-                    entry.generation == Some(generation)
-                        && matches!(entry.execution, Execution::Backoff(_))
-                }) {
-                    self.launch(task_id, TaskTransitionCause::RestartDue { attempt });
+                if let Some(entry) = self.tasks.entries.get_mut(&task_id) {
+                    let event = entry.restart_due(
+                        generation,
+                        attempt,
+                        scenario_launcher(&mut self.workers, &self.tx),
+                    );
+                    self.publish_if_present(task_id, event);
                 }
             }
             Command::Shutdown { reply } => {
@@ -311,12 +286,8 @@ impl Orchestrator {
 
     fn stop_for_shutdown(&mut self, id: TaskId) {
         if let Some(entry) = self.tasks.entries.get_mut(&id) {
-            if let Execution::Live(run) = &mut entry.execution {
-                run.cancel();
-            } else {
-                self.stop(id, TaskTransitionCause::Shutdown)
-                    .expect("registered task");
-            }
+            let event = entry.stop(TaskTransitionCause::Shutdown);
+            self.publish_if_present(id, event);
         }
     }
 
@@ -327,16 +298,8 @@ impl Orchestrator {
     }
 
     fn update_config(&mut self, id: TaskId, spec: TaskConfig) -> Result<(), MonitorCommandError> {
-        let entry = self.entry(id)?;
-        if !entry.can_start() {
-            return Err(MonitorCommandError::TaskUpdateWhileRunning {
-                task_id: id,
-                status: entry.status(),
-            });
-        }
-        entry.task.update_config(spec);
-        let description = TaskDescription::from(entry.task.config());
-        self.publish(id, EventData::TaskConfigurationChanged(Box::new(description)));
+        let event = self.tasks.entry_mut(id)?.update_config(spec)?;
+        self.publish(id, event);
         Ok(())
     }
 
@@ -346,144 +309,36 @@ impl Orchestrator {
         limit: RunLimit,
         cause: TaskTransitionCause,
     ) -> Result<(), MonitorCommandError> {
-        let entry = self.entry(id)?;
-        if !entry.can_start() {
-            return if entry.task.run_limit() == Some(limit) {
-                Ok(())
-            } else {
-                Err(MonitorCommandError::TaskAlreadyRunning(id))
-            };
-        }
-        entry.task.begin_run(limit);
-        entry.desired = RunMode::Running;
-        entry.last_failure = None;
-        entry.preparation_failures = 0;
-        entry.execution_failures = 0;
-        self.launch(id, cause);
+        let event = self.tasks.entry_mut(id)?.start(
+            limit,
+            cause,
+            scenario_launcher(&mut self.workers, &self.tx),
+        )?;
+        self.publish_if_present(id, event);
         Ok(())
     }
 
-    fn launch(&mut self, id: TaskId, cause: TaskTransitionCause) {
-        let entry = self.tasks.entries.get_mut(&id).expect("registered task");
-        let generation = entry
-            .generation
-            .map_or(Generation::first(), Generation::next);
-        let context = ScenarioContext {
-            task_id: id,
-            generation,
-            revision: entry.task.revision(),
-        };
-        entry.completed_runs_at_launch = entry.task.completed_runs();
-        let budget = RunBudget::new(
-            entry.task.run_limit().expect("started task"),
-            entry.completed_runs_at_launch,
-        );
-        let (mode, rx) = watch::channel(entry.desired);
-        let spec = entry.task.config().scenario().clone();
-        let channels = ScenarioChannels {
-            reports: self.tx.clone(),
-            mode: rx,
-        };
-        entry.generation = Some(generation);
-        entry.execution = Execution::Live(Box::new(LiveRun::spawn(
-            &mut self.workers,
-            self.tx.clone(),
-            context,
-            mode,
-            move |cancel| {
-                execute(spec, context, budget, channels, async move {
-                    let _ = cancel.await;
-                })
-            },
-        )));
-        self.transition(id, TaskStatus::Preparing, cause, None);
-    }
-
     fn mode(&mut self, id: TaskId, mode: RunMode) -> Result<(), MonitorCommandError> {
-        let entry = self.entry(id)?;
-        if entry.can_start() {
-            return Ok(());
-        }
-        entry.desired = mode;
-        if let Execution::Live(run) = &entry.execution {
-            run.mode.send_if_modified(|current| {
-                let changed = *current != mode;
-                *current = mode;
-                changed
-            });
-        } else if mode == RunMode::Paused {
-            entry.cancel_timer();
-            self.transition(
-                id,
-                TaskStatus::Paused,
-                TaskTransitionCause::Command(TaskCommandKind::Pause),
-                None,
-            );
-        } else if entry.status() == TaskStatus::Paused {
-            entry.preparation_failures = 0;
-            self.launch(id, TaskTransitionCause::Command(TaskCommandKind::Resume));
-        }
+        let event = self
+            .tasks
+            .entry_mut(id)?
+            .request_mode(mode, scenario_launcher(&mut self.workers, &self.tx));
+        self.publish_if_present(id, event);
         Ok(())
     }
 
     fn stop(&mut self, id: TaskId, cause: TaskTransitionCause) -> Result<(), MonitorCommandError> {
-        let entry = self.entry(id)?;
-        if !entry.can_start() {
-            entry.cancel_timer();
-            entry.preparation_failures = 0;
-            self.transition(id, TaskStatus::Stopped, cause, None);
-        }
+        let event = self.tasks.entry_mut(id)?.stop(cause);
+        self.publish_if_present(id, event);
         Ok(())
     }
 
     fn update_from_scenario(&mut self, update: ScenarioUpdate) {
         let id = update.task_id;
-        let Some(entry) = self.tasks.entries.get_mut(&id) else {
-            return;
-        };
-        if !entry.is_live(update.generation) {
-            return;
+        if let Some(entry) = self.tasks.entries.get_mut(&id) {
+            let event = entry.update(update.generation, update.data);
+            self.publish_if_present(id, event);
         }
-        match update.data {
-            UpdateData::Built => {
-                entry.preparation_failures = 0;
-                entry.last_failure = None;
-                self.transition(id, TaskStatus::Active, TaskTransitionCause::ScenarioReady, None);
-            }
-            UpdateData::OperationStarted(operation) => {
-                self.publish(id, EventData::OperationStarted(operation))
-            }
-            UpdateData::RunFinished(execution) => self.record(id, execution, true),
-            UpdateData::Paused => self.transition(
-                id,
-                TaskStatus::Paused,
-                TaskTransitionCause::Command(TaskCommandKind::Pause),
-                None,
-            ),
-            UpdateData::Resumed => self.transition(
-                id,
-                TaskStatus::Active,
-                TaskTransitionCause::Command(TaskCommandKind::Resume),
-                None,
-            ),
-        }
-    }
-
-    fn record(&mut self, id: TaskId, execution: ScenarioExecution, counted: bool) {
-        let finished = OperationFinished::from_execution(&execution);
-        let entry = self.tasks.entries.get_mut(&id).expect("registered task");
-        if counted {
-            entry.task.apply_execution(execution);
-            entry.task.record_completed_run();
-            entry.last_failure = None;
-            let runs_in_generation = entry.task.completed_runs() - entry.completed_runs_at_launch;
-            if runs_in_generation >= EXECUTION_RECOVERY_RUNS {
-                entry.execution_failures = 0;
-            }
-        } else {
-            entry.task.store_execution(execution);
-        }
-        self.publish(id, EventData::OperationFinished(finished));
     }
 
     fn exited(&mut self, context: ScenarioContext, exit: ScenarioExit) {
@@ -491,40 +346,27 @@ impl Orchestrator {
         let Some(entry) = self.tasks.entries.get_mut(&id) else {
             return;
         };
-        if !entry.is_live(context.generation) {
-            return;
-        }
-        let Execution::Live(run) = std::mem::take(&mut entry.execution) else {
-            unreachable!()
-        };
-        let closing = run.is_closing();
-        match exit {
-            ScenarioExit::Completed(last_run) => {
-                if let Some(execution) = last_run {
-                    self.record(id, execution, true);
-                }
-                let task = &self.tasks.entries[&id].task;
-                let cause = match task.run_limit() {
-                    Some(RunLimit::Runs(limit)) if task.completed_runs() == limit.get() => {
-                        TaskTransitionCause::LimitReached { limit: limit.get() }
+        let Some(outcome) =
+            entry.exited(context.generation, exit, &self.restart, |deadline, attempt| {
+                let tx = self.tx.clone();
+                self.workers.spawn(
+                    async move {
+                        sleep_until(deadline).await;
+                        let _ = tx.send(Command::Respawn {
+                            task_id: id,
+                            generation: context.generation,
+                            attempt,
+                        });
                     }
-                    _ => TaskTransitionCause::ScenarioCompleted,
-                };
-                self.transition(id, TaskStatus::Completed, cause, None);
-            }
-            ScenarioExit::PreparationFailed(error) => {
-                self.failure(id, ScenarioFailure::Preparation(*error), closing)
-            }
-            ScenarioExit::ExecutionFailed(error, execution) => {
-                self.record(id, execution, false);
-                self.failure(id, ScenarioFailure::Execution(*error), closing);
-            }
-            ScenarioExit::Panicked { stage, reason } => {
-                self.failure(id, ScenarioFailure::Panicked { stage, reason }, closing)
-            }
-            ScenarioExit::Cancelled => {}
-        }
-        for command in run.pending {
+                    .in_current_span(),
+                )
+            })
+        else {
+            return;
+        };
+        self.publish_if_present(id, outcome.operation_finished);
+        self.publish_if_present(id, outcome.transition);
+        for command in outcome.pending {
             if self.stopping
                 && !matches!(command, Command::StopTask { .. } | Command::RemoveTask { .. })
             {
@@ -536,53 +378,49 @@ impl Orchestrator {
             self.stop_for_shutdown(id);
         }
     }
+}
 
-    fn failure(&mut self, id: TaskId, failure: ScenarioFailure, closing: bool) {
-        let entry = self.tasks.entries.get_mut(&id).expect("registered task");
-        entry.last_failure = Some(failure.clone());
-        if closing {
-            return;
-        }
-        let cause = TaskTransitionCause::Failure(Box::new(failure));
-        let (attempt, delay) = if entry.status() == TaskStatus::Preparing {
-            entry.preparation_failures = entry.preparation_failures.saturating_add(1);
-            let attempt = entry.preparation_failures;
-            (attempt, self.restart.delay(attempt))
-        } else {
-            entry.execution_failures += 1;
-            let attempt = entry.execution_failures;
-            if attempt >= EXECUTION_FAILURE_LIMIT {
-                self.transition(id, TaskStatus::Failed, cause, None);
-                return;
-            }
-            (attempt, EXECUTION_RESTART_DELAY)
+fn scenario_launcher<'a>(
+    workers: &'a mut JoinSet<()>,
+    tx: &'a ChannelSender<QueuedMessage>,
+) -> impl FnOnce(Launch) -> LiveRun + 'a {
+    move |Launch {
+              context,
+              scenario,
+              budget,
+          }| {
+        let (mode, rx) = watch::channel(RunMode::Running);
+        let channels = ScenarioChannels {
+            reports: tx.clone(),
+            mode: rx,
         };
-        if entry.desired == RunMode::Paused {
-            self.transition(id, TaskStatus::Paused, cause, None);
-            return;
-        }
-        let deadline = Instant::now() + delay;
-        let plan = RestartPlan {
-            attempt,
-            scheduled_at: Utc::now() + delay,
-        };
-        let generation = entry.generation.expect("failed run");
-        let tx = self.tx.clone();
-        entry.execution = Execution::Backoff(
-            self.workers.spawn(
-                async move {
-                    sleep_until(deadline).await;
-                    let _ = tx.send(Command::Respawn {
-                        task_id: id,
-                        generation,
-                        attempt,
-                    });
-                }
-                .in_current_span(),
-            ),
-        );
-        self.transition(id, TaskStatus::Restarting, cause, Some(plan));
+        spawn_worker(workers, tx.clone(), context, mode, move |cancel| {
+            execute(scenario, context, budget, channels, async move {
+                let _ = cancel.await;
+            })
+        })
     }
+}
+
+/// Posts the exit only after dropping the scenario future, including on cancellation.
+fn spawn_worker<F: Future<Output = ScenarioExit> + Send + 'static>(
+    workers: &mut JoinSet<()>,
+    tx: ChannelSender<QueuedMessage>,
+    context: ScenarioContext,
+    mode: watch::Sender<RunMode>,
+    execute: impl FnOnce(oneshot::Receiver<()>) -> F,
+) -> LiveRun {
+    let (cancel, stop) = oneshot::channel();
+    let future = execute(stop);
+    let span = tracing::info_span!("scenario", task_id = %context.task_id, generation = ?context.generation, revision = context.revision.0);
+    workers.spawn(
+        async move {
+            let outcome = future.await;
+            let _ = tx.send(Message::Exited(context, outcome));
+        }
+        .instrument(span),
+    );
+    LiveRun::new(mode, cancel)
 }
 
 fn task_id(command: &Command) -> Option<TaskId> {
@@ -607,9 +445,10 @@ mod tests {
     use super::*;
     use crate::{
         monitor::{
-            Monitor, OperationCompletion, OperationContext, OperationId, OperationReport,
-            PollSchedule, ScenarioBuildError, ScenarioExecutionError, ScenarioOutcome,
-            ScheduledScenario, runtime::app::DEFAULT_ORDERED_QUEUE_CAPACITY,
+            Generation, Monitor, OperationCompletion, OperationContext, OperationId,
+            OperationReport, PollSchedule, ScenarioBuildError, ScenarioExecution,
+            ScenarioExecutionError, ScenarioFailure, ScenarioOutcome, ScheduledScenario,
+            TaskStatus, runtime::app::DEFAULT_ORDERED_QUEUE_CAPACITY, scenario::UpdateData,
         },
         polling::{AttemptConfig, AttemptOutcome, PollOutcome},
         snmp::{ScenarioSpec, SnmpError},
@@ -647,33 +486,34 @@ mod tests {
     fn controlled(limit: RunLimit) -> ControlledRun {
         let (mut actor, handle) = empty_orchestrator();
         let id = actor.tasks.register(config());
-        let entry = actor.tasks.entries.get_mut(&id).unwrap();
-        entry.task.begin_run(limit);
-        let generation = Generation::first();
-        let context = ScenarioContext {
-            task_id: id,
-            generation,
-            revision: entry.task.revision(),
-        };
         let (finish, outcome) = oneshot::channel();
         let (lifetime, dropped) = oneshot::channel();
         let (mode, _rx) = watch::channel(RunMode::Running);
-        entry.generation = Some(generation);
-        entry.execution = Execution::Live(Box::new(LiveRun::spawn(
-            &mut actor.workers,
-            actor.tx.clone(),
-            context,
-            mode,
-            move |stop| async move {
-                let _lifetime = lifetime;
-                tokio::select! {
-                    biased;
-                    _ = stop => ScenarioExit::Cancelled,
-                    result = outcome => result.expect("test sets the scenario outcome"),
-                }
-            },
-        )));
-        actor.transition(id, TaskStatus::Preparing, TaskTransitionCause::InitialStart, None);
+        let mut context = None;
+        let event = actor
+            .tasks
+            .entry_mut(id)
+            .unwrap()
+            .start(limit, TaskTransitionCause::InitialStart, |launch| {
+                context = Some(launch.context);
+                spawn_worker(
+                    &mut actor.workers,
+                    actor.tx.clone(),
+                    launch.context,
+                    mode,
+                    move |stop| async move {
+                        let _lifetime = lifetime;
+                        tokio::select! {
+                            biased;
+                            _ = stop => ScenarioExit::Cancelled,
+                            result = outcome => result.expect("test sets the scenario outcome"),
+                        }
+                    },
+                )
+            })
+            .unwrap();
+        actor.publish_if_present(id, event);
+        let context = context.unwrap();
         ControlledRun {
             actor,
             handle,
@@ -681,6 +521,12 @@ mod tests {
             finish,
             dropped,
         }
+    }
+
+    fn assert_live_generation(actor: &Orchestrator, id: TaskId, generation: Generation) {
+        let entry = &actor.tasks.entries[&id];
+        assert!(entry.has_live_worker());
+        assert_eq!(entry.generation(), generation);
     }
 
     fn operation_report_fixture() -> OperationReport {
@@ -705,40 +551,6 @@ mod tests {
             .unwrap()
             .unwrap();
         actor.handle_message(message);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn panic_before_built_uses_preparation_backoff() {
-        let ControlledRun {
-            mut actor,
-            context,
-            finish,
-            ..
-        } = controlled(RunLimit::Unlimited);
-        let entry = actor.tasks.entries.get_mut(&context.task_id).unwrap();
-        entry.preparation_failures = 1;
-        entry.execution_failures = 2;
-
-        assert!(
-            finish
-                .send(ScenarioExit::Panicked {
-                    stage: crate::monitor::PanicStage::Runtime,
-                    reason: "preparation panic".to_owned(),
-                })
-                .is_ok()
-        );
-        next(&mut actor).await;
-
-        let entry = &actor.tasks.entries[&context.task_id];
-        assert_eq!(entry.preparation_failures, 2);
-        assert_eq!(entry.execution_failures, 2);
-        let transition = entry.snapshot().last_transition.unwrap();
-        assert_eq!(transition.current, TaskStatus::Restarting);
-        assert_eq!(transition.restart.unwrap().attempt, 2);
-        let timer = tokio::time::timeout(Duration::from_millis(1500), actor.rx.recv()).await;
-        assert!(timer.is_err());
-        next(&mut actor).await;
-        assert!(actor.tasks.entries[&context.task_id].is_live(context.generation.next()));
     }
 
     #[tokio::test(start_paused = true)]
@@ -773,7 +585,7 @@ mod tests {
         assert!(poll!(&mut resume).is_pending());
         next(&mut actor).await;
         resume.await.unwrap();
-        assert!(actor.tasks.entries[&id].is_live(context.generation.next()));
+        assert_live_generation(&actor, id, context.generation.next());
     }
 
     #[tokio::test]
@@ -821,7 +633,11 @@ mod tests {
             generation: context.generation,
             data: UpdateData::Built,
         });
-        actor.record(context.task_id, execution(context), true);
+        actor.update_from_scenario(ScenarioUpdate {
+            task_id: context.task_id,
+            generation: context.generation,
+            data: UpdateData::RunFinished(execution(context)),
+        });
         let before = actor.snapshot().tasks.remove(0);
         let mut events = handle.subscribe();
         let mut failed_report = operation_report_fixture();
@@ -857,9 +673,9 @@ mod tests {
         assert!(matches!(
             events.try_recv().unwrap().data, EventData::TaskStateChanged(change)
                 if change.current == TaskStatus::Restarting
+                    && change.restart.unwrap().attempt == 1
         ));
         let view = actor.snapshot().tasks.remove(0);
-        assert_eq!(actor.tasks.entries[&context.task_id].execution_failures, 1);
         assert_eq!(view.completed_runs, 1);
         assert_eq!(view.metrics, before.metrics);
         let result = view.result.as_ref().unwrap();
@@ -1072,7 +888,7 @@ mod tests {
                 .is_ok()
         );
         next(&mut actor).await;
-        assert_eq!(actor.tasks.entries[&id].status(), TaskStatus::Restarting);
+        assert_eq!(actor.tasks.entries[&id].snapshot().status, TaskStatus::Restarting);
         let timer = actor.rx.recv().await.unwrap();
         assert!(
             matches!(&timer.message, Message::Command(command) if matches!(**command, Command::Respawn { .. }))
@@ -1085,9 +901,9 @@ mod tests {
         next(&mut actor).await;
         pause.await.unwrap();
         resume.await.unwrap();
-        assert!(actor.tasks.entries[&id].is_live(context.generation.next()));
+        assert_live_generation(&actor, id, context.generation.next());
         actor.handle_message(timer);
-        assert!(actor.tasks.entries[&id].is_live(context.generation.next()));
+        assert_live_generation(&actor, id, context.generation.next());
     }
 
     #[tokio::test]
@@ -1136,7 +952,7 @@ mod tests {
             TaskTransitionCause::ScenarioCompleted
         ));
         assert_eq!(view.completed_runs, 0);
-        assert!(!actor.tasks.entries[&context.task_id].is_live(context.generation));
+        assert!(!actor.tasks.entries[&context.task_id].has_live_worker());
     }
 
     #[tokio::test]

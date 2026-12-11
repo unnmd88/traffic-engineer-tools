@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crate::monitor::{MonitorId, MonitorSnapshot, TaskConfig, TaskId};
+use crate::monitor::{MonitorCommandError, MonitorId, MonitorSnapshot, TaskConfig, TaskId};
 
 use super::entry::Entry;
 
@@ -19,6 +19,12 @@ impl Default for TaskRegistry {
 }
 
 impl TaskRegistry {
+    pub(super) fn entry_mut(&mut self, id: TaskId) -> Result<&mut Entry, MonitorCommandError> {
+        self.entries
+            .get_mut(&id)
+            .ok_or(MonitorCommandError::TaskNotFound(id))
+    }
+
     pub(in crate::monitor::runtime) fn register(&mut self, config: TaskConfig) -> TaskId {
         let id = TaskId(self.next_id);
         self.next_id += 1;

@@ -276,7 +276,8 @@ admission limit. A closed channel or a dropped reply returns
 
 | Component | Responsibility |
 |---|---|
-| [Orchestrator](crates/tools-core/src/monitor/runtime/orchestrator/actor.rs) | Owns the task registry and running scenarios. Processes commands and scenario reports through one FIFO with admission control for requests, manages task lifecycles and restarts, and publishes events. |
+| [Orchestrator](crates/tools-core/src/monitor/runtime/orchestrator/actor.rs) | Owns the task registry. Processes commands and scenario reports through one FIFO with admission control for requests, spawns workers and timers, publishes events, and replies to commands. |
+| [Task lifecycle](crates/tools-core/src/monitor/runtime/orchestrator/entry.rs) | Applies commands and reports for one task, checks worker generations, and decides when to restart. Its internal state distinguishes a paused live worker from a paused task that needs a new worker on resume. |
 | [Task model](crates/tools-core/src/monitor/task/mod.rs) | Defines task configuration, lifecycle types, results, metrics, and local history. A configured task selects a scenario. |
 | [Scenario execution](crates/tools-core/src/monitor/scenario/mod.rs) | Prepares requests, schedules and performs device operations, and reports progress and results to the orchestrator. |
 | [Events](crates/tools-core/src/monitor/event.rs) and [snapshots](crates/tools-core/src/monitor/snapshot.rs) | Give consumers the stream of changes and the current state of the Monitor, respectively. |
