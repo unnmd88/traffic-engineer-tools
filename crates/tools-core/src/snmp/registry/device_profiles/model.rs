@@ -100,8 +100,8 @@ impl DeviceProfile {
 
     /// Returns the supplied numeric OID or resolves an object name to its base OID.
     ///
-    /// To request an instance by name, supply the name to [`crate::snmp::ItemSpec::new`]
-    /// or [`crate::snmp::SnmpSetItem::new`].
+    /// To request an instance by name, supply the name to [`crate::snmp::GetItemSpec::new`]
+    /// or [`crate::snmp::SetItemSpec::new`].
     ///
     /// # Errors
     ///

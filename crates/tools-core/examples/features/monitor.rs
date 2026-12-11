@@ -8,13 +8,13 @@ use std::{num::NonZeroU64, time::Duration};
 use tools_core::{
     monitor::{EventData, Monitor, PollSchedule, RunLimit, ScenarioSpec, TaskConfig, TaskStatus},
     polling::AttemptConfig,
-    snmp::SnmpGetRequest,
+    snmp::SnmpGetRequestSpecification,
 };
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // 1. Describe one task: a repeating SNMP GET of a single OID.
-    let request = SnmpGetRequest::new("127.0.0.1", "public", ["1.3.6.1.2.1.1.1.0"]);
+    let request = SnmpGetRequestSpecification::new("127.0.0.1", "public", ["1.3.6.1.2.1.1.1.0"]);
     let scenario = ScenarioSpec::snmp_get(
         request,
         PollSchedule::fixed_delay(Duration::from_secs(1))?,

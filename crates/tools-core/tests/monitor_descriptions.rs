@@ -8,8 +8,8 @@ use tools_core::{
     },
     polling::AttemptConfig,
     snmp::{
-        BusinessValue, GetDecoder, ItemSpec, SnmpGetRequest, SnmpSetItem, SnmpSetRequest,
-        SnmpTargetInput, SnmpValue, SnmpWriteAccess,
+        BusinessValue, GetItemSpec, SetItemSpec, SnmpGetRequestSpecification,
+        SnmpSetScenarioSpecification, SnmpValue, SnmpWriteAccess, ValueDecoder,
     },
 };
 
@@ -18,12 +18,12 @@ const SET_READ_COMMUNITY: &str = "set-read-secret-sentinel";
 const SET_WRITE_COMMUNITY: &str = "set-write-secret-sentinel";
 
 fn get_task(name: &str) -> TaskConfig {
-    let mut request = SnmpGetRequest::new(
+    let mut request = SnmpGetRequestSpecification::new(
         "[2001:db8::7]:1161",
         GET_COMMUNITY,
-        [ItemSpec {
+        [GetItemSpec {
             label: Some("phase".into()),
-            ..ItemSpec::new("stage")
+            ..GetItemSpec::new("stage")
         }],
     );
     request.profile = Some("potok_ug405".into());
@@ -38,21 +38,18 @@ fn get_task(name: &str) -> TaskConfig {
 }
 
 fn set_task(name: &str) -> TaskConfig {
-    let target = SnmpTargetInput {
-        port: Some("1162".into()),
-        profile: Some("potok_ug405".into()),
-        ..SnmpTargetInput::new("127.0.0.2")
-    };
-    let request = SnmpSetRequest::try_new(
-        target,
+    let mut request = SnmpSetScenarioSpecification::new(
+        "127.0.0.2:1162",
         SnmpWriteAccess::new(SET_WRITE_COMMUNITY).with_read_community(SET_READ_COMMUNITY),
         [
-            SnmpSetItem::new("1.3.6.1.2.1.1.5.0", SnmpValue::OctetString(vec![0, 128, 255]))
-                .with_name("binary"),
-            SnmpSetItem::profile_text("operation_mode", "3"),
+            SetItemSpec {
+                label: Some("binary".into()),
+                ..SetItemSpec::new("1.3.6.1.2.1.1.5.0", SnmpValue::OctetString(vec![0, 128, 255]))
+            },
+            SetItemSpec::profile_text("operation_mode", "3"),
         ],
-    )
-    .unwrap();
+    );
+    request.profile = Some("potok_ug405".into());
     let scenario = ScenarioSpec::snmp_set(
         request,
         PollSchedule::fixed_rate(Duration::from_millis(250)).unwrap(),
@@ -220,13 +217,13 @@ async fn queued_descriptions_keep_each_revision_after_consecutive_updates_and_re
 
 #[test]
 fn task_snapshot_describes_custom_requests_and_owns_its_configuration() {
-    let request = SnmpGetRequest::new(
+    let request = SnmpGetRequestSpecification::new(
         "[2001:db8::7]:1161",
         GET_COMMUNITY,
-        [ItemSpec {
+        [GetItemSpec {
             label: Some("custom".into()),
-            decoder: GetDecoder::Custom(|_| Ok(BusinessValue::Text("parsed".to_string()))),
-            ..ItemSpec::new("1.3.6.1.4.1.999.123.0")
+            decoder: ValueDecoder::Custom(|_| Ok(BusinessValue::Text("parsed".to_string()))),
+            ..GetItemSpec::new("1.3.6.1.4.1.999.123.0")
         }],
     );
     let config = TaskConfig::try_new(

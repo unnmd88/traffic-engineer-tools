@@ -13,9 +13,9 @@ use crate::{
     monitor::{channel::ChannelSender, task::TaskId},
     polling::{AttemptConfig, AttemptOutcome, PollDetails, PollOutcome},
     snmp::{
-        GetDecoder, ItemSpec, SnmpError, SnmpGetRequest, SnmpSetItem, SnmpSetRequest,
-        SnmpTargetInput, SnmpWriteAccess, SwarcoSignalState, business_value::BusinessValue,
-        value::SnmpValue,
+        GetItemSpec, SetItemSpec, SnmpError, SnmpGetRequestSpecification,
+        SnmpSetScenarioSpecification, SnmpWriteAccess, SwarcoSignalState, ValueDecoder,
+        business_value::BusinessValue, value::SnmpValue,
     },
 };
 
@@ -83,16 +83,8 @@ impl Operation {
     }
 }
 
-fn target(peer: &UdpSocket, profile: Option<&str>) -> SnmpTargetInput {
-    SnmpTargetInput {
-        profile: profile.map(str::to_owned),
-        discover_scn: profile == Some("potok_ug405") || profile == Some("peek"),
-        ..peer.local_addr().unwrap().into()
-    }
-}
-
-fn request(peer: &UdpSocket, profile: Option<&str>, oid: &str) -> SnmpGetRequest {
-    let mut request = SnmpGetRequest::new(peer.local_addr().unwrap(), "public", [oid]);
+fn request(peer: &UdpSocket, profile: Option<&str>, oid: &str) -> SnmpGetRequestSpecification {
+    let mut request = SnmpGetRequestSpecification::new(peer.local_addr().unwrap(), "public", [oid]);
     request.profile = profile.map(str::to_owned);
     request
 }
@@ -101,23 +93,25 @@ fn set_request(
     peer: &UdpSocket,
     profile: Option<&str>,
     community_r: Option<&str>,
-) -> SnmpSetRequest {
+) -> SnmpSetScenarioSpecification {
     let item = match profile {
-        Some(_) => SnmpSetItem::profile_text("set_stage", "3"),
-        None => SnmpSetItem::typed_text("1.3.6.1.4.1.999.1.0", "integer", "42"),
+        Some(_) => SetItemSpec::profile_text("set_stage", "3"),
+        None => SetItemSpec::typed_text("1.3.6.1.4.1.999.1.0", "integer", "42"),
     };
     let access = match community_r {
         Some(read) => SnmpWriteAccess::new("private").with_read_community(read),
         None => SnmpWriteAccess::new("private"),
     };
-    SnmpSetRequest::try_new(target(peer, profile), access, [item]).unwrap()
+    let mut request = SnmpSetScenarioSpecification::new(peer.local_addr().unwrap(), access, [item]);
+    request.profile = profile.map(str::to_owned);
+    request
 }
 
 fn attempt(retries: u8) -> AttemptConfig {
     AttemptConfig::try_new(Duration::from_secs(1), retries, Duration::from_secs(1)).unwrap()
 }
 
-fn get_scenario(request: SnmpGetRequest, retries: u8) -> ScenarioSpec {
+fn get_scenario(request: SnmpGetRequestSpecification, retries: u8) -> ScenarioSpec {
     ScenarioSpec::SnmpGet(
         SnmpGetScenarioSpec::try_new(
             request,
@@ -130,7 +124,7 @@ fn get_scenario(request: SnmpGetRequest, retries: u8) -> ScenarioSpec {
     )
 }
 
-fn set_scenario(request: SnmpSetRequest, retries: u8) -> ScenarioSpec {
+fn set_scenario(request: SnmpSetScenarioSpecification, retries: u8) -> ScenarioSpec {
     ScenarioSpec::SnmpSet(
         SnmpSetScenarioSpec::try_new(
             request,
@@ -478,11 +472,14 @@ async fn peek_rejects_getnext_outside_the_column_or_with_a_malformed_index() {
         let ScenarioExit::PreparationFailed(error) = session.exit().await else {
             panic!("expected SCN discovery to fail");
         };
-        assert!(matches!(
-            error.as_ref(),
-            ScenarioBuildError::Snmp(SnmpError::ScnDiscovery { profile, oid: Some(oid), reason })
-                if profile == "peek" && oid == instance && reason.contains(expected_reason)
-        ), "{error}");
+        assert!(
+            matches!(
+                error.as_ref(),
+                ScenarioBuildError::Snmp(SnmpError::ScnDiscovery { profile, oid: Some(oid), reason })
+                    if profile == "peek" && oid == instance && reason.contains(expected_reason)
+            ),
+            "{error}"
+        );
     }
 }
 
@@ -632,11 +629,11 @@ async fn device_rejection_finishes_one_run_and_preserves_all_attempts() {
 #[tokio::test(start_paused = true)]
 async fn parser_panic_is_reported_as_execution_panic() {
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let item = ItemSpec {
-        decoder: GetDecoder::Custom(|_| panic!("test parser panic")),
-        ..ItemSpec::new("1.3.6.1.2.1.1.1.0")
+    let item = GetItemSpec {
+        decoder: ValueDecoder::Custom(|_| panic!("test parser panic")),
+        ..GetItemSpec::new("1.3.6.1.2.1.1.1.0")
     };
-    let request = SnmpGetRequest::new(peer.local_addr().unwrap(), "public", [item]);
+    let request = SnmpGetRequestSpecification::new(peer.local_addr().unwrap(), "public", [item]);
     let mut session = spawn(get_scenario(request, 0));
     assert!(matches!(session.next_update().await, Some(UpdateData::Built)));
     let (message, source) = receive(&peer).await;
@@ -845,14 +842,14 @@ async fn completed_nonfinal_operation_is_sent_before_stop_without_draining_repor
 }
 
 fn scenario_with_panicking_parser(peer: &UdpSocket) -> ScenarioSpec {
-    let item = ItemSpec {
-        decoder: GetDecoder::Custom(|value| {
+    let item = GetItemSpec {
+        decoder: ValueDecoder::Custom(|value| {
             assert!(!matches!(value, SnmpValue::Integer(2)), "invalid sample");
             Ok(BusinessValue::Integer32(1))
         }),
-        ..ItemSpec::new("1.3.6.1.2.1.1.1.0")
+        ..GetItemSpec::new("1.3.6.1.2.1.1.1.0")
     };
-    let request = SnmpGetRequest::new(peer.local_addr().unwrap(), "public", [item]);
+    let request = SnmpGetRequestSpecification::new(peer.local_addr().unwrap(), "public", [item]);
     get_scenario(request, 0)
 }
 

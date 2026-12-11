@@ -1,4 +1,4 @@
-use std::{num::NonZeroU64, path::PathBuf, time::Duration};
+use std::{net::SocketAddr, num::NonZeroU64, path::PathBuf, time::Duration};
 
 use anyhow::Context;
 use serde::{Deserialize, Deserializer, de::Error};
@@ -8,8 +8,9 @@ use tools_core::{
     monitor::{Monitor, PollSchedule, RunLimit, ScenarioSpec, ScenarioSpecError, TaskConfig},
     polling::AttemptConfig,
     snmp::{
-        DeviceProfile, GetDecoder, ItemSpec, ScnSource, SnmpGetRequest, SnmpOidInput, SnmpSetItem,
-        SnmpSetRequest, SnmpTarget, SnmpTargetInput, SnmpWriteAccess,
+        GetItemSpec, SetItemSpec, SnmpGetScenarioSpecification, SnmpInputError,
+        SnmpSetScenarioSpecification, SnmpTarget, SnmpTargetInput, SnmpWriteAccess, UtcIndexSpec,
+        ValueDecoder,
     },
 };
 
@@ -61,7 +62,7 @@ struct TaskConfigDto {
     deep_history: Option<u8>,
     attempt_config: AttemptPollTimingsDto,
     #[serde(deserialize_with = "deserialize_query")]
-    query: QueryInputDto,
+    query: QueryDto,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -104,31 +105,22 @@ enum QueryDto {
     },
 }
 
-struct QueryInputDto {
-    query: QueryDto,
-    flat_target: bool,
-}
-
-fn deserialize_query<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<QueryInputDto, D::Error> {
+fn deserialize_query<'de, D: Deserializer<'de>>(deserializer: D) -> Result<QueryDto, D::Error> {
     let mut query = Mapping::deserialize(deserializer)?;
     let mut flat = Mapping::new();
-    for key in ["host", "port", "profile", "scn", "discover_scn"] {
+    for key in ["host", "port", "profile", "scn"] {
         if let Some(value) = query.remove(key) {
             flat.insert(Value::from(key), value);
         }
     }
 
-    let flat_target = !flat.is_empty();
-    if flat_target {
+    if !flat.is_empty() {
         if query.contains_key("target") {
             return Err(D::Error::custom("use either query.target or flat target fields"));
         }
         query.insert(Value::from("target"), Value::Mapping(flat));
     }
-    let query = QueryDto::deserialize(Value::Mapping(query)).map_err(D::Error::custom)?;
-    Ok(QueryInputDto { query, flat_target })
+    QueryDto::deserialize(Value::Mapping(query)).map_err(D::Error::custom)
 }
 
 #[derive(Deserialize)]
@@ -139,7 +131,6 @@ struct TargetDto {
     port: Option<String>,
     profile: Option<String>,
     scn: Option<String>,
-    discover_scn: Option<bool>,
 }
 
 fn deserialize_port<'de, D: Deserializer<'de>>(
@@ -156,23 +147,16 @@ fn deserialize_port<'de, D: Deserializer<'de>>(
 }
 
 impl TargetDto {
-    fn into_input(self, discover_scn: bool) -> SnmpTargetInput {
-        SnmpTargetInput {
-            host: self.host,
-            port: self.port,
-            profile: self.profile,
-            discover_scn,
-            scn: self.scn,
-        }
+    fn endpoint(&self) -> Result<SocketAddr, SnmpInputError> {
+        let target = SnmpTarget::try_from(SnmpTargetInput {
+            host: self.host.clone(),
+            port: self.port.clone(),
+            profile: None,
+            discover_scn: false,
+            scn: None,
+        })?;
+        Ok(target.address())
     }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum OidAddressingDto {
-    Profile,
-    Exact,
-    WithScn,
 }
 
 #[derive(Deserialize)]
@@ -182,25 +166,22 @@ struct GetItemDto {
     name: Option<String>,
     #[serde(default)]
     with_scn: bool,
-    addressing: Option<OidAddressingDto>,
     #[serde(default)]
     raw_value: bool,
 }
 
 impl GetItemDto {
-    fn into_item(
-        self,
-        flat_target: bool,
-        profile: Option<&DeviceProfile>,
-        position: usize,
-    ) -> anyhow::Result<ItemSpec> {
-        let oid = oid_input(self.oid, self.with_scn, self.addressing, flat_target)?;
-        let mut result = oid.into_item_spec(profile, position)?;
-        result.label = self.name;
-        if self.raw_value {
-            result.decoder = GetDecoder::Raw;
+    fn into_item(self) -> GetItemSpec {
+        GetItemSpec {
+            oid: self.oid,
+            label: self.name,
+            utc_index: self.with_scn.then(UtcIndexSpec::default),
+            decoder: if self.raw_value {
+                ValueDecoder::Raw
+            } else {
+                ValueDecoder::Profile
+            },
         }
-        Ok(result)
     }
 }
 
@@ -214,36 +195,17 @@ struct SetItemDto {
     value_type: Option<String>,
     #[serde(default)]
     with_scn: bool,
-    addressing: Option<OidAddressingDto>,
 }
 
 impl SetItemDto {
-    fn into_item(self, flat_target: bool) -> anyhow::Result<SnmpSetItem> {
-        let oid = oid_input(self.oid, self.with_scn, self.addressing, flat_target)?;
-        let result = match self.value_type {
-            Some(syntax) => SnmpSetItem::typed_text(oid, syntax, self.value),
-            None => SnmpSetItem::profile_text(oid, self.value),
+    fn into_item(self) -> SetItemSpec {
+        let mut item = match self.value_type {
+            Some(syntax) => SetItemSpec::typed_text(self.oid, syntax, self.value),
+            None => SetItemSpec::profile_text(self.oid, self.value),
         };
-        Ok(match self.name {
-            Some(name) => result.with_name(name),
-            None => result,
-        })
-    }
-}
-
-fn oid_input(
-    oid: String,
-    with_scn: bool,
-    addressing: Option<OidAddressingDto>,
-    flat_target: bool,
-) -> anyhow::Result<SnmpOidInput> {
-    match (addressing, with_scn) {
-        (Some(_), true) => anyhow::bail!("OID '{oid}': use either addressing or with_scn"),
-        (Some(OidAddressingDto::Profile), false) => Ok(SnmpOidInput::Profile(oid)),
-        (Some(OidAddressingDto::Exact), false) => Ok(SnmpOidInput::Exact(oid)),
-        (Some(OidAddressingDto::WithScn), false) | (None, true) => Ok(SnmpOidInput::WithScn(oid)),
-        (None, false) if flat_target => Ok(SnmpOidInput::Profile(oid)),
-        (None, false) => Ok(SnmpOidInput::Reference(oid)),
+        item.label = self.name;
+        item.utc_index = self.with_scn.then(UtcIndexSpec::default);
+        item
     }
 }
 
@@ -282,38 +244,20 @@ impl TryFrom<TaskConfigDto> for InitialTask {
         };
         let limit = NonZeroU64::new(dto.limit).map_or(RunLimit::Unlimited, RunLimit::Runs);
 
-        let QueryInputDto { query, flat_target } = dto.query;
-        let scenario = match query {
+        let scenario = match dto.query {
             QueryDto::SnmpGet {
                 target,
                 community,
                 oids,
             } => {
-                if target.discover_scn == Some(false) {
-                    anyhow::bail!(
-                        "GET discovers the SCN when required. Remove discover_scn: false or replace it with a known target.scn."
-                    );
-                }
-                let target: SnmpTarget = target.into_input(false).try_into()?;
-                let profile = target.profile();
-                let oids = oids
-                    .into_iter()
-                    .enumerate()
-                    .map(|(position, item)| item.into_item(flat_target, profile, position))
-                    .collect::<anyhow::Result<Vec<_>>>()?;
-                let mut request = SnmpGetRequest::new(target.address(), community, oids);
-                request.profile = profile.map(|profile| profile.name().to_owned());
-                if let Some(ScnSource::Known(scn)) = target.scn_source() {
-                    request.scn = Some(scn.to_string());
-                }
-                ScenarioSpec::snmp_get(request, schedule, attempt).map_err(
-                    |error| -> anyhow::Error {
-                        match error {
-                            ScenarioSpecError::SnmpInput(error) => (*error).into(),
-                            error => error.into(),
-                        }
-                    },
-                )?
+                let mut request = SnmpGetScenarioSpecification::new(
+                    target.endpoint()?,
+                    community,
+                    oids.into_iter().map(GetItemDto::into_item),
+                );
+                request.profile = target.profile;
+                request.scn = target.scn;
+                ScenarioSpec::snmp_get(request, schedule, attempt)
             }
             QueryDto::SnmpSet {
                 target,
@@ -325,18 +269,22 @@ impl TryFrom<TaskConfigDto> for InitialTask {
                 if let Some(read_community) = read_community {
                     access = access.with_read_community(read_community);
                 }
-                let oids = oids
-                    .into_iter()
-                    .map(|item| item.into_item(flat_target))
-                    .collect::<anyhow::Result<Vec<_>>>()?;
-                let discover_scn = target
-                    .discover_scn
-                    .unwrap_or(flat_target && target.scn.is_none());
-                let request =
-                    SnmpSetRequest::try_new(target.into_input(discover_scn), access, oids)?;
-                ScenarioSpec::snmp_set(request, schedule, attempt)?
+                let mut request = SnmpSetScenarioSpecification::new(
+                    target.endpoint()?,
+                    access,
+                    oids.into_iter().map(SetItemDto::into_item),
+                );
+                request.profile = target.profile;
+                request.scn = target.scn;
+                ScenarioSpec::snmp_set(request, schedule, attempt)
             }
-        };
+        }
+        .map_err(|error| -> anyhow::Error {
+            match error {
+                ScenarioSpecError::SnmpInput(error) => (*error).into(),
+                error => error.into(),
+            }
+        })?;
 
         Ok(Self {
             config: TaskConfig::try_new(dto.name, scenario, dto.deep_history.unwrap_or_default())?,
@@ -513,7 +461,7 @@ tasks:
             write_community,
             read_community,
             ..
-        } = &input.tasks[1].query.query
+        } = &input.tasks[1].query
         else {
             panic!("expected SNMP SET request");
         };
@@ -537,41 +485,40 @@ tasks:
     }
 
     #[test]
-    fn get_reports_automatic_discovery_and_rejects_an_explicit_opt_out() {
-        let yaml = task_yaml("fixed_rate", "1s")
+    fn numeric_bases_are_used_as_given_for_get_and_set() {
+        let get = task_yaml("fixed_rate", "1s")
             .replace(
                 "        host: 127.0.0.1",
                 "        host: 127.0.0.1\n        profile: potok_ug405",
             )
-            .replace(
-                "      oids: []",
-                "      oids:\n        - oid: 1.3.6.1.4.1.13267.3.2.5.1.1.3\n          addressing: profile",
-            );
-        let plans_discovery = |yaml: &str| {
+            .replace("      oids: []", "      oids:\n        - oid: 1.3.6.1.4.1.13267.3.2.4.2.1.5");
+        let set = get
+            .replace("query_type: snmpget", "query_type: snmpset")
+            .replace("community: public", "write_community: private")
+            + "          value: '01'\n          value_type: octet_string\n";
+        let discovery = |yaml: &str| {
             let config = load_from_yaml(yaml).unwrap();
-            matches!(
-                ScenarioDescription::from(config.tasks[0].config.scenario()),
-                ScenarioDescription::SnmpGet {
-                    discover_scn: true,
-                    ..
-                }
-            )
+            match ScenarioDescription::from(config.tasks[0].config.scenario()) {
+                ScenarioDescription::SnmpGet { discover_scn, .. }
+                | ScenarioDescription::SnmpSet { discover_scn, .. } => discover_scn,
+                _ => panic!("expected SNMP scenario"),
+            }
         };
-        assert!(plans_discovery(&yaml));
-        let enabled = yaml.replace(
-            "        profile: potok_ug405",
-            "        profile: potok_ug405\n        discover_scn: true",
-        );
-        assert!(plans_discovery(&enabled));
-        let literal = yaml.replace("addressing: profile", "addressing: exact");
-        assert!(!plans_discovery(&literal));
-        let disabled = enabled.replace("discover_scn: true", "discover_scn: false");
-        let error = load_from_yaml(&disabled).unwrap_err();
-        assert!(error.to_string().contains("Remove discover_scn: false"));
+        for yaml in [get, set] {
+            assert!(!discovery(&yaml));
+            assert!(discovery(&format!("{yaml}          with_scn: true\n")));
+            let obsolete = format!("{yaml}          addressing: profile\n");
+            assert!(
+                load_from_yaml(&obsolete)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("addressing")
+            );
+        }
     }
 
     #[test]
-    fn flat_queries_preserve_profile_addressing_and_scn_discovery() {
+    fn flat_queries_follow_the_same_explicit_addressing_rules() {
         let yaml = task_yaml("fixed_rate", "1s")
             .replace(
                 "      target:\n        host: 127.0.0.1",
@@ -579,33 +526,33 @@ tasks:
             )
             .replace(
                 "      oids: []",
-                "      oids:\n        - oid: .1.3.6.1.4.1.13267.3.2.5.1.1.3\n        - oid: groups",
+                "      oids:\n        - oid: .1.3.6.1.4.1.13267.3.2.5.1.1.3",
             );
         let config = load_from_yaml(&yaml).unwrap();
         let ScenarioDescription::SnmpGet {
             target,
             discover_scn,
+            oids,
             ..
         } = ScenarioDescription::from(config.tasks[0].config.scenario())
         else {
             panic!("expected SNMP GET scenario");
         };
         assert_eq!(target, "127.0.0.1:1162");
-        assert!(discover_scn);
+        assert!(!discover_scn);
+        assert!(!oids[0].with_scn);
         assert!(matches!(
             load_from_yaml(&yaml.replace("port: 1162", "port: 70000"))
                 .unwrap_err()
-                .downcast::<tools_core::snmp::SnmpInputError>(),
-            Ok(tools_core::snmp::SnmpInputError::Target { field, .. }) if field == "port"
+                .downcast::<SnmpInputError>(),
+            Ok(SnmpInputError::Target { field, .. }) if field == "port"
         ));
 
         let set = yaml
             .replace("query_type: snmpget", "query_type: snmpset")
             .replace("community: public", "community: private\n      community_r: public")
-            .replace(
-                "        - oid: .1.3.6.1.4.1.13267.3.2.5.1.1.3\n        - oid: groups",
-                "        - oid: .1.3.6.1.4.1.13267.3.2.4.1\n          value: '3'\n          addressing: profile",
-            );
+            .replace(".1.3.6.1.4.1.13267.3.2.5.1.1.3", "operation_mode")
+            + "          value: '3'\n";
         let config = load_from_yaml(&set).unwrap();
         assert!(matches!(config.tasks[0].config.scenario(), ScenarioSpec::SnmpSet(_)));
     }

@@ -60,7 +60,6 @@ tasks:
         host: 192.0.2.10
         port: 161
         profile: "potok_ug405"
-        discover_scn: true
       write_community: COMMUNITY
       # Для чтения SCN с отдельной community задайте read_community.
       # Все три значения передаются в одном SNMP SET.

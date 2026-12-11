@@ -1,19 +1,20 @@
 //! Read and write SNMP values directly from a Tokio runtime.
 //!
-//! Supply a declarative [`SnmpGetRequest`] to [`get`] for a complete read.
-//! Use [`parse_target`], [`plan_get_items`], and [`prepare_get`] to control the
-//! stages or reuse a prepared request.
+//! Supply a [`SnmpGetScenarioSpecification`] to [`get`] for a complete read.
+//! For separate stages, call [`SnmpGetScenarioSpecification::plan`],
+//! [`SnmpGetScenarioPlan::prepare`], and [`PreparedGet::execute`].
+//! A prepared GET can be reused for further reads.
 //!
 //! ## Read one numeric OID
 //!
 //! This example reads `sysDescr.0` from a local SNMPv2c agent on UDP port 161.
 //!
 //! ```no_run
-//! use tools_core::snmp::{SnmpGetRequest, get};
+//! use tools_core::snmp::{SnmpGetScenarioSpecification, get};
 //!
 //! #[tokio::main]
 //! async fn main() -> Result<(), tools_core::Error> {
-//!     let request = SnmpGetRequest::new("127.0.0.1", "public", ["1.3.6.1.2.1.1.1.0"]);
+//!     let request = SnmpGetScenarioSpecification::new("127.0.0.1", "public", ["1.3.6.1.2.1.1.1.0"]);
 //!     for sample in get(request).await? {
 //!         println!("{} = {}", sample.oid, sample.raw_value);
 //!     }
@@ -22,30 +23,31 @@
 //! ```
 //!
 //! Put several numeric OIDs, MIB names, or aliases in a request to read them in
-//! one GET. Numeric OIDs are sent as supplied. Set [`ItemSpec::utc_index`] to
-//! identify a numeric base that needs a UTC index, and set [`SnmpGetRequest::scn`]
+//! one GET. Numeric OIDs are sent as supplied. Set [`GetItemSpec::utc_index`] to
+//! identify a numeric base that needs a UTC index, and set [`SnmpGetScenarioSpecification::scn`]
 //! to use a known SCN. Preparation can discover a missing SCN using the selected
-//! profile. Use [`ItemSpec::label`] and [`ItemSpec::decoder`] to customize results.
+//! profile. Use [`GetItemSpec::label`] and [`GetItemSpec::decoder`] to customize results.
 //!
 //! ## Write a value
 //!
 //! This example sets `sysContact.0` to `Lab` on a writable SNMPv2c agent.
 //!
 //! ```no_run
-//! use tools_core::snmp::{SnmpSetItem, SnmpSetRequest, prepare_set};
+//! use tools_core::snmp::{SetItemSpec, SnmpSetScenarioSpecification, set};
 //!
 //! #[tokio::main]
 //! async fn main() -> Result<(), tools_core::Error> {
-//!     let item = SnmpSetItem::typed_text("1.3.6.1.2.1.1.4.0", "octet_string", "4c 61 62");
-//!     let request = SnmpSetRequest::try_new("127.0.0.1", "private", [item])?;
-//!     let prepared = prepare_set(request, Default::default()).await?;
-//!     prepared.execute().await?;
+//!     let item = SetItemSpec::typed_text("1.3.6.1.2.1.1.4.0", "octet_string", "4c 61 62");
+//!     let scenario = SnmpSetScenarioSpecification::new("127.0.0.1", "private", [item]);
+//!     set(scenario).await?;
 //!     Ok(())
 //! }
 //! ```
 //!
-//! Use [`SnmpSetItem::profile_text`] to let the profile encode text for an
-//! instance, or pass an already typed [`SnmpValue`] to [`SnmpSetItem::new`].
+//! For separate stages, call [`SnmpSetScenarioSpecification::plan`],
+//! [`SnmpSetScenarioPlan::prepare`], and [`PreparedSet::execute`].
+//! Use [`SetItemSpec::profile_text`] to let the profile encode text for an
+//! instance, or pass an already typed [`SnmpValue`] to [`SetItemSpec::new`].
 //! Use [`SnmpWriteAccess`] when SCN discovery needs separate credentials.
 //!
 //! Applications supply input from their own configuration or user interface.
@@ -98,11 +100,14 @@ pub use phase_cycle::{
     PhaseCycle, PhaseCycleError, PhaseStep, PreparedPhaseCycle, prepare_phase_cycle,
 };
 pub use registry::device_profiles::DeviceProfile;
+#[doc(hidden)]
+pub use request::SnmpGetScenarioSpecification as SnmpGetRequestSpecification;
+pub use request::prepare::{PreparedGet, PreparedSet, SnmpRequestOptions, get, prepare_get};
 pub use request::{
-    GetDecoder, GetItemsPlan, ItemSpec, PlannedGetItem, ScnSource, SnmpGetRequest, SnmpGetSample,
-    SnmpOidInput, SnmpSetItem, SnmpSetRequest, SnmpSetValue, SnmpSetValueInput, SnmpTarget,
-    SnmpTargetInput, SnmpVarbind, SnmpWriteAccess, Target, UtcIndexSpec, plan_get_items,
-    parse_target,
+    GetItemSpec, GetItemsPlan, PlannedGetItem, ScnSource, SetItemSpec, SnmpGetSample,
+    SnmpGetScenarioPlan, SnmpGetScenarioSpecification, SnmpSetScenarioPlan,
+    SnmpSetScenarioSpecification, SnmpSetValue, SnmpSetValueSpecification, SnmpTarget,
+    SnmpTargetInput, SnmpVarbind, SnmpWriteAccess, Target, UtcIndexSpec, ValueDecoder,
+    parse_target, plan_get_items, set,
 };
-pub use request::prepare::{PreparedGet, PreparedSet, SnmpRequestOptions, get, prepare_get, prepare_set};
 pub use value::{SnmpValue, SnmpValueType};

@@ -33,13 +33,14 @@ cargo run -p tools-core --example scn -- str CO101
 
 ### Direct SNMP requests
 
-Use [`SnmpGetRequest::new`](crate::snmp::SnmpGetRequest::new) to describe a GET
-with an agent address, community, and items. [`get`](crate::snmp::get) validates,
-prepares, and executes the request. To control the stages, call
-[`parse_target`](crate::snmp::parse_target), [`plan_get_items`](crate::snmp::plan_get_items),
-and [`prepare_get`](crate::snmp::prepare_get), then execute the prepared request.
-For SET, validate with [`SnmpSetRequest::try_new`](crate::snmp::SnmpSetRequest::try_new)
-and call [`prepare_set`](crate::snmp::prepare_set).
+Use [`SnmpGetScenarioSpecification::new`](crate::snmp::SnmpGetScenarioSpecification::new)
+to describe a GET with an agent address, community, and items. [`get`](crate::snmp::get)
+plans, prepares, and executes the scenario. To control the stages, call
+[`plan`](crate::snmp::SnmpGetScenarioSpecification::plan) to validate the specification
+offline, [`prepare`](crate::snmp::SnmpGetScenarioPlan::prepare) to open the transport,
+and [`execute`](crate::snmp::PreparedGet::execute) to send the request.
+For SET, supply a [`SnmpSetScenarioSpecification`](crate::snmp::SnmpSetScenarioSpecification)
+to [`set`](crate::snmp::set) or use the same `plan`, `prepare`, and `execute` stages.
 See the [complete GET and SET examples in the SNMP
 module guide](mod@crate::snmp).
 

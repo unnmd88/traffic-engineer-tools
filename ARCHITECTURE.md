@@ -46,40 +46,45 @@ message size constrains the length, and the agent controls access.
 [RFC 3584](https://www.rfc-editor.org/rfc/rfc3584.html#section-5.3) ·
 [Community type](crates/tools-core/src/snmp/community.rs)
 
-A declarative `SnmpGetRequest` holds the endpoint, community, profile name,
-known SCN, item specs, and transport options. `snmp::get`
-validates, prepares, and executes that request. Callers can also use its stages
-independently. `parse_target` validates an IP endpoint and defaults to port 161.
-`plan_get_items` takes items, profile name, and known SCN without an endpoint or
-credentials. It returns a `GetItemsPlan` in input order.
+A declarative `SnmpGetScenarioSpecification` holds the endpoint, community,
+profile name, optional SCN string, item specs, and transport options. Its
+`plan` method validates the full specification without network access and
+returns a `SnmpGetScenarioPlan`. GET accepts an IP address or hostname and
+defaults to port 161. Hostname resolution runs during preparation.
+`SnmpGetScenarioPlan::prepare` prepares the client and remaining OIDs, and
+`PreparedGet::execute` sends the GET. `snmp::get` uses those same steps.
+For OID resolution alone, `plan_get_items` returns a `GetItemsPlan` in input
+order from items, profile name, and known SCN.
 
-Names and aliases use the profile object's addressing rule. A numeric OID
+GET and SET share the OID planner. Names and aliases use the profile object's
+addressing rule. A numeric OID
 without an explicit UTC index is used as supplied, including a known base.
-The optional `ItemSpec::utc_index` identifies a numeric UTC base or overrides
-the timestamp of a UTC profile object. Omitting the timestamp selects index
+An item's optional `utc_index` identifies a numeric UTC base or overrides the
+timestamp of a UTC profile object. Omitting the timestamp selects index
 `1` for current state. An explicit timestamp is the decimal MIB index
 `1..=86401`. Values from `2` encode UTC seconds since midnight plus two.
-`ItemSpec::label` overrides the catalog name in the response.
+`GetItemSpec::label` overrides the catalog name in the response.
 [UTMC Objects Registry, UTCType2TimeStamp](https://img1.wsimg.com/blobby/go/95c7434a-9932-4705-a27f-9ee92d8138be/downloads/UTMC-TS004.006%20Objects%20-%20Main%20Mar10.pdf?ver=1603730512041#page=103)
 
-Each planned GET item has a complete OID or a base and timestamp awaiting an
+Each planned item has a complete OID or a base and timestamp awaiting an
 SCN. A supplied SCN completes the OID during planning, even for an explicit
 UTC base without a profile. Callers can apply a known SCN later with
-`GetItemsPlan::with_scn`. `prepare_get` takes the socket address, community,
-plan, and options. When a pending element needs discovery, preparation gets
-one SCN using the selected profile and completes all pending OIDs. Missing
-discovery support and invalid final OIDs produce item errors.
+`GetItemsPlan::with_scn` when planning GET items independently. Scenario
+planning rejects an indexed item that
+needs discovery when the profile cannot provide it. When a pending item
+requires discovery, preparation gets one SCN using the selected profile and
+completes all pending OIDs. Invalid final OIDs produce item errors.
 [Request and response module](crates/tools-core/src/snmp/request/mod.rs) ·
 [OID resolution](crates/tools-core/src/snmp/request/plan.rs) ·
-[Preparation](crates/tools-core/src/snmp/prepare.rs)
+[Preparation](crates/tools-core/src/snmp/request/prepare.rs)
 
-`SnmpSetRequest::try_new` validates the target and items without opening a
-socket. `SnmpOidInput` supports exact numeric OIDs, profile-based addressing,
-and an explicit SCN-indexed base. A SET value can be supplied as a typed
-value, text for an explicit SNMP type, or text for the profile encoder.
-`prepare_set` completes any addressing or value encoding that depends on
-discovery. `SnmpInputError` records the affected field or address and, for
-request items, the zero-based position.
+`SnmpSetScenarioSpecification::plan` validates the target and items without
+opening a socket and returns a `SnmpSetScenarioPlan`. A SET value can be
+supplied as a typed value, text for an explicit SNMP type, or text for the
+profile encoder. `SnmpSetScenarioPlan::prepare` completes any addressing or
+value encoding that depends on discovery. `PreparedSet::execute` sends the
+SET. `snmp::set` runs the same stages. `SnmpInputError` records the affected
+field or address and, for request items, the zero-based position.
 
 `PreparedGet` and `PreparedSet` own a client and instance OIDs for repeated
 `execute()` calls. GET selects the catalog decoder using the final instance
@@ -93,8 +98,7 @@ its lifecycle through task state changes. SNMP agent rejections retain the
 numeric status and wire error-index in `SnmpError::Protocol`. Network failures
 and timeouts remain distinct so Monitor can retry them. SET opens a separate
 client for discovery if it needs reads with a different community.
-[Preparation](crates/tools-core/src/snmp/prepare.rs) ·
-[Execution](crates/tools-core/src/snmp/prepared.rs) ·
+[Preparation and execution](crates/tools-core/src/snmp/request/prepare.rs) ·
 [GET example](crates/tools-core/examples/features/snmp_get.rs) ·
 [SET example](crates/tools-core/examples/features/snmp_set.rs)
 
@@ -107,15 +111,12 @@ UG405 sends `GETNEXT` for the base `utcReplyGn` OID and decodes the index of the
 returned instance. One SCN applies to all OIDs the operation builds. An
 already formed exact OID is used as supplied, including its index.
 
-The CLI owns the YAML schema. For GET, it converts explicit YAML addressing
-choices through `SnmpOidInput::into_item_spec` and constructs the same
-declarative request used by other integrations. GET discovers a missing SCN
-when an item requires it. Set `query.target.scn` to use a known SCN. SET uses
-`query.target.discover_scn` to select discovery. YAML items use
-`with_scn: true` to request SCN indexing for a numeric base.
-For flat queries with target fields directly under `query`, the CLI selects
-profile-based addressing and SCN discovery by default. Flat SET queries
-accept the `community` and `community_r` credential names. New Monitor scenario
+The CLI owns the YAML schema and constructs the public GET and SET
+specifications. YAML items use `with_scn: true` to request a UTC index for
+a numeric base. GET and SET discover a missing SCN when an item requires it.
+Set `query.target.scn` to use a known SCN. Flat queries with target fields
+directly under `query` use the same addressing rules. SET queries accept the
+`community` and `community_r` credential aliases. New Monitor scenario
 descriptions, including events written to history, use the canonical profile
 name from the registry. Older descriptions with names such as `PotokUg405`
 retain their original spelling when read.

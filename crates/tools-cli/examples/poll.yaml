@@ -45,7 +45,6 @@ tasks:
   #       profile: potok_ug405
   #       host: 127.0.0.1
   #       port: 1162
-  #       discover_scn: true
   #     write_community: WRITE_COMMUNITY
   #     read_community: READ_COMMUNITY  # Для чтения SCN. По умолчанию write_community.
   #     oids:

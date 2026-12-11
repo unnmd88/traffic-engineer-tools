@@ -1,9 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    polling::AttemptConfig,
-    snmp::{ScnSource, SnmpSetValue, SnmpTarget},
-};
+use crate::{polling::AttemptConfig, snmp::SnmpSetValue};
 
 use super::{PollSchedule, ScenarioSpec};
 
@@ -36,6 +33,9 @@ pub struct SnmpSetItemDescription {
     /// Whether to append an SCN index to a numeric base.
     #[serde(default, skip_serializing_if = "is_false")]
     pub with_scn: bool,
+    /// The explicitly supplied UTC timestamp index, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub utc_timestamp: Option<String>,
 }
 
 /// A serializable scenario description that contains no transport credentials.
@@ -87,14 +87,6 @@ pub enum ScenarioDescription {
     },
 }
 
-fn scn_description(target: &SnmpTarget) -> (Option<String>, bool) {
-    match target.scn_source() {
-        Some(ScnSource::Known(scn)) => (Some(scn.as_str().to_owned()), false),
-        Some(ScnSource::Discover) => (None, true),
-        None => (None, false),
-    }
-}
-
 const fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -127,21 +119,23 @@ impl From<&ScenarioSpec> for ScenarioDescription {
                 }
             }
             ScenarioSpec::SnmpSet(spec) => {
-                let request = &spec.request;
-                let target = request.target();
-                let (scn, discover_scn) = scn_description(target);
+                let plan = &spec.plan;
                 Self::SnmpSet {
-                    target: target.address().to_string(),
-                    profile: target.profile().map(|profile| profile.name().to_owned()),
-                    scn,
-                    discover_scn,
-                    sets: request
+                    target: plan.target.to_string(),
+                    profile: plan.profile.map(|profile| profile.name().to_owned()),
+                    scn: plan.scn.clone(),
+                    discover_scn: plan.needs_discovery(),
+                    sets: plan
                         .sets()
                         .map(|item| SnmpSetItemDescription {
-                            name: item.name.clone(),
-                            oid: item.target.input(),
+                            name: item.label.clone(),
+                            oid: item.oid.clone(),
                             value: item.value.clone(),
-                            with_scn: item.target.requires_scn_index(),
+                            with_scn: item.utc_index.is_some(),
+                            utc_timestamp: item
+                                .utc_index
+                                .as_ref()
+                                .and_then(|index| index.timestamp.clone()),
                         })
                         .collect(),
                     schedule: spec.schedule(),

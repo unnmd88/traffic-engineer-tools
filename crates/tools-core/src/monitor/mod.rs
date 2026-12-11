@@ -7,7 +7,7 @@ mod scenario;
 mod snapshot;
 mod task;
 
-pub use crate::snmp::{SnmpGetRequest, SnmpInputError, SnmpSetRequest};
+pub use crate::snmp::{SnmpGetRequestSpecification, SnmpInputError, SnmpSetScenarioSpecification};
 pub use coordination::{CoordinationError, Cycle, Epoch, Phase, PhaseState};
 pub use event::{EventData, EventMeta, MonitorEvent, OperationFinished, OperationStarted};
 pub use operation::{

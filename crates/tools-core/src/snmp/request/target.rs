@@ -8,9 +8,9 @@ use crate::{
 /// An SNMP endpoint before validation.
 #[derive(Debug, Clone)]
 pub enum Target {
-    /// An IP address with an optional port. IPv6 with a port uses brackets.
+    /// An IP address or hostname with an optional port. IPv6 with a port uses brackets.
     Address(String),
-    /// A separate IP address and port.
+    /// A separate IP address or hostname and port.
     HostPort(String, u16),
     /// An address supplied by the caller, including any IPv6 scope ID.
     Socket(SocketAddr),
@@ -70,7 +70,7 @@ impl From<Target> for async_snmp::Target {
     }
 }
 
-/// Validates an SNMP endpoint without opening a socket. The default port is 161.
+/// Validates an IP endpoint without opening a socket. The default port is 161.
 ///
 /// # Errors
 ///
@@ -104,6 +104,57 @@ pub fn parse_target(target: &Target) -> Result<SocketAddr, SnmpInputError> {
         });
     }
     Ok(address)
+}
+
+pub(super) fn validate_target(target: Target) -> Result<Target, SnmpInputError> {
+    let address_error = match parse_target(&target) {
+        Ok(address) => return Ok(address.into()),
+        Err(error) => error,
+    };
+
+    // Keep hostnames available for transport-time resolution.
+    let (host, port) = match &target {
+        Target::Address(address) => match address.trim().split_once(':') {
+            Some((host, port)) => (
+                host,
+                port.parse::<NonZeroU16>()
+                    .map(NonZeroU16::get)
+                    .map_err(|_| port.to_owned()),
+            ),
+            None => (address.trim(), Ok(161)),
+        },
+        Target::HostPort(host, port) => (
+            host.trim(),
+            NonZeroU16::new(*port)
+                .map(NonZeroU16::get)
+                .ok_or_else(|| port.to_string()),
+        ),
+        Target::Socket(_) => return Err(address_error),
+    };
+    let hostname = host.strip_suffix('.').unwrap_or(host);
+    if hostname.len() > 253
+        || !hostname.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        })
+        || (hostname.contains('.')
+            && hostname
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || byte == b'.')
+            && hostname.parse::<std::net::Ipv4Addr>().is_err())
+    {
+        return Err(address_error);
+    }
+
+    let port = port.map_err(|value| SnmpInputError::Target {
+        field: "port".into(),
+        value: Some(value),
+        reason: "expected an integer in 1..=65535".into(),
+    })?;
+    Ok(Target::HostPort(host.to_owned(), port))
 }
 
 fn parse_host(host: &str, port: u16) -> Result<SocketAddr, std::net::AddrParseError> {

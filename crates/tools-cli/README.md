@@ -47,13 +47,11 @@ Set the IP address and optional profile under `query.target`. A GET takes
 
 - An object name or alias uses the profile to build its instance OID.
 - A numeric OID is sent as written. Include `.0` for a scalar instance.
-- `with_scn: true` appends an SCN index to a numeric base using the profile.
-  The base can be outside the catalog.
+- `with_scn: true` appends a UTC index using the SCN. The numeric base can
+  be outside the profile catalog.
 
-Use `query.target.scn` to supply a known SCN. GET discovers a missing SCN
-when an item requires it. For GET, omit the former `discover_scn` setting.
-Replace `discover_scn: false` with `scn` if you want to supply a known SCN.
-For SET, enable discovery with `query.target.discover_scn: true`.
+Use `query.target.scn` to supply a known SCN. GET and SET discover a missing
+SCN using the selected profile when an item requires it.
 The profile decoder for the final instance is used when available. Set
 `raw_value: true` on a GET item for the raw SNMP value.
 
@@ -63,11 +61,8 @@ base without `with_scn`, supply `value_type` or address the object by name so
 the profile can build the instance.
 
 Existing flat queries can put `host`, `port`, `profile`, and `scn` directly
-under `query`. This form uses profile rules for known numeric bases and
-discovers the SCN when required and no SCN was supplied. It supports the
-per-item `addressing` values `profile`, `exact`, and `with_scn`. For SET,
-`community` and `community_r` are accepted as aliases for the write and read
-communities.
+under `query` with the same addressing rules. For SET, `community` and
+`community_r` are accepted as aliases for the write and read communities.
 
 ### `to-scn` / `from-scn` — SCN conversion
 

@@ -174,7 +174,9 @@ mod tests {
                 oid_name: None,
                 oid: SnmpOid::parse("1.3.6.1.2.1.1.3.0").unwrap(),
                 value: None,
-                decode_error: Some(Box::new(ParseError::new("expected OctetString, but got Counter64"))),
+                decode_error: Some(Box::new(ParseError::new(
+                    "expected OctetString, but got Counter64",
+                ))),
                 raw_value: SnmpValue::Counter64(u64::MAX),
             },
         ];
@@ -212,7 +214,11 @@ mod tests {
         let config = TaskConfig::try_new(
             "request".to_string(),
             ScenarioSpec::snmp_get(
-                crate::snmp::SnmpGetRequest::new("127.0.0.1", "public", std::iter::empty::<&str>()),
+                crate::snmp::SnmpGetRequestSpecification::new(
+                    "127.0.0.1",
+                    "public",
+                    std::iter::empty::<&str>(),
+                ),
                 PollSchedule::fixed_delay(elapsed).unwrap(),
                 AttemptConfig::try_new(elapsed, 1, Duration::ZERO).unwrap(),
             )
