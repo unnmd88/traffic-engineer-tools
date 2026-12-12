@@ -6,6 +6,17 @@ use crate::{
     },
 };
 
+pub(super) async fn discover_scn(
+    profile: Option<&DeviceProfile>,
+    client: &SnmpClient,
+) -> Result<Option<Scn>, SnmpError> {
+    let Some(profile) = profile else {
+        return Ok(None);
+    };
+    tracing::info!(profile = profile.name(), "Discovering SNMP site identifier");
+    profile.discover_scn(client).await.map(Some)
+}
+
 impl DeviceProfile {
     /// Returns whether this profile can discover an SCN over SNMP.
     pub fn supports_scn_discovery(&self) -> bool {

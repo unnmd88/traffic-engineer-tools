@@ -1,6 +1,8 @@
-use super::target::{SnmpWriteAccess, Target, TargetSpec};
 use crate::{
-    snmp::{Community, OidValueDisplayFn, PhaseStep, SnmpValue},
+    snmp::{
+        Community, OidValueDisplayFn, PhaseStep, SnmpValue, SnmpWriteAccess, Target, TargetSpec,
+        UtcIndexSpec,
+    },
     stage::Stage,
 };
 
@@ -82,6 +84,20 @@ pub enum Operation {
     },
 }
 
+/// The kind of operation represented by a scenario plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OperationKind {
+    /// Read a list of objects.
+    Get,
+    /// Write a list of bindings.
+    Set,
+    /// Request one phase.
+    RequestPhase,
+    /// Run one timed phase cycle.
+    PhaseCycle,
+}
+
 /// One item in a declarative GET request.
 #[derive(Debug, Clone)]
 pub struct GetItemSpec {
@@ -117,14 +133,6 @@ impl From<String> for GetItemSpec {
     fn from(oid: String) -> Self {
         Self::new(oid)
     }
-}
-
-/// Parameters of an explicit UTC SCN index.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct UtcIndexSpec {
-    /// The decimal UTC timestamp index in `1..=86401`.
-    /// Omit it for the current state (index `1`).
-    pub timestamp: Option<String>,
 }
 
 /// How a GET item decodes its wire value.

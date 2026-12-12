@@ -1,40 +1,25 @@
-use std::{net::SocketAddr, time::Duration};
+use std::net::SocketAddr;
 
 use itertools::Either::{Left, Right};
 
 use super::{
-    plan::{
-        GetItemsPlan, PlannedOid, PlannedOperation, PlannedPhase, PlannedPhases, ScenarioPlan,
-        SetBinding, discovery_profile,
-    },
+    plan::{GetItemsPlan, PlannedOperation, PlannedPhase, PlannedPhases, ScenarioPlan, SetBinding},
     response::{ScenarioOutcome, SnmpGetSample},
     specifications::{ScenarioSpec, ValueDecoder},
-    target::SnmpWriteAccess,
 };
 use crate::{
     Scn,
     snmp::{
-        Community, DeviceProfile, OidValueDisplayFn, PhaseCycleError, PreparedPhaseControl,
-        PreparedPhaseCycle, ScenarioError, SnmpClient, SnmpClientConfig, SnmpError, SnmpInputError,
-        SnmpOid, SnmpValue, Target, phase_control::prepare_phase_procedure,
+        Community, DeviceProfile, OidValueDisplayFn, PhaseCycleError, PlannedOid,
+        PreparedPhaseControl, PreparedPhaseCycle, ScenarioError, SnmpClient, SnmpError,
+        SnmpInputError, SnmpOid, SnmpRequestOptions, SnmpValue, SnmpWriteAccess, Target,
+        addressing::discovery_profile,
+        phase_control::prepare_phase_procedure,
+        site_id::discover_scn,
+        transport::{connect, prepare_write_clients},
     },
     stage::Stage,
 };
-
-/// Transport settings for preparing and executing an SNMP request.
-#[derive(Debug, Clone, Copy)]
-pub struct SnmpRequestOptions {
-    /// Timeout for each SNMP exchange, including SCN discovery when required.
-    pub timeout: Duration,
-}
-
-impl Default for SnmpRequestOptions {
-    fn default() -> Self {
-        Self {
-            timeout: async_snmp::DEFAULT_TIMEOUT,
-        }
-    }
-}
 
 /// Plans, prepares, and executes one pass of a declarative SNMP scenario.
 ///
@@ -268,61 +253,6 @@ async fn prepare_set_items(
         })
         .collect::<Result<Vec<_>, SnmpInputError>>()?;
     Ok((PreparedSet::new(clients.writer, items), scn))
-}
-
-pub(in crate::snmp) async fn discover_scn(
-    profile: Option<&DeviceProfile>,
-    client: &SnmpClient,
-) -> Result<Option<Scn>, SnmpError> {
-    let Some(profile) = profile else {
-        return Ok(None);
-    };
-    tracing::info!(profile = profile.name(), "Discovering SNMP site identifier");
-    profile.discover_scn(client).await.map(Some)
-}
-
-pub(crate) struct WriteClients {
-    pub(crate) writer: SnmpClient,
-    pub(crate) reader: Option<SnmpClient>,
-}
-
-impl WriteClients {
-    pub(crate) fn reader(&self) -> &SnmpClient {
-        self.reader.as_ref().unwrap_or(&self.writer)
-    }
-}
-
-pub(crate) async fn prepare_write_clients(
-    target: impl Into<Target>,
-    access: SnmpWriteAccess,
-    options: SnmpRequestOptions,
-    needs_reader: bool,
-) -> Result<WriteClients, SnmpError> {
-    tracing::info!("Creating SNMP write client");
-    let writer = connect(target, access.write, options).await?;
-    let reader = match access.read {
-        Some(community) if needs_reader && community != writer.config().community => {
-            tracing::info!("Creating a separate SNMP read client");
-            Some(connect(writer.socket_addr(), community, options).await?)
-        }
-        _ => None,
-    };
-    Ok(WriteClients { writer, reader })
-}
-
-async fn connect(
-    target: impl Into<Target>,
-    community: Community,
-    options: SnmpRequestOptions,
-) -> Result<SnmpClient, SnmpError> {
-    SnmpClient::new(SnmpClientConfig {
-        target: target.into(),
-        community,
-        timeout: options.timeout,
-        retries: 0,
-        retry_delay: Duration::ZERO,
-    })
-    .await
 }
 
 /// An SNMP GET with its client, instance OIDs, and response parsers prepared.

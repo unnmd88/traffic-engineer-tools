@@ -1,13 +1,12 @@
 use std::net::{Ipv6Addr, SocketAddrV6};
 
 use super::{
-    plan::{PlannedOperation, ScenarioPlan, SnmpSetValue, plan_get_items, plan_profile_oid},
-    specifications::{GetItemSpec, ScenarioSpec, SetItemSpec, UtcIndexSpec},
-    target::{TargetSpec, parse_target},
+    plan::{PlannedOperation, ScenarioPlan, SnmpSetValue, plan_get_items},
+    specifications::{GetItemSpec, ScenarioSpec, SetItemSpec},
 };
 use crate::snmp::{
-    DeviceProfile, ScenarioError, SnmpInputError, SnmpOid, SnmpValue, SnmpValueType,
-    encode_set_value, run,
+    DeviceProfile, ScenarioError, SnmpInputError, SnmpOid, SnmpValue, SnmpValueType, TargetSpec,
+    UtcIndexSpec, addressing::plan_profile_oid, encode_set_value, parse_target, run,
 };
 
 fn utc_item(oid: impl Into<String>) -> GetItemSpec {

@@ -1,11 +1,11 @@
 use std::net::SocketAddr;
 
 use async_snmp::{Auth, Client, Oid, Retry, VarBind};
+use serde::{Deserialize, Serialize};
 use tokio::time::Duration;
 
 use crate::snmp::{
-    SnmpError, SnmpInputError, Target, community::Community, oid::SnmpOid,
-    request::response::SnmpVarbind, value::SnmpValue,
+    SnmpError, SnmpInputError, Target, community::Community, oid::SnmpOid, value::SnmpValue,
 };
 
 const MAX_BINDINGS_PER_REQUEST: usize = 10;
@@ -19,6 +19,15 @@ pub(super) fn validate_set_item_count(count: usize) -> Result<(), SnmpInputError
             max: MAX_BINDINGS_PER_REQUEST,
         }),
     }
+}
+
+/// An OID and value pair returned by an SNMP exchange.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SnmpVarbind {
+    /// The OID reported by the agent.
+    pub oid: SnmpOid,
+    /// The raw SNMP value.
+    pub value: SnmpValue,
 }
 
 #[derive(Debug, Clone)]

@@ -7,10 +7,11 @@ use crate::{Scn, stage::Stage};
 use super::{
     DeviceProfile, ParseError, SnmpClient, SnmpError, SnmpInputError, SnmpOid, SnmpRequestOptions,
     SnmpValue, SnmpWriteAccess, Target, TargetSpec,
+    addressing::{PlannedOid, discovery_profile, plan_profile_oid},
     registry::device_profiles::PhaseProcedure,
-    request::plan::{PlannedOid, discovery_profile, plan_profile_oid},
-    request::prepare::{WriteClients, discover_scn, prepare_write_clients},
-    request::target::ResolvedTarget,
+    site_id::discover_scn,
+    target::ResolvedTarget,
+    transport::{WriteClients, prepare_write_clients},
 };
 
 const STANDALONE_MODE: i32 = 1;

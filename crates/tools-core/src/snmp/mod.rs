@@ -73,6 +73,7 @@
 //! Use [`SnmpClient`] for individual exchanges with explicit instance OIDs
 //! and typed values.
 
+mod addressing;
 pub(crate) mod builders;
 pub(crate) mod business_value;
 mod client;
@@ -85,16 +86,19 @@ pub(crate) mod parsers;
 mod phase_control;
 mod phase_cycle;
 pub(crate) mod registry;
-mod request;
+mod scenario;
 pub(crate) mod site_id;
+mod target;
+mod transport;
 pub(crate) mod ug405_stage;
 pub(crate) mod value;
 
+pub use addressing::{PlannedOid, UtcIndexSpec};
 pub use builders::encode_set_value;
 pub use business_value::BusinessValue;
-pub use client::{SnmpClient, SnmpClientConfig};
+pub use client::{SnmpClient, SnmpClientConfig, SnmpVarbind};
 pub use community::Community;
-pub use error::{ParseError, ScenarioError, SnmpError, SnmpInputError};
+pub use error::{ParseError, SnmpError, SnmpInputError};
 pub use group_state_potok_ug405::{GroupStateDefinition, GroupStatePotokUg405};
 pub use group_state_swarco::{GroupStateSwarco, SwarcoSignalState};
 pub use oid::SnmpOid;
@@ -106,12 +110,12 @@ pub use phase_cycle::{
     PhaseCycle, PhaseCycleError, PhaseStep, PreparedPhaseCycle, prepare_phase_cycle,
 };
 pub use registry::device_profiles::DeviceProfile;
-pub use request::prepare::{PreparedGet, PreparedScenario, PreparedSet, SnmpRequestOptions, run};
-pub use request::{
-    GetItemSpec, GetItemsPlan, Operation, OperationDescription, OperationKind, PlannedGetItem,
-    PlannedOid, ScenarioDescription, ScenarioOutcome, ScenarioPlan, ScenarioSpec, SetItemSpec,
-    SnmpGetItemDescription, SnmpGetSample, SnmpSetItemDescription, SnmpSetValue,
-    SnmpSetValueSpecification, SnmpVarbind, SnmpWriteAccess, Target, TargetSpec, UtcIndexSpec,
-    ValueDecoder, parse_target, plan_get_items,
+pub use scenario::{
+    GetItemSpec, GetItemsPlan, Operation, OperationKind, PlannedGetItem, PreparedGet,
+    PreparedScenario, PreparedSet, ScenarioError, ScenarioOutcome, ScenarioPlan, ScenarioSpec,
+    SetItemSpec, SnmpGetSample, SnmpSetValue, SnmpSetValueSpecification, ValueDecoder,
+    plan_get_items, run,
 };
+pub use target::{SnmpWriteAccess, Target, TargetSpec, parse_target};
+pub use transport::SnmpRequestOptions;
 pub use value::{SnmpValue, SnmpValueType};

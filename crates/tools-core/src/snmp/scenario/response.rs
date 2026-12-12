@@ -20,15 +20,6 @@ pub enum ScenarioOutcome {
     PhaseCycleCompleted,
 }
 
-/// An OID and value pair returned by an SNMP exchange.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SnmpVarbind {
-    /// The OID reported by the agent.
-    pub oid: SnmpOid,
-    /// The raw SNMP value.
-    pub value: SnmpValue,
-}
-
 /// The raw value and optional decoded value for one GET item.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SnmpGetSample {

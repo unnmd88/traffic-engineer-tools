@@ -9,7 +9,7 @@ responsibility. [Module declarations](crates/tools-core/src/lib.rs)
 |---|---|
 | [`monitor`](crates/tools-core/src/monitor/mod.rs) | Runs and manages device scenarios. Owns task configuration, lifecycle, and results. |
 | [`polling`](crates/tools-core/src/polling/mod.rs) | Executes an operation with timeouts and retries and reports its attempts. The same mechanism works with any `Pollable` adapter. |
-| [`snmp`](crates/tools-core/src/snmp/mod.rs) | Provides an SNMP client, request and value types, and device-specific profiles and OID resolution. |
+| [`snmp`](crates/tools-core/src/snmp/mod.rs) | Provides standalone SNMP scenarios, an SNMP client, and device profiles for addressing and value codecs. |
 | [`scn`](crates/tools-core/src/scn.rs) | Converts site identifiers between text and index representations. |
 | [`stage`](crates/tools-core/src/stage.rs) | Defines and parses traffic signal stage numbers. |
 | [`potok_log`](crates/tools-core/src/potok_log/mod.rs) | Annotates Potok SNMP agent logs with UG405 stage information. |
@@ -58,8 +58,16 @@ phase procedure mode changes, happen during execution.
 After preparation, callers can inspect the resolved peer address, supplied or
 discovered SCN, and final instance OIDs. `PreparedScenario::as_set` exposes the
 encoded bindings in request order before submission.
-[Scenario inputs](crates/tools-core/src/snmp/request/specifications.rs) ·
-[Preparation and execution](crates/tools-core/src/snmp/request/prepare.rs)
+[Scenario inputs](crates/tools-core/src/snmp/scenario/specifications.rs) ·
+[Preparation and execution](crates/tools-core/src/snmp/scenario/prepare.rs)
+
+Inside SNMP, `scenario` assembles declarative operations from the same
+building blocks a caller can use independently. `phase_cycle` executes a timed
+sequence through `phase_control`. Scenario preparation and phase control
+share OID planning in `addressing`, SCN reads in `site_id`, and client setup in
+`transport`. `client` exchanges SNMP varbinds using explicit instance OIDs.
+The public SNMP API is available at `tools_core::snmp`. Monitor builds
+scheduling and task lifecycle around the prepared GET and SET operations.
 
 GET and SET share the OID planner. Names and aliases use the profile object's
 addressing rule. A numeric OID
@@ -78,9 +86,9 @@ Preparation discovers one SCN when required and supported by the selected
 profile. If discovery is unavailable, the caller can supply an SCN before
 preparation. For OID resolution alone, `plan_get_items` returns a `GetItemsPlan`
 from items, a profile name, and an optional known SCN.
-[Request and response module](crates/tools-core/src/snmp/request/mod.rs) ·
-[OID resolution](crates/tools-core/src/snmp/request/plan.rs) ·
-[Preparation](crates/tools-core/src/snmp/request/prepare.rs)
+[Scenario module](crates/tools-core/src/snmp/scenario/mod.rs) ·
+[OID resolution](crates/tools-core/src/snmp/addressing.rs) ·
+[Preparation](crates/tools-core/src/snmp/scenario/prepare.rs)
 
 A SET item can supply a typed SNMP value, text for an explicit SNMP type, or
 text for the profile encoder. The first two can be validated independently of
@@ -100,8 +108,9 @@ Custom value parsers use `ParseError::new` to report a diagnostic.
 
 `monitor::ScheduledScenario::snmp` takes a `snmp::ScenarioPlan` for GET or SET
 and binds it to a built-in periodic scenario. The schedule and attempt policy
-belong to that SNMP implementation. Its task description uses
-`ScenarioPlan::description`, which omits communities and decoder callbacks.
+belong to that SNMP implementation. Monitor builds its task description from
+the plan's configured inputs and SCN discovery status. The description omits
+communities and decoder callbacks.
 Each SNMP worker calls `ScenarioPlan::prepare` with a preparation deadline and reuses
 `PreparedScenario::as_get` or `as_set` for scheduled attempts. Successful
 preparation sends `Built` internally. The orchestrator publishes `ScenarioReady`
@@ -110,7 +119,7 @@ for the active generation before publishing the first scheduled operation's
 numeric status and wire error-index in `SnmpError::Protocol`. Network failures
 and timeouts remain distinct so Monitor can retry them. SET opens a separate
 client for discovery if it needs reads with a different community.
-[Preparation and execution](crates/tools-core/src/snmp/request/prepare.rs) ·
+[Preparation and execution](crates/tools-core/src/snmp/scenario/prepare.rs) ·
 [GET example](crates/tools-core/examples/features/snmp_get.rs) ·
 [SET example](crates/tools-core/examples/features/snmp_set.rs)
 

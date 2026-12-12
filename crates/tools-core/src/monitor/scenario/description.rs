@@ -1,8 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{polling::AttemptConfig, snmp::OperationDescription};
-
-pub use crate::snmp::{SnmpGetItemDescription, SnmpSetItemDescription};
+use crate::{polling::AttemptConfig, snmp::SnmpSetValue};
 
 use super::{PollSchedule, ScenarioKind, ScheduledScenario, spec::ScenarioImplementation};
 
@@ -65,8 +63,38 @@ impl ScenarioDescription {
     }
 }
 
-const fn is_false(value: &bool) -> bool {
-    !*value
+/// A configured GET item, before preparation resolves its final instance.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SnmpGetItemDescription {
+    /// The optional consumer-supplied name.
+    pub name: Option<String>,
+    /// The requested numeric OID, object name, or alias.
+    pub oid: String,
+    /// Whether to append an SCN index to a numeric base.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub with_scn: bool,
+    /// The explicitly supplied UTC timestamp index, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub utc_timestamp: Option<String>,
+}
+
+/// A configured SET item, before preparation resolves its final instance.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SnmpSetItemDescription {
+    /// The optional consumer-supplied name.
+    pub name: Option<String>,
+    /// The requested numeric OID, object name, or alias.
+    pub oid: String,
+    /// The explicit SNMP value or text for the profile encoder.
+    pub value: SnmpSetValue,
+    /// Whether to append an SCN index to a numeric base.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub with_scn: bool,
+    /// The explicitly supplied UTC timestamp index, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub utc_timestamp: Option<String>,
 }
 
 impl From<&ScheduledScenario> for ScenarioDescription {
@@ -74,17 +102,30 @@ impl From<&ScheduledScenario> for ScenarioDescription {
         let poll = match &spec.implementation {
             ScenarioImplementation::SnmpGet(poll) | ScenarioImplementation::SnmpSet(poll) => poll,
         };
-        let crate::snmp::ScenarioDescription {
-            target,
-            profile,
-            scn,
-            discover_scn,
-            operation,
-        } = poll.plan.description();
+        let plan = &poll.plan;
+        let target = plan.target().to_string();
+        let profile = plan.profile().map(|profile| profile.name().to_owned());
+        let scn = plan.scn().map(ToString::to_string);
+        let discover_scn = plan.can_discover_scn();
         let schedule = poll.schedule;
         let attempt = poll.attempt;
-        match operation {
-            OperationDescription::Get(oids) => Self::SnmpGet {
+        if let Some(items) = plan.get_items() {
+            let oids = items
+                .iter()
+                .map(|item| {
+                    let input = item.input();
+                    SnmpGetItemDescription {
+                        name: input.label.clone(),
+                        oid: input.oid.clone(),
+                        with_scn: input.utc_index.is_some(),
+                        utc_timestamp: input
+                            .utc_index
+                            .as_ref()
+                            .and_then(|index| index.timestamp.clone()),
+                    }
+                })
+                .collect();
+            return Self::SnmpGet {
                 target,
                 profile,
                 scn,
@@ -92,17 +133,35 @@ impl From<&ScheduledScenario> for ScenarioDescription {
                 oids,
                 schedule,
                 attempt,
-            },
-            OperationDescription::Set(sets) => Self::SnmpSet {
-                target,
-                profile,
-                scn,
-                discover_scn,
-                sets,
-                schedule,
-                attempt,
-            },
-            _ => unreachable!("only GET and SET plans can be scheduled"),
+            };
+        }
+
+        let sets = plan
+            .set_items()
+            .expect("only GET and SET plans can be scheduled")
+            .map(|input| SnmpSetItemDescription {
+                name: input.label.clone(),
+                oid: input.oid.clone(),
+                value: input.value.clone(),
+                with_scn: input.utc_index.is_some(),
+                utc_timestamp: input
+                    .utc_index
+                    .as_ref()
+                    .and_then(|index| index.timestamp.clone()),
+            })
+            .collect();
+        Self::SnmpSet {
+            target,
+            profile,
+            scn,
+            discover_scn,
+            sets,
+            schedule,
+            attempt,
         }
     }
+}
+
+const fn is_false(value: &bool) -> bool {
+    !*value
 }

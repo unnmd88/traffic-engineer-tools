@@ -6,9 +6,9 @@ use tokio::time::sleep;
 use crate::stage::Stage;
 
 use super::{
-    PhaseControlError, PreparedPhaseControl, SnmpPhaseControlSpec, SnmpRequestOptions, SnmpValue,
-    SnmpWriteAccess, TargetSpec, phase_control::encode_phase, prepare_phase_control,
-    registry::device_profiles::PhaseProcedure, request::plan::PlannedOid,
+    PhaseControlError, PlannedOid, PreparedPhaseControl, SnmpPhaseControlSpec, SnmpRequestOptions,
+    SnmpValue, SnmpWriteAccess, TargetSpec, phase_control::encode_phase, prepare_phase_control,
+    registry::device_profiles::PhaseProcedure,
 };
 
 /// One pass through an ordered list of timed phase requests on a controller.

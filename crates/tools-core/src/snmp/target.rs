@@ -214,7 +214,7 @@ pub(in crate::snmp) struct ResolvedTarget {
     pub(in crate::snmp) scn: Option<Scn>,
 }
 
-pub(crate) fn resolve_profile(
+pub(super) fn resolve_profile(
     name: Option<&str>,
 ) -> Result<Option<&'static DeviceProfile>, SnmpInputError> {
     name.map(|name| {
@@ -227,7 +227,7 @@ pub(crate) fn resolve_profile(
     .transpose()
 }
 
-pub(crate) fn parse_scn(raw: &str) -> Result<Scn, SnmpInputError> {
+pub(super) fn parse_scn(raw: &str) -> Result<Scn, SnmpInputError> {
     raw.parse()
         .map_err(|source: crate::scn::ScnError| SnmpInputError::Target {
             field: "scn".into(),
@@ -239,8 +239,8 @@ pub(crate) fn parse_scn(raw: &str) -> Result<Scn, SnmpInputError> {
 /// Communities for SET and any associated reads, including SCN discovery.
 #[derive(Debug, Clone)]
 pub struct SnmpWriteAccess {
-    pub(crate) write: Community,
-    pub(crate) read: Option<Community>,
+    pub(super) write: Community,
+    pub(super) read: Option<Community>,
 }
 
 impl SnmpWriteAccess {
