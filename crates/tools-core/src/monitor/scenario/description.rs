@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{polling::AttemptConfig, snmp::SnmpSetValue};
+use crate::{
+    polling::AttemptConfig,
+    snmp::{SnmpSetValue, UtcIndexSpec},
+};
 
 use super::{PollSchedule, ScenarioKind, ScheduledScenario, spec::ScenarioImplementation};
 
@@ -121,7 +124,7 @@ impl From<&ScheduledScenario> for ScenarioDescription {
                         utc_timestamp: input
                             .utc_index
                             .as_ref()
-                            .and_then(|index| index.timestamp.clone()),
+                            .and_then(UtcIndexSpec::explicit_wire_timestamp),
                     }
                 })
                 .collect();
@@ -147,7 +150,7 @@ impl From<&ScheduledScenario> for ScenarioDescription {
                 utc_timestamp: input
                     .utc_index
                     .as_ref()
-                    .and_then(|index| index.timestamp.clone()),
+                    .and_then(UtcIndexSpec::explicit_wire_timestamp),
             })
             .collect();
         Self::SnmpSet {

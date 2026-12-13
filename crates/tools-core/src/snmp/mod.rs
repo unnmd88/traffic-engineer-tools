@@ -14,17 +14,11 @@
 //! This example reads `sysDescr.0` from a local SNMPv2c agent on UDP port 161.
 //!
 //! ```no_run
-//! use tools_core::snmp::{Operation, ScenarioOutcome, ScenarioSpec, TargetSpec, run};
+//! use tools_core::snmp::{ScenarioOutcome, ScenarioSpec, run};
 //!
 //! #[tokio::main]
 //! async fn main() -> Result<(), tools_core::Error> {
-//!     let spec = ScenarioSpec {
-//!         target: TargetSpec::new("127.0.0.1"),
-//!         operation: Operation::Get {
-//!             community: "public".into(),
-//!             items: vec!["1.3.6.1.2.1.1.1.0".into()],
-//!         },
-//!     };
+//!     let spec = ScenarioSpec::get("127.0.0.1", "public", ["1.3.6.1.2.1.1.1.0"]);
 //!     if let ScenarioOutcome::Get(samples) = run(spec, Default::default()).await? {
 //!         for sample in samples {
 //!             println!("{} = {}", sample.oid, sample.raw_value);
@@ -43,19 +37,16 @@
 //! from your application. Preparation can also discover it from the agent.
 //!
 //! ```no_run
-//! use tools_core::{Scn, snmp::{GetItemSpec, Operation, ScenarioSpec, TargetSpec, UtcIndexSpec}};
+//! use tools_core::{Scn, snmp::{GetItemSpec, ScenarioSpec, TargetSpec, UtcIndexSpec}};
 //!
 //! # async fn read() -> Result<(), tools_core::Error> {
-//! let spec = ScenarioSpec {
-//!     target: TargetSpec::new("127.0.0.1"),
-//!     operation: Operation::Get {
-//!         community: "public".into(),
-//!         items: vec![GetItemSpec {
-//!             utc_index: Some(UtcIndexSpec::default()),
-//!             ..GetItemSpec::new("1.3.6.1.4.1.13267.3.2.5.1.1.3")
-//!         }],
-//!     },
+//! let target = TargetSpec {
+//!     profile: Some("potok_ug405".into()),
+//!     ..TargetSpec::new("127.0.0.1")
 //! };
+//! let item = GetItemSpec::new("1.3.6.1.4.1.13267.3.2.5.1.1.3")
+//!     .with_utc_index(UtcIndexSpec::at_utc(1, 0, 0));
+//! let spec = ScenarioSpec::get(target, "public", [item]);
 //! let plan = spec.plan()?;
 //! let scn: Scn = "CO101".parse()?;
 //! let plan = plan.with_scn(&scn)?;

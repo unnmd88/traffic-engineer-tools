@@ -8,9 +8,35 @@ use super::{
 /// Parameters of an explicit UTC SCN index.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UtcIndexSpec {
-    /// The decimal UTC timestamp index in `1..=86401`.
+    /// A UTC time of day (`HH:MM:SS`) or a decimal timestamp index in `1..=86401`.
     /// Omit it for the current state (index `1`).
     pub timestamp: Option<String>,
+}
+
+impl UtcIndexSpec {
+    /// Selects the current instance (timestamp index `1`).
+    pub const fn current() -> Self {
+        Self { timestamp: None }
+    }
+
+    /// Selects an instance at the supplied UTC time of day.
+    ///
+    /// Planning validates the time (`00:00:00` through `23:59:59`) and encodes
+    /// it as the number of seconds since midnight plus two.
+    pub fn at_utc(hour: u8, minute: u8, second: u8) -> Self {
+        Self {
+            timestamp: Some(format!("{hour:02}:{minute:02}:{second:02}")),
+        }
+    }
+
+    pub(crate) fn explicit_wire_timestamp(&self) -> Option<String> {
+        let timestamp = self.timestamp.as_deref()?;
+        if timestamp.contains(':') {
+            UtcTimestamp::parse(timestamp).map(|timestamp| timestamp.index().to_string())
+        } else {
+            Some(timestamp.to_owned())
+        }
+    }
 }
 
 /// An instance OID resolved as far as the scenario inputs allow.
@@ -119,8 +145,10 @@ pub(super) fn plan_item_oid(
             SnmpInputError::oid(raw, "object does not accept a UTC SCN index").at_item(pos, raw)
         })?;
         if let Some(timestamp) = &index.timestamp {
-            oid.timestamp = UtcTimestamp::parse(timestamp)
-                .ok_or_else(|| input.invalid_oid("expected a UTC timestamp index in 1..=86401"))?;
+            oid.timestamp = UtcTimestamp::parse(timestamp).ok_or_else(|| {
+                input
+                    .invalid_oid("expected a UTC time (HH:MM:SS) or a timestamp index in 1..=86401")
+            })?;
         }
     }
     Ok(oid)

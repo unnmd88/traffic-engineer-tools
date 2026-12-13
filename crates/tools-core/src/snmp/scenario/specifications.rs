@@ -1,6 +1,6 @@
 use crate::{
     snmp::{
-        Community, OidValueDisplayFn, PhaseStep, SnmpValue, SnmpWriteAccess, Target, TargetSpec,
+        Community, OidValueDisplayFn, PhaseStep, SnmpValue, SnmpWriteAccess, TargetSpec,
         UtcIndexSpec,
     },
     stage::Stage,
@@ -19,14 +19,14 @@ pub struct ScenarioSpec {
 }
 
 impl ScenarioSpec {
-    /// Describes a GET with the supplied endpoint, community, and items.
+    /// Describes a GET for an endpoint or a target with a profile and known SCN.
     pub fn get(
-        endpoint: impl Into<Target>,
+        target: impl Into<TargetSpec>,
         community: impl Into<Community>,
         items: impl IntoIterator<Item: Into<GetItemSpec>>,
     ) -> Self {
         Self {
-            target: TargetSpec::new(endpoint),
+            target: target.into(),
             operation: Operation::Get {
                 community: community.into(),
                 items: items.into_iter().map(Into::into).collect(),
@@ -34,14 +34,14 @@ impl ScenarioSpec {
         }
     }
 
-    /// Describes a SET with the supplied endpoint, access, and items.
+    /// Describes a SET for an endpoint or a target with a profile and known SCN.
     pub fn set(
-        endpoint: impl Into<Target>,
+        target: impl Into<TargetSpec>,
         access: impl Into<SnmpWriteAccess>,
         items: impl IntoIterator<Item = SetItemSpec>,
     ) -> Self {
         Self {
-            target: TargetSpec::new(endpoint),
+            target: target.into(),
             operation: Operation::Set {
                 access: access.into(),
                 items: items.into_iter().collect(),
@@ -121,6 +121,13 @@ impl GetItemSpec {
             decoder: ValueDecoder::Profile,
         }
     }
+
+    /// Selects the UTC instance for the target's SCN.
+    #[must_use]
+    pub fn with_utc_index(mut self, index: UtcIndexSpec) -> Self {
+        self.utc_index = Some(index);
+        self
+    }
 }
 
 impl From<&str> for GetItemSpec {
@@ -169,6 +176,13 @@ impl SetItemSpec {
             utc_index: None,
             value: value.into(),
         }
+    }
+
+    /// Selects the UTC instance for the target's SCN.
+    #[must_use]
+    pub fn with_utc_index(mut self, index: UtcIndexSpec) -> Self {
+        self.utc_index = Some(index);
+        self
     }
 
     /// Describes text to encode with the selected profile.

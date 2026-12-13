@@ -46,7 +46,8 @@ message size constrains the length, and the agent controls access.
 [RFC 3584](https://www.rfc-editor.org/rfc/rfc3584.html#section-5.3) ·
 [Community type](crates/tools-core/src/snmp/community.rs)
 
-`snmp::ScenarioSpec` combines that target with one `Operation`. The operations
+`snmp::ScenarioSpec` combines that target with one `Operation`. The GET and SET
+constructors accept a full `TargetSpec` or an endpoint. The operations
 are GET, SET, an individual phase request, and one pass through a timed phase
 cycle. `ScenarioSpec::plan` validates everything that can be checked offline,
 including phase numbers and durations. `ScenarioPlan::prepare` takes transport
@@ -73,9 +74,10 @@ GET and SET share the OID planner. Names and aliases use the profile object's
 addressing rule. A numeric OID
 without an explicit UTC index is used as supplied, including a known base.
 An item's optional `utc_index` identifies a numeric UTC base or overrides the
-timestamp of a UTC profile object. Omitting the timestamp selects index
-`1` for current state. An explicit timestamp is the decimal MIB index
-`1..=86401`. Values from `2` encode UTC seconds since midnight plus two.
+timestamp of a UTC profile object. `UtcIndexSpec::current()` selects index `1`.
+`UtcIndexSpec::at_utc(hour, minute, second)` describes a UTC time of day.
+Planning validates that time and encodes it as UTC seconds since midnight plus
+two. Callers can also supply the decimal MIB index in `1..=86401` directly.
 `GetItemSpec::label` overrides the catalog name in the response.
 [UTMC Objects Registry, UTCType2TimeStamp](https://img1.wsimg.com/blobby/go/95c7434a-9932-4705-a27f-9ee92d8138be/downloads/UTMC-TS004.006%20Objects%20-%20Main%20Mar10.pdf?ver=1603730512041#page=103)
 

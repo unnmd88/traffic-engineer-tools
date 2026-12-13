@@ -72,10 +72,8 @@ fn monitor_accepts_a_plan_with_an_externally_supplied_scn() {
     let plan = ScenarioSpec::get(
         "127.0.0.1:1162",
         GET_COMMUNITY,
-        [GetItemSpec {
-            utc_index: Some(UtcIndexSpec::default()),
-            ..GetItemSpec::new("1.3.6.1.4.1.13267.3.2.5.1.1.3")
-        }],
+        [GetItemSpec::new("1.3.6.1.4.1.13267.3.2.5.1.1.3")
+            .with_utc_index(UtcIndexSpec::at_utc(1, 0, 0))],
     )
     .plan()
     .unwrap()
@@ -88,13 +86,17 @@ fn monitor_accepts_a_plan_with_an_externally_supplied_scn() {
     )
     .unwrap();
     let ScenarioDescription::SnmpGet {
-        scn, discover_scn, ..
+        scn,
+        discover_scn,
+        oids,
+        ..
     } = ScenarioDescription::from(&scenario)
     else {
         panic!("expected a GET scenario");
     };
     assert_eq!(scn.as_deref(), Some("CO101"));
     assert!(!discover_scn);
+    assert_eq!(oids[0].utc_timestamp.as_deref(), Some("3602"));
 }
 
 #[test]

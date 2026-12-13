@@ -2,30 +2,26 @@
 //!
 //! Run with `cargo run -p tools-core --example snmp_get`.
 
-use tools_core::snmp::{
-    GetItemSpec, Operation, ScenarioOutcome, ScenarioSpec, TargetSpec, UtcIndexSpec,
-};
+use tools_core::snmp::{GetItemSpec, ScenarioOutcome, ScenarioSpec, TargetSpec, UtcIndexSpec};
 
 #[tokio::main]
 async fn main() -> Result<(), tools_core::Error> {
-    let request = ScenarioSpec {
-        target: TargetSpec {
+    let request = ScenarioSpec::get(
+        TargetSpec {
             profile: Some("potok_ug405".into()),
             ..TargetSpec::new("127.0.0.1:1162")
         },
-        operation: Operation::Get {
-            community: "public".into(),
-            items: vec![
-                GetItemSpec::new("stage"),
-                GetItemSpec::new("1.3.6.1.4.1.13267.3.2.5.1.1.2.0"),
-                GetItemSpec {
-                    label: Some("stage by numeric base".into()),
-                    utc_index: Some(UtcIndexSpec::default()),
-                    ..GetItemSpec::new("1.3.6.1.4.1.13267.3.2.5.1.1.3")
-                },
-            ],
-        },
-    };
+        "public",
+        [
+            GetItemSpec::new("stage"),
+            GetItemSpec::new("1.3.6.1.4.1.13267.3.2.5.1.1.2.0"),
+            GetItemSpec {
+                label: Some("stage by numeric base".into()),
+                ..GetItemSpec::new("1.3.6.1.4.1.13267.3.2.5.1.1.3")
+                    .with_utc_index(UtcIndexSpec::current())
+            },
+        ],
+    );
 
     let plan = request.plan()?;
     for oid in plan.oids() {

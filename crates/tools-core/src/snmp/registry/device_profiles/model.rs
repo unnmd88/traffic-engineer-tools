@@ -1,4 +1,5 @@
 use async_snmp::Oid;
+use chrono::{NaiveTime, Timelike};
 
 use crate::{
     Scn,
@@ -220,7 +221,13 @@ impl UtcTimestamp {
     }
 
     pub(in crate::snmp) fn parse(text: &str) -> Option<Self> {
-        Self::new(text.trim().parse().ok()?)
+        let text = text.trim();
+        if text.contains(':') {
+            let time = NaiveTime::parse_from_str(text, "%H:%M:%S").ok()?;
+            // Chrono represents a leap second using nanoseconds beyond the ordinary range.
+            return (time.nanosecond() == 0).then(|| Self(time.num_seconds_from_midnight() + 2));
+        }
+        Self::new(text.parse().ok()?)
     }
 
     pub(in crate::snmp) const fn index(self) -> u32 {

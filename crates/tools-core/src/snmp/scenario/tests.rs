@@ -348,6 +348,9 @@ fn rejects_invalid_utc_timestamps_and_conflicting_addresses_at_the_item() {
     for (oid, timestamp) in [
         ("stage", "0"),
         ("stage", "86402"),
+        ("stage", "24:00:00"),
+        ("stage", "00:60:00"),
+        ("stage", "23:59:60"),
         ("operation_mode", "2"),
         ("1.3.6.1.4.1.13267.3.2.5.1.1.3.2.1.65", "1"),
     ] {

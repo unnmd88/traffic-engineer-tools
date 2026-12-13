@@ -208,6 +208,12 @@ impl TargetSpec {
     }
 }
 
+impl<T: Into<Target>> From<T> for TargetSpec {
+    fn from(endpoint: T) -> Self {
+        Self::new(endpoint)
+    }
+}
+
 pub(in crate::snmp) struct ResolvedTarget {
     pub(in crate::snmp) endpoint: Target,
     pub(in crate::snmp) profile: Option<&'static DeviceProfile>,
