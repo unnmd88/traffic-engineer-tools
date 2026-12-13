@@ -1,0 +1,9 @@
+timeout: 2s
+scenario:
+  query_type: snmpget
+  target:
+    host: 127.0.0.1
+  community: public
+  oids:
+    - oid: 1.3.6.1.2.1.1.1.0
+      name: sysDescr

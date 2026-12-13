@@ -19,6 +19,49 @@ Run `tctl --version` to check the version of the binary.
 
 ## Commands
 
+### `scenario` — execute one scenario
+
+`tctl scenario` reads a YAML file, executes one pass, and prints the outcome.
+See the [example configuration](examples/scenario.yaml) for a GET of
+`sysDescr.0`.
+
+```sh
+tctl scenario --config examples/scenario.yaml
+tctl scenario --config examples/scenario.yaml --target 127.0.0.1:1162
+```
+
+Set `timeout` at the root of the file to limit each SNMP exchange, including SCN
+discovery. Values such as `500ms` and `2s` are accepted. Omitting it uses the SNMP
+transport default. Exchanges are attempted once.
+
+`--target HOST[:PORT]` overrides the host and any explicit port. A host-only
+override keeps the configured port, which defaults to 161. Use brackets around
+an IPv6 address with a port. The file may omit `target.host` when the flag
+supplies it. The configured profile and SCN apply to the selected endpoint.
+
+The `scenario.query_type` field selects the operation.
+
+| Value | Operation fields |
+|---|---|
+| `snmpget` | `community` and `oids`. An item accepts `oid`, optional `name`, `with_scn`, and `raw_value`. |
+| `snmpset` | `write_community` and `oids`. Each item takes `oid` and a quoted `value`, with optional `name`, `value_type`, and `with_scn`. |
+| `snmp_request_phase` | `write_community`, `target.profile`, and a numeric `stage`. |
+| `snmp_phase_cycle` | `write_community`, `target.profile`, and a list of `steps` with a numeric `stage` and a `duration` such as `5s`. |
+
+SET and both phase operations accept a separate `read_community` for associated
+reads. A phase step's duration starts at acknowledgement. Errors return a
+nonzero exit code.
+
+GET prints the instance OID, the decoded value when available, and the raw value
+with its SNMP type. The label and any decode error follow when present. The
+label comes from the item's `name` or the profile's MIB name. Set
+`raw_value: true` to skip decoding for an item.
+
+After a successful run, `Metrics` reports preparation, execution, and total time
+in milliseconds. Preparation includes validation, transport setup, and SCN
+discovery when required. Execution includes the configured waits in a phase
+cycle.
+
 ### `poll` — run the monitor
 
 Polls devices according to a YAML configuration of tasks.

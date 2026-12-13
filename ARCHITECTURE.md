@@ -137,8 +137,21 @@ UG405 sends `GETNEXT` for the base `utcReplyGn` OID and decodes the index of the
 returned instance. One SCN applies to all OIDs the operation builds. An
 already formed exact OID is used as supplied, including its index.
 
-The CLI owns the YAML schema and builds an `snmp::ScenarioSpec` for each GET
-or SET before scheduling its plan in Monitor. YAML items use `with_scn: true` to request a UTC index for
+The CLI owns the YAML schemas. `tctl scenario` reads one standalone SNMP
+specification and calls the public planning, preparation, and execution APIs.
+It supports GET, SET, a phase request, and
+one timed phase cycle. The CLI applies the `--target` host and optional port
+before constructing the spec. The YAML `timeout` sets the timeout per SNMP
+exchange. Each GET result starts with the instance OID, followed by the decoded
+value when available and the raw SNMP value with its type. Its label and decode
+error appear when present.
+The CLI uses a monotonic clock to measure planning and preparation together
+and execution separately. It prints both durations and their sum after a
+successful run.
+[Standalone command](crates/tools-cli/src/commands/scenario/execute.rs)
+
+`tctl poll` builds an `snmp::ScenarioSpec` for each GET or SET before scheduling
+its plan in Monitor. YAML items use `with_scn: true` to request a UTC index for
 a numeric base. GET and SET discover a missing SCN when an item requires it.
 Set `query.target.scn` to use a known SCN. Flat queries with target fields
 directly under `query` use the same addressing rules. SET queries accept the

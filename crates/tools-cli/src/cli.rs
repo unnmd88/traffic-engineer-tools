@@ -39,6 +39,9 @@ pub enum Commands {
         view: PollView,
     },
 
+    /// Execute one scenario from a YAML file.
+    Scenario(Box<ScenarioArgs>),
+
     /// Encode an ASCII SCN as an SNMP UTC table index.
     #[command(after_help = "Examples
   tctl to-scn CO101
@@ -82,6 +85,16 @@ By default, the report is written to ./processed_snmp_log_<date>_<time>.log.
 File reports include the summary in the header. The summary and output
 destination are also printed to stderr.")]
     SnmpAgentLog(Box<SnmpAgentLogArgs>),
+}
+
+#[derive(Args)]
+pub struct ScenarioArgs {
+    /// Scenario configuration file.
+    #[arg(short, long)]
+    pub config: PathBuf,
+    /// Override the configured endpoint with a host and optional port.
+    #[arg(long, value_name = "HOST[:PORT]")]
+    pub target: Option<String>,
 }
 
 #[derive(Args)]
