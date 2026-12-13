@@ -1,6 +1,6 @@
 use crate::{
     polling::AttemptConfig,
-    snmp::{OperationKind, ScenarioPlan},
+    snmp::{GetPlan, PlannedOperation, ScenarioPlan, SetPlan},
 };
 
 use super::{PollSchedule, ScenarioSpecError};
@@ -28,13 +28,13 @@ pub struct ScheduledScenario {
 
 #[derive(Clone, Debug)]
 pub(super) enum ScenarioImplementation {
-    SnmpGet(SnmpPoll),
-    SnmpSet(SnmpPoll),
+    SnmpGet(SnmpPoll<GetPlan>),
+    SnmpSet(SnmpPoll<SetPlan>),
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct SnmpPoll {
-    pub(super) plan: ScenarioPlan,
+pub(super) struct SnmpPoll<P> {
+    pub(super) plan: P,
     pub(super) schedule: PollSchedule,
     pub(super) attempt: AttemptConfig,
 }
@@ -51,20 +51,55 @@ impl ScheduledScenario {
         schedule: PollSchedule,
         attempt: AttemptConfig,
     ) -> Result<Self, ScenarioSpecError> {
+        match plan.into_operation() {
+            PlannedOperation::Get(plan) => Self::snmp_get(plan, schedule, attempt),
+            PlannedOperation::Set(plan) => Self::snmp_set(plan, schedule, attempt),
+            PlannedOperation::RequestPhase(_) | PlannedOperation::PhaseCycle(_) => {
+                schedule.validate()?;
+                Err(ScenarioSpecError::UnsupportedSnmpOperation)
+            }
+        }
+    }
+
+    /// Schedules a typed SNMP GET plan for repeated execution.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the schedule is invalid or a required SCN is unavailable.
+    pub fn snmp_get(
+        plan: GetPlan,
+        schedule: PollSchedule,
+        attempt: AttemptConfig,
+    ) -> Result<Self, ScenarioSpecError> {
         schedule.validate()?;
-        let implementation: fn(SnmpPoll) -> ScenarioImplementation = match plan.kind() {
-            OperationKind::Get => ScenarioImplementation::SnmpGet,
-            OperationKind::Set => ScenarioImplementation::SnmpSet,
-            _ => return Err(ScenarioSpecError::UnsupportedSnmpOperation),
-        };
         plan.validate_discovery().map_err(Box::new)?;
-        let poll = SnmpPoll {
-            plan,
-            schedule,
-            attempt,
-        };
         Ok(Self {
-            implementation: implementation(poll),
+            implementation: ScenarioImplementation::SnmpGet(SnmpPoll {
+                plan,
+                schedule,
+                attempt,
+            }),
+        })
+    }
+
+    /// Schedules a typed SNMP SET plan for repeated execution.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the schedule is invalid or a required SCN is unavailable.
+    pub fn snmp_set(
+        plan: SetPlan,
+        schedule: PollSchedule,
+        attempt: AttemptConfig,
+    ) -> Result<Self, ScenarioSpecError> {
+        schedule.validate()?;
+        plan.validate_discovery().map_err(Box::new)?;
+        Ok(Self {
+            implementation: ScenarioImplementation::SnmpSet(SnmpPoll {
+                plan,
+                schedule,
+                attempt,
+            }),
         })
     }
 

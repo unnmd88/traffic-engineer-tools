@@ -33,13 +33,15 @@ cargo run -p tools-core --example scn -- str CO101
 
 ### SNMP scenarios
 
-Use [`ScenarioSpec`](crate::snmp::ScenarioSpec) to describe an SNMP agent and
-select an [`Operation`](crate::snmp::Operation). [`run`](crate::snmp::run) plans,
-prepares, and executes one pass. To control the stages, call
-[`plan`](crate::snmp::ScenarioSpec::plan) to validate the specification offline,
-[`with_scn`](crate::snmp::ScenarioPlan::with_scn) if you supply an SCN yourself,
-[`prepare`](crate::snmp::ScenarioPlan::prepare) to open the transport, and
-[`execute`](crate::snmp::PreparedScenario::execute) to run the operation.
+Use [`GetRequest`](crate::snmp::GetRequest) to read samples and
+[`SetRequest`](crate::snmp::SetRequest) to write bindings. Call `plan` to validate
+the request offline, `with_scn` if you supply an SCN after planning, `prepare`
+to open the transport, and `execute` to run the operation. For one-shot calls,
+each request also has a `run` method.
+
+Use [`ScenarioSpec`](crate::snmp::ScenarioSpec) and [`run`](crate::snmp::run)
+when the operation is selected at runtime. The scenario API covers GET, SET,
+phase requests, and phase cycles.
 See the [SNMP module guide](mod@crate::snmp) for complete examples.
 
 - **GET** reads the current stage from a Potok UG405 test agent at `127.0.0.1:1162`
@@ -71,10 +73,13 @@ cargo run -p tools-core --example potok_log -- input.log > annotated.log
 
 ### Monitor
 
-Describe a GET or SET with the same [`snmp::ScenarioSpec`](crate::snmp::ScenarioSpec)
-used for standalone execution. Pass its validated plan to
-[`ScheduledScenario::snmp`](crate::monitor::ScheduledScenario::snmp) to add a
-schedule and attempt policy, then supply it to `TaskConfig`.
+Pass a [`GetPlan`](crate::snmp::GetPlan) to
+[`ScheduledScenario::snmp_get`](crate::monitor::ScheduledScenario::snmp_get) or a
+[`SetPlan`](crate::snmp::SetPlan) to
+[`ScheduledScenario::snmp_set`](crate::monitor::ScheduledScenario::snmp_set)
+with a schedule and attempt policy, then supply the scenario to `TaskConfig`.
+[`ScheduledScenario::snmp`](crate::monitor::ScheduledScenario::snmp) accepts a
+GET or SET plan selected at runtime.
 
 ```rust
 use tools_core::monitor::Monitor;

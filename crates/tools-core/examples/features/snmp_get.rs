@@ -2,11 +2,11 @@
 //!
 //! Run with `cargo run -p tools-core --example snmp_get`.
 
-use tools_core::snmp::{GetItemSpec, ScenarioOutcome, ScenarioSpec, TargetSpec, UtcIndexSpec};
+use tools_core::snmp::{GetItemSpec, GetRequest, TargetSpec, UtcIndexSpec};
 
 #[tokio::main]
 async fn main() -> Result<(), tools_core::Error> {
-    let request = ScenarioSpec::get(
+    let request = GetRequest::new(
         TargetSpec::new("127.0.0.1:1162").with_profile("potok_ug405"),
         "public",
         [
@@ -28,12 +28,10 @@ async fn main() -> Result<(), tools_core::Error> {
     }
 
     // Both indexed items share one SCN discovery during preparation.
-    let mut prepared = plan.prepare(Default::default()).await?;
+    let prepared = plan.prepare(Default::default()).await?;
 
     // Reuse the prepared request for further reads of the same OIDs.
-    let ScenarioOutcome::Get(samples) = prepared.execute().await? else {
-        unreachable!("a GET scenario returns samples");
-    };
+    let samples = prepared.execute().await?;
     for sample in samples {
         let name = sample.oid_name.as_deref().unwrap_or("OID");
         println!("{name} ({}): {:?}", sample.oid, sample.raw_value);

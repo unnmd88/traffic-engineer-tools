@@ -8,11 +8,11 @@ use tokio::{
 use tools_core::{
     Scn,
     snmp::{
-        BusinessValue, Community, GetItemSpec, Operation, PhaseControlError, PhaseCycle,
-        PhaseCycleError, PhaseStep, PreparedScenario, ScenarioError, ScenarioOutcome, ScenarioSpec,
-        SetItemSpec, SnmpClient, SnmpClientConfig, SnmpError, SnmpInputError, SnmpOid,
-        SnmpPhaseControlSpec, SnmpValue, SnmpWriteAccess, TargetSpec, UtcIndexSpec, ValueDecoder,
-        prepare_phase_control, prepare_phase_cycle, run,
+        BusinessValue, Community, GetItemSpec, GetRequest, Operation, PhaseControlError,
+        PhaseCycle, PhaseCycleError, PhaseStep, PreparedScenario, ScenarioError, ScenarioOutcome,
+        ScenarioSpec, SetItemSpec, SetRequest, SnmpClient, SnmpClientConfig, SnmpError,
+        SnmpInputError, SnmpOid, SnmpPhaseControlSpec, SnmpValue, SnmpWriteAccess, TargetSpec,
+        UtcIndexSpec, ValueDecoder, prepare_phase_control, prepare_phase_cycle, run,
     },
     stage::Stage,
 };
@@ -146,11 +146,16 @@ async fn get_can_return_all_items_across_packets() {
     let oids: Vec<_> = (0..11)
         .map(|index| format!("1.3.6.1.4.1.32473.{index}"))
         .collect();
-    let spec = ScenarioSpec::get(peer.local_addr().unwrap(), "read", oids.clone());
-    let prepared = prepare_request(spec).await.unwrap();
+    let request = GetRequest::new(peer.local_addr().unwrap(), "read", oids.clone());
+    let prepared = request
+        .plan()
+        .unwrap()
+        .prepare(Default::default())
+        .await
+        .unwrap();
     let expected: Vec<_> = oids.iter().map(|oid| (oid.as_str(), Value::Null)).collect();
     let (result, reply) = tokio::join!(
-        prepared.as_get().unwrap().execute(),
+        prepared.execute(),
         timeout(Duration::from_secs(2), async {
             for batch in expected.chunks(10) {
                 exchange(&peer, b"read", PduType::GetRequest, batch, |response| {
@@ -711,26 +716,27 @@ fn supplying_scn_validates_the_deferred_set_value_offline() {
 }
 
 #[tokio::test]
-async fn declarative_and_manual_set_discover_scn_once_with_the_read_community() {
+async fn scenario_and_typed_set_discover_scn_once_with_the_read_community() {
     const WRITE_COMMUNITY: &str = "  тестовая community longer than 32 bytes  ";
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let mut request = ScenarioSpec::set(
-        peer.local_addr().unwrap(),
+    let request = SetRequest::new(
+        target(&peer, "potok_ug405"),
         SnmpWriteAccess::new(WRITE_COMMUNITY).with_read_community(""),
         [SetItemSpec {
             utc_index: Some(UtcIndexSpec::default()),
             ..SetItemSpec::profile_text(FORCE_BASE, "3")
         }],
     );
-    request.target.profile = Some("potok_ug405".into());
     timeout(Duration::from_secs(3), async {
         tokio::join!(
             async {
                 assert!(matches!(
-                    run(request.clone(), Default::default()).await.unwrap(),
+                    run(request.clone().into(), Default::default())
+                        .await
+                        .unwrap(),
                     ScenarioOutcome::SetAcknowledged
                 ));
-                let mut prepared = request
+                let prepared = request
                     .plan()
                     .unwrap()
                     .prepare(Default::default())
@@ -738,7 +744,7 @@ async fn declarative_and_manual_set_discover_scn_once_with_the_read_community() 
                     .unwrap();
                 assert_eq!(prepared.peer_addr(), peer.local_addr().unwrap());
                 assert_eq!(prepared.scn().unwrap().to_string(), "CO1");
-                let bindings = prepared.as_set().unwrap().bindings().collect::<Vec<_>>();
+                let bindings = prepared.bindings().collect::<Vec<_>>();
                 let [(oid, value)] = bindings.as_slice() else {
                     panic!("expected one prepared binding");
                 };
@@ -1134,6 +1140,11 @@ async fn phase_cycle_validates_every_step_before_discovering_scn() {
         (vec![step(1, hold), step(65, hold)], Stage::new(65)),
         (vec![step(1, hold), step(2, Duration::ZERO)], Stage::new(2)),
     ] {
+        let spec =
+            ScenarioSpec::phase_cycle(target.clone(), "potok_ug405", write_access(), steps.clone());
+        let ScenarioError::PhaseCycle(scenario_error) = spec.plan().unwrap_err() else {
+            panic!("expected an invalid phase-cycle step");
+        };
         let cycle = PhaseCycle {
             target: target.clone(),
             access: write_access(),
@@ -1142,16 +1153,20 @@ async fn phase_cycle_validates_every_step_before_discovering_scn() {
         let error = prepare_phase_cycle(cycle, Default::default())
             .await
             .unwrap_err();
-        match error {
-            PhaseCycleError::InvalidPhase {
-                position: 1, stage, ..
-            } if expected == Stage::new(65) => {
-                assert_eq!(stage, expected);
+        for error in [scenario_error, error] {
+            match error {
+                PhaseCycleError::InvalidPhase {
+                    position: 1, stage, ..
+                } if expected == Stage::new(65) => {
+                    assert_eq!(stage, expected);
+                }
+                PhaseCycleError::ZeroDuration { position: 1, stage }
+                    if expected == Stage::new(2) =>
+                {
+                    assert_eq!(stage, expected);
+                }
+                other => panic!("unexpected error: {other}"),
             }
-            PhaseCycleError::ZeroDuration { position: 1, stage } if expected == Stage::new(2) => {
-                assert_eq!(stage, expected);
-            }
-            other => panic!("unexpected error: {other}"),
         }
     }
 }

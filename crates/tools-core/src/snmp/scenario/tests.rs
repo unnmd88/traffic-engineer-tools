@@ -1,7 +1,7 @@
 use std::net::{Ipv6Addr, SocketAddrV6};
 
 use super::{
-    plan::{PlannedOperation, ScenarioPlan, SnmpSetValue, plan_get_items},
+    PlannedOperation, ScenarioPlan, SnmpSetValue, plan_get_items,
     specifications::{GetItemSpec, ScenarioSpec, SetItemSpec},
 };
 use crate::snmp::{
@@ -218,18 +218,18 @@ fn validates_set_text_ports_and_get_default_port() {
     let set = ScenarioSpec::set("[::1]:65535", "write", [item])
         .plan()
         .unwrap();
-    assert_eq!(parse_target(&set.target).unwrap().port(), 65535);
+    assert_eq!(parse_target(set.target()).unwrap().port(), 65535);
 }
 
 #[test]
 fn text_set_encodes_explicit_types_and_reports_unsupported_values() {
     let oid = "1.3.6.1.2.1.1.4.0";
     let set = set_from_raw(None, vec![raw_set(oid, "01", Some("octet_string"))]).unwrap();
-    let PlannedOperation::Set { items, .. } = set.operation else {
+    let PlannedOperation::Set(plan) = set.into_operation() else {
         panic!("expected SET plan")
     };
     assert!(matches!(
-        &items[0].1.input.value,
+        &plan.inputs().next().unwrap().value,
         SnmpSetValue::Explicit(SnmpValue::OctetString(bytes)) if bytes == &[1]
     ));
 

@@ -11,7 +11,7 @@ use tools_core::{
         TaskStatus,
     },
     polling::AttemptConfig,
-    snmp::ScenarioSpec,
+    snmp::GetRequest,
 };
 
 #[tokio::main]
@@ -19,8 +19,8 @@ async fn main() -> anyhow::Result<()> {
     println!("Available Monitor scenarios: {:?}", ScenarioKind::ALL);
 
     // 1. Describe one task: a repeating SNMP GET of a single OID.
-    let request = ScenarioSpec::get("127.0.0.1", "public", ["1.3.6.1.2.1.1.1.0"]);
-    let scenario = ScheduledScenario::snmp(
+    let request = GetRequest::new("127.0.0.1", "public", ["1.3.6.1.2.1.1.1.0"]);
+    let scenario = ScheduledScenario::snmp_get(
         request.plan()?,
         PollSchedule::fixed_delay(Duration::from_secs(1))?,
         AttemptConfig::try_new(Duration::from_millis(500), 2, Duration::from_millis(100))?,

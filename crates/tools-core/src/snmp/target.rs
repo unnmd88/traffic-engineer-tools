@@ -228,6 +228,7 @@ impl<T: Into<Target>> From<T> for TargetSpec {
     }
 }
 
+#[derive(Debug, Clone)]
 pub(in crate::snmp) struct ResolvedTarget {
     pub(in crate::snmp) endpoint: Target,
     pub(in crate::snmp) profile: Option<&'static DeviceProfile>,

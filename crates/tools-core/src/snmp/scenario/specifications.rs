@@ -6,6 +6,8 @@ use crate::{
     stage::Stage,
 };
 
+use super::{get::GetRequest, set::SetRequest};
+
 /// A declarative scenario for one SNMP agent.
 ///
 /// Use [Self::plan] to start with offline validation or [`crate::snmp::run`]
@@ -25,13 +27,7 @@ impl ScenarioSpec {
         community: impl Into<Community>,
         items: impl IntoIterator<Item: Into<GetItemSpec>>,
     ) -> Self {
-        Self {
-            target: target.into(),
-            operation: Operation::Get {
-                community: community.into(),
-                items: items.into_iter().map(Into::into).collect(),
-            },
-        }
+        GetRequest::new(target, community, items).into()
     }
 
     /// Describes a SET for an endpoint or a target with a profile and known SCN.
@@ -40,13 +36,7 @@ impl ScenarioSpec {
         access: impl Into<SnmpWriteAccess>,
         items: impl IntoIterator<Item = SetItemSpec>,
     ) -> Self {
-        Self {
-            target: target.into(),
-            operation: Operation::Set {
-                access: access.into(),
-                items: items.into_iter().collect(),
-            },
-        }
+        SetRequest::new(target, access, items).into()
     }
 
     /// Describes a request for one phase using the named controller profile.
@@ -88,6 +78,30 @@ impl ScenarioSpec {
     }
 }
 
+impl From<GetRequest> for ScenarioSpec {
+    fn from(request: GetRequest) -> Self {
+        Self {
+            target: request.target,
+            operation: Operation::Get {
+                community: request.community,
+                items: request.items,
+            },
+        }
+    }
+}
+
+impl From<SetRequest> for ScenarioSpec {
+    fn from(request: SetRequest) -> Self {
+        Self {
+            target: request.target,
+            operation: Operation::Set {
+                access: request.access,
+                items: request.items,
+            },
+        }
+    }
+}
+
 /// The scenarios available for one SNMP agent.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -120,20 +134,6 @@ pub enum Operation {
         /// One pass through these steps, including the final wait.
         steps: Vec<PhaseStep>,
     },
-}
-
-/// The kind of operation represented by a scenario plan.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum OperationKind {
-    /// Read a list of objects.
-    Get,
-    /// Write a list of bindings.
-    Set,
-    /// Request one phase.
-    RequestPhase,
-    /// Run one timed phase cycle.
-    PhaseCycle,
 }
 
 /// One item in a declarative GET request.

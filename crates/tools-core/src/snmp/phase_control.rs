@@ -6,7 +6,7 @@ use crate::{Scn, stage::Stage};
 
 use super::{
     DeviceProfile, ParseError, SnmpClient, SnmpError, SnmpInputError, SnmpOid, SnmpRequestOptions,
-    SnmpValue, SnmpWriteAccess, Target, TargetSpec,
+    SnmpValue, SnmpWriteAccess, TargetSpec,
     addressing::{PlannedOid, discovery_profile, plan_profile_oid},
     registry::device_profiles::PhaseProcedure,
     site_id::discover_scn,
@@ -21,10 +21,9 @@ const UTC_CONTROL_MODE: i32 = 3;
 /// Target and credentials for requesting a phase via SNMP.
 #[derive(Clone, Debug)]
 pub struct SnmpPhaseControlSpec {
-    target: Target,
+    pub(super) target: ResolvedTarget,
     access: SnmpWriteAccess,
     procedure: PhaseProcedure<PlannedOid>,
-    discovery: Option<&'static DeviceProfile>,
 }
 
 impl SnmpPhaseControlSpec {
@@ -34,29 +33,79 @@ impl SnmpPhaseControlSpec {
     ///
     /// Returns an error if phase control is unsupported or the OIDs cannot be planned.
     pub fn try_new(target: TargetSpec, access: SnmpWriteAccess) -> Result<Self, PhaseControlError> {
-        let ResolvedTarget {
-            endpoint,
-            profile,
-            scn,
-        } = target.resolve()?;
-        let mut procedure = plan_phase_control(profile)?;
-        if let Some(scn) = &scn {
-            for oid in procedure.addresses_mut() {
-                oid.bind_utc_scn(scn)?;
-            }
+        let target = target.resolve()?;
+        let procedure = plan_phase_control(target.profile)?;
+        let spec = Self::from_procedure(target, access, procedure)?;
+        spec.discovery_profile()?;
+        Ok(spec)
+    }
+
+    pub(super) fn from_procedure(
+        target: ResolvedTarget,
+        access: SnmpWriteAccess,
+        mut procedure: PhaseProcedure<PlannedOid>,
+    ) -> Result<Self, SnmpInputError> {
+        if let Some(scn) = &target.scn {
+            bind_phase_scn(&mut procedure, scn)?;
         }
-        let discovery = discovery_profile(profile, procedure.addresses())?;
         Ok(Self {
-            target: endpoint,
+            target,
             access,
             procedure,
-            discovery,
         })
     }
 
-    pub(super) fn procedure(&self) -> &PhaseProcedure<PlannedOid> {
-        &self.procedure
+    pub(super) fn oids(&self) -> impl Iterator<Item = &PlannedOid> {
+        self.procedure.addresses()
     }
+
+    pub(super) fn supply_scn(&mut self, scn: &Scn) -> Result<(), SnmpInputError> {
+        if self.oids().any(|oid| oid.pending_scn().is_some()) {
+            bind_phase_scn(&mut self.procedure, scn)?;
+            self.target.scn = Some(scn.clone());
+        }
+        Ok(())
+    }
+
+    pub(super) fn discovery_profile(
+        &self,
+    ) -> Result<Option<&'static DeviceProfile>, SnmpInputError> {
+        discovery_profile(self.target.profile, self.oids())
+    }
+
+    pub(super) async fn prepare(
+        mut self,
+        discovery: Option<&DeviceProfile>,
+        options: SnmpRequestOptions,
+    ) -> Result<(PreparedPhaseControl, Option<Scn>), PhaseControlError> {
+        let checks_mode = self.procedure.checks_mode();
+        let mut clients = prepare_write_clients(
+            self.target.endpoint,
+            self.access,
+            options,
+            checks_mode || discovery.is_some(),
+        )
+        .await?;
+        let discovered_scn = discover_scn(discovery, clients.reader()).await?;
+        if let Some(scn) = &discovered_scn {
+            bind_phase_scn(&mut self.procedure, scn)?;
+        }
+        let procedure = self.procedure.map(PlannedOid::into_oid);
+        if !checks_mode {
+            clients.reader = None;
+        }
+        Ok((PreparedPhaseControl { clients, procedure }, self.target.scn.or(discovered_scn)))
+    }
+}
+
+fn bind_phase_scn(
+    procedure: &mut PhaseProcedure<PlannedOid>,
+    scn: &Scn,
+) -> Result<(), SnmpInputError> {
+    for oid in procedure.addresses_mut() {
+        oid.bind_utc_scn(scn)?;
+    }
+    Ok(())
 }
 
 pub(super) fn plan_phase_control(
@@ -137,32 +186,10 @@ pub async fn prepare_phase_control(
     spec: SnmpPhaseControlSpec,
     options: SnmpRequestOptions,
 ) -> Result<PreparedPhaseControl, PhaseControlError> {
-    prepare_phase_procedure(spec.target, spec.access, spec.procedure, spec.discovery, options)
+    let discovery = spec.discovery_profile()?;
+    spec.prepare(discovery, options)
         .await
         .map(|(control, _)| control)
-}
-
-pub(super) async fn prepare_phase_procedure(
-    target: Target,
-    access: SnmpWriteAccess,
-    mut procedure: PhaseProcedure<PlannedOid>,
-    discovery: Option<&DeviceProfile>,
-    options: SnmpRequestOptions,
-) -> Result<(PreparedPhaseControl, Option<Scn>), PhaseControlError> {
-    let checks_mode = procedure.checks_mode();
-    let mut clients =
-        prepare_write_clients(target, access, options, checks_mode || discovery.is_some()).await?;
-    let scn = discover_scn(discovery, clients.reader()).await?;
-    if let Some(scn) = &scn {
-        for oid in procedure.addresses_mut() {
-            oid.bind_utc_scn(scn)?;
-        }
-    }
-    let procedure = procedure.map(PlannedOid::into_oid);
-    if !checks_mode {
-        clients.reader = None;
-    }
-    Ok((PreparedPhaseControl { clients, procedure }, scn))
 }
 
 impl PreparedPhaseControl {

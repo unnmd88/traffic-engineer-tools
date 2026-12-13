@@ -11,79 +11,104 @@ use tokio::{
 
 use crate::{
     polling::{AttemptConfig, AttemptError, PollDetails, PollReport, Pollable},
-    snmp::{PreparedGet, PreparedSet, ScenarioError, SnmpError, SnmpGetSample, SnmpRequestOptions},
+    snmp::{PreparedGet, PreparedSet, SnmpError, SnmpGetSample, SnmpRequestOptions},
 };
 
 use crate::monitor::scenario::{
-    PanicStage, PollSchedule, ScenarioBuildError, ScenarioExecution, ScenarioExecutionError,
-    ScenarioExit, ScenarioOutcome, prepare,
+    PanicStage, PollSchedule, ScenarioExecution, ScenarioExecutionError, ScenarioExit,
+    ScenarioOutcome, prepare,
     runtime::{
-        Operations, RunBudget, RunMode, ScenarioContext, ScenarioUpdate, UpdateData, panic_message,
-        wait_for_next_operation,
+        Operations, RunBudget, RunMode, ScenarioChannels, ScenarioContext, ScenarioUpdate,
+        UpdateData, panic_message, wait_for_next_operation,
     },
     schedule::PollTimer,
-    spec::SnmpPoll,
+    spec::{ScenarioImplementation, SnmpPoll},
 };
 use crate::monitor::{OperationReport, channel::ChannelSender};
 
 pub(in crate::monitor::scenario) async fn run<M: From<ScenarioUpdate> + Send>(
-    poll: SnmpPoll,
+    implementation: ScenarioImplementation,
     context: ScenarioContext,
     budget: RunBudget,
-    reports: &ChannelSender<M>,
-    mode_rx: watch::Receiver<RunMode>,
+    channels: ScenarioChannels<M>,
 ) -> ScenarioExit {
-    let SnmpPoll {
-        plan,
-        schedule,
-        attempt,
-    } = poll;
-    let transport_timeout = attempt.timeout().saturating_add(Duration::from_secs(1));
-    let preparation_timeout = transport_timeout.saturating_mul(2);
-    let options = SnmpRequestOptions {
-        timeout: transport_timeout,
-    };
-    let preparation = async {
-        plan.prepare(options).await.map_err(|error| match error {
-            ScenarioError::Input(error) => SnmpError::from(error).into(),
-            ScenarioError::Snmp(error) => error.into(),
-            error => ScenarioBuildError::Other(error.to_string()),
-        })
-    };
-    let prepared = match prepare::run(context, preparation_timeout, preparation).await {
-        Ok(prepared) => prepared,
-        Err(error) => return ScenarioExit::build_failed(error),
-    };
-    let run = ScheduledRun {
-        schedule,
-        attempt,
-        context,
-        budget,
-        reports,
-        mode_rx,
-    };
-    if let Some(request) = prepared.as_get() {
-        run.execute(request, "Read configured SNMP OIDs", ScenarioOutcome::SnmpGet)
+    match implementation {
+        ScenarioImplementation::SnmpGet(poll) => {
+            let (plan, run) = ScheduledRun::new(poll, context, budget, channels);
+            run.prepare_and_execute(
+                |options| plan.prepare(options),
+                "Read configured SNMP OIDs",
+                ScenarioOutcome::SnmpGet,
+            )
             .await
-    } else {
-        let request = prepared
-            .as_set()
-            .expect("only GET and SET plans can be scheduled");
-        run.execute(request, "Write configured SNMP values", ScenarioOutcome::SnmpSet)
+        }
+        ScenarioImplementation::SnmpSet(poll) => {
+            let (plan, run) = ScheduledRun::new(poll, context, budget, channels);
+            run.prepare_and_execute(
+                |options| plan.prepare(options),
+                "Write configured SNMP values",
+                ScenarioOutcome::SnmpSet,
+            )
             .await
+        }
     }
 }
 
-struct ScheduledRun<'a, M> {
+struct ScheduledRun<M> {
     schedule: PollSchedule,
     attempt: AttemptConfig,
     context: ScenarioContext,
     budget: RunBudget,
-    reports: &'a ChannelSender<M>,
+    reports: ChannelSender<M>,
     mode_rx: watch::Receiver<RunMode>,
 }
 
-impl<M: From<ScenarioUpdate> + Send> ScheduledRun<'_, M> {
+impl<M: From<ScenarioUpdate> + Send> ScheduledRun<M> {
+    fn new<P>(
+        poll: SnmpPoll<P>,
+        context: ScenarioContext,
+        budget: RunBudget,
+        channels: ScenarioChannels<M>,
+    ) -> (P, Self) {
+        (
+            poll.plan,
+            Self {
+                schedule: poll.schedule,
+                attempt: poll.attempt,
+                context,
+                budget,
+                reports: channels.reports,
+                mode_rx: channels.mode,
+            },
+        )
+    }
+
+    async fn prepare_and_execute<P, F>(
+        self,
+        prepare_request: impl FnOnce(SnmpRequestOptions) -> F,
+        purpose: &str,
+        outcome: fn(PollDetails<P::Output, SnmpError>) -> ScenarioOutcome,
+    ) -> ScenarioExit
+    where
+        P: Pollable<Error = SnmpError>,
+        F: Future<Output = Result<P, SnmpError>>,
+    {
+        let transport_timeout = self
+            .attempt
+            .timeout()
+            .saturating_add(Duration::from_secs(1));
+        let preparation_timeout = transport_timeout.saturating_mul(2);
+        let options = SnmpRequestOptions {
+            timeout: transport_timeout,
+        };
+        let preparation = async { prepare_request(options).await.map_err(Into::into) };
+        let prepared = match prepare::run(self.context, preparation_timeout, preparation).await {
+            Ok(prepared) => prepared,
+            Err(error) => return ScenarioExit::build_failed(error),
+        };
+        self.execute(&prepared, purpose, outcome).await
+    }
+
     async fn execute<P: Pollable<Error = SnmpError>>(
         self,
         request: &P,
@@ -109,7 +134,7 @@ impl<M: From<ScenarioUpdate> + Send> ScheduledRun<'_, M> {
         }
 
         let mut operations = Operations::new(task_id, generation, revision, reports.clone());
-        while wait_for_next_operation(&mut timer, &mut mode_rx, reports, context).await {
+        while wait_for_next_operation(&mut timer, &mut mode_rx, &reports, context).await {
             let polling = operations.poll(&attempt, request, purpose);
             let executed = AssertUnwindSafe(polling).catch_unwind().await;
             match executed {

@@ -48,30 +48,35 @@ message size constrains the length, and the agent controls access.
 [RFC 3584](https://www.rfc-editor.org/rfc/rfc3584.html#section-5.3) ·
 [Community type](crates/tools-core/src/snmp/community.rs)
 
-`snmp::ScenarioSpec` combines that target with one `Operation`. The GET and SET
-constructors accept a full `TargetSpec` or an endpoint. The
-`request_phase` and `phase_cycle` constructors also require the controller
-profile name, which takes precedence over any profile on the target.
-`ScenarioSpec::plan` validates everything that can be checked offline,
-including phase numbers and durations. `ScenarioPlan::prepare` takes transport
-options, opens the client, and can read the SCN. `PreparedScenario::execute`
-performs one pass and returns a `ScenarioOutcome`. Every call starts another
-pass. `snmp::run` calls the same three stages in order. All writes, including
-phase procedure mode changes, happen during execution.
+`snmp::GetRequest` and `snmp::SetRequest` accept a full `TargetSpec` or a bare
+endpoint. Planning validates the request offline and resolves available OIDs
+and encodings. Preparation opens the client and can read the SCN. Execution
+runs one pass and returns samples for GET or acknowledgement as `Result<(), SnmpError>`
+for SET. Each request also offers `run` to call all three stages. A prepared
+request exposes the resolved peer address, SCN, and instance OIDs. A prepared
+SET exposes its encoded bindings in request order before submission.
+[GET request](crates/tools-core/src/snmp/scenario/get.rs) ·
+[SET request](crates/tools-core/src/snmp/scenario/set.rs)
 
-After preparation, callers can inspect the resolved peer address, supplied or
-discovered SCN, and final instance OIDs. `PreparedScenario::as_set` exposes the
-encoded bindings in request order before submission.
+`snmp::Operation` is the public catalog of supported scenario kinds and their
+parameters. `snmp::ScenarioSpec` combines a target with the selected operation.
+GET and SET delegate to the typed request implementations. The
+`request_phase` and `phase_cycle` constructors also take a controller profile
+name, which takes precedence over any profile on the target. Scenario planning
+validates phase numbers and durations. A prepared scenario returns a
+`ScenarioOutcome` for each pass. `PreparedScenario::as_set` gives a caller
+access to the encoded SET bindings when the scenario was selected at runtime.
+All writes, including phase procedure mode changes, happen during execution.
 [Scenario inputs](crates/tools-core/src/snmp/scenario/specifications.rs) ·
-[Preparation and execution](crates/tools-core/src/snmp/scenario/prepare.rs)
+[Scenario execution](crates/tools-core/src/snmp/scenario/prepare.rs)
 
-Inside SNMP, `scenario` assembles declarative operations from the same
-building blocks a caller can use independently. `phase_cycle` executes a timed
-sequence through `phase_control`. Scenario preparation and phase control
-share OID planning in `addressing`, SCN reads in `site_id`, and client setup in
-`transport`. `client` exchanges SNMP varbinds using explicit instance OIDs.
-The public SNMP API is available at `tools_core::snmp`. Monitor builds
-scheduling and task lifecycle around the prepared GET and SET operations.
+`prepare_phase_cycle` and `Operation::PhaseCycle` use the same cycle planner
+and preparation code. The resulting cycle runs its timed sequence through
+`phase_control`. Scenario preparation and phase control share OID planning in
+`addressing`, SCN reads in `site_id`, and client setup in `transport`.
+`client` exchanges SNMP varbinds
+using explicit instance OIDs. The public SNMP API is available at
+`tools_core::snmp`.
 
 GET and SET share the OID planner. Names and aliases use the profile object's
 addressing rule. A numeric OID
@@ -84,9 +89,9 @@ two. Callers can also supply the decimal MIB index in `1..=86401` directly.
 `GetItemSpec::label` overrides the catalog name in the response.
 [UTMC Objects Registry, UTCType2TimeStamp](https://img1.wsimg.com/blobby/go/95c7434a-9932-4705-a27f-9ee92d8138be/downloads/UTMC-TS004.006%20Objects%20-%20Main%20Mar10.pdf?ver=1603730512041#page=103)
 
-`ScenarioPlan::oids` shows complete OIDs and any base OIDs and timestamps still
-awaiting an SCN. `ScenarioPlan::with_scn` completes those OIDs and dependent SET
-encodings offline, including for explicit UTC bases without a profile.
+The `oids` method on each plan shows complete OIDs and any base OIDs and
+timestamps still awaiting an SCN. `with_scn` completes those OIDs and dependent
+SET encodings offline, including for explicit UTC bases without a profile.
 Preparation discovers one SCN when required and supported by the selected
 profile. If discovery is unavailable, the caller can supply an SCN before
 preparation. For OID resolution alone, `plan_get_items` returns a `GetItemsPlan`
@@ -111,13 +116,13 @@ raw value, and supports a caller-supplied decoder. Decoder
 errors are available in the item's `decode_error` alongside the raw value.
 Custom value parsers use `ParseError::new` to report a diagnostic.
 
-`monitor::ScheduledScenario::snmp` takes a `snmp::ScenarioPlan` for GET or SET
-and binds it to a built-in periodic scenario. The schedule and attempt policy
-belong to that SNMP implementation. Monitor builds its task description from
-the plan's configured inputs and SCN discovery status. The description omits
-communities and decoder callbacks.
-Each SNMP worker calls `ScenarioPlan::prepare` with a preparation deadline and reuses
-`PreparedScenario::as_get` or `as_set` for scheduled attempts. Successful
+`monitor::ScheduledScenario::snmp_get` and `snmp_set` bind the corresponding
+typed plan to a periodic schedule and attempt policy. `ScheduledScenario::snmp`
+also accepts a GET or SET selected through `snmp::ScenarioPlan`. Monitor builds
+its task description from the plan's configured inputs and SCN discovery
+status. The description omits communities and decoder callbacks.
+Each SNMP worker prepares its typed plan with a preparation deadline and reuses
+the resulting `PreparedGet` or `PreparedSet` for scheduled attempts. Successful
 preparation sends `Built` internally. The orchestrator publishes `ScenarioReady`
 for the active generation before publishing the first scheduled operation's
 `OperationStarted` event. SNMP agent rejections retain the
@@ -150,7 +155,7 @@ and execution separately. It prints both durations and their sum after a
 successful run.
 [Standalone command](crates/tools-cli/src/commands/scenario/execute.rs)
 
-`tctl poll` builds an `snmp::ScenarioSpec` for each GET or SET before scheduling
+`tctl poll` builds a typed SNMP request for each GET or SET before scheduling
 its plan in Monitor. YAML items use `with_scn: true` to request a UTC index for
 a numeric base. GET and SET discover a missing SCN when an item requires it.
 Set `query.target.scn` to use a known SCN. Flat queries with target fields

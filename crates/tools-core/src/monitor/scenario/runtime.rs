@@ -12,7 +12,7 @@ use crate::{
 
 use super::{
     Generation, ScenarioBuildError, ScenarioExecution, ScenarioExecutionError, ScheduledScenario,
-    impls::repeat_snmp, schedule::PollTimer, spec::ScenarioImplementation,
+    impls::repeat_snmp, schedule::PollTimer,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -97,14 +97,7 @@ pub(in crate::monitor) async fn execute<M: From<ScenarioUpdate> + Send>(
     channels: ScenarioChannels<M>,
     stop: impl std::future::Future<Output = ()>,
 ) -> ScenarioExit {
-    let ScenarioChannels { reports, mode } = channels;
-    let execution = async {
-        match spec.implementation {
-            ScenarioImplementation::SnmpGet(poll) | ScenarioImplementation::SnmpSet(poll) => {
-                repeat_snmp::run(poll, context, budget, &reports, mode).await
-            }
-        }
-    };
+    let execution = repeat_snmp::run(spec.implementation, context, budget, channels);
     tokio::select! {
         biased;
         () = stop => ScenarioExit::Cancelled,

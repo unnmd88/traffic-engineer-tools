@@ -102,65 +102,60 @@ pub struct SnmpSetItemDescription {
 
 impl From<&ScheduledScenario> for ScenarioDescription {
     fn from(spec: &ScheduledScenario) -> Self {
-        let poll = match &spec.implementation {
-            ScenarioImplementation::SnmpGet(poll) | ScenarioImplementation::SnmpSet(poll) => poll,
-        };
-        let plan = &poll.plan;
-        let target = plan.target().to_string();
-        let profile = plan.profile().map(|profile| profile.name().to_owned());
-        let scn = plan.scn().map(ToString::to_string);
-        let discover_scn = plan.can_discover_scn();
-        let schedule = poll.schedule;
-        let attempt = poll.attempt;
-        if let Some(items) = plan.get_items() {
-            let oids = items
-                .iter()
-                .map(|item| {
-                    let input = item.input();
-                    SnmpGetItemDescription {
+        match &spec.implementation {
+            ScenarioImplementation::SnmpGet(poll) => {
+                let plan = &poll.plan;
+                let oids = plan
+                    .items()
+                    .iter()
+                    .map(|item| {
+                        let input = item.input();
+                        SnmpGetItemDescription {
+                            name: input.label.clone(),
+                            oid: input.oid.clone(),
+                            with_scn: input.utc_index.is_some(),
+                            utc_timestamp: input
+                                .utc_index
+                                .as_ref()
+                                .and_then(UtcIndexSpec::explicit_wire_timestamp),
+                        }
+                    })
+                    .collect();
+                Self::SnmpGet {
+                    target: plan.target().to_string(),
+                    profile: plan.profile().map(|profile| profile.name().to_owned()),
+                    scn: plan.scn().map(ToString::to_string),
+                    discover_scn: plan.can_discover_scn(),
+                    oids,
+                    schedule: poll.schedule,
+                    attempt: poll.attempt,
+                }
+            }
+            ScenarioImplementation::SnmpSet(poll) => {
+                let plan = &poll.plan;
+                let sets = plan
+                    .inputs()
+                    .map(|input| SnmpSetItemDescription {
                         name: input.label.clone(),
                         oid: input.oid.clone(),
+                        value: input.value.clone(),
                         with_scn: input.utc_index.is_some(),
                         utc_timestamp: input
                             .utc_index
                             .as_ref()
                             .and_then(UtcIndexSpec::explicit_wire_timestamp),
-                    }
-                })
-                .collect();
-            return Self::SnmpGet {
-                target,
-                profile,
-                scn,
-                discover_scn,
-                oids,
-                schedule,
-                attempt,
-            };
-        }
-
-        let sets = plan
-            .set_items()
-            .expect("only GET and SET plans can be scheduled")
-            .map(|input| SnmpSetItemDescription {
-                name: input.label.clone(),
-                oid: input.oid.clone(),
-                value: input.value.clone(),
-                with_scn: input.utc_index.is_some(),
-                utc_timestamp: input
-                    .utc_index
-                    .as_ref()
-                    .and_then(UtcIndexSpec::explicit_wire_timestamp),
-            })
-            .collect();
-        Self::SnmpSet {
-            target,
-            profile,
-            scn,
-            discover_scn,
-            sets,
-            schedule,
-            attempt,
+                    })
+                    .collect();
+                Self::SnmpSet {
+                    target: plan.target().to_string(),
+                    profile: plan.profile().map(|profile| profile.name().to_owned()),
+                    scn: plan.scn().map(ToString::to_string),
+                    discover_scn: plan.can_discover_scn(),
+                    sets,
+                    schedule: poll.schedule,
+                    attempt: poll.attempt,
+                }
+            }
         }
     }
 }

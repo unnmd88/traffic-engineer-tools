@@ -8,8 +8,8 @@ use tools_core::{
     monitor::{Monitor, PollSchedule, RunLimit, ScenarioSpecError, ScheduledScenario, TaskConfig},
     polling::AttemptConfig,
     snmp::{
-        GetItemSpec, Operation, ScenarioError, ScenarioSpec, SetItemSpec, SnmpInputError,
-        SnmpWriteAccess, TargetSpec, UtcIndexSpec, ValueDecoder,
+        GetItemSpec, GetRequest, SetItemSpec, SetRequest, SnmpInputError, SnmpWriteAccess,
+        TargetSpec, UtcIndexSpec, ValueDecoder,
     },
 };
 
@@ -239,18 +239,19 @@ impl TryFrom<TaskConfigDto> for InitialTask {
         };
         let limit = NonZeroU64::new(dto.limit).map_or(RunLimit::Unlimited, RunLimit::Runs);
 
-        let request = match dto.query {
+        let scenario = match dto.query {
             QueryDto::SnmpGet {
                 target,
                 community,
                 oids,
-            } => ScenarioSpec {
-                target: target.into_spec()?,
-                operation: Operation::Get {
-                    community: community.into(),
-                    items: oids.into_iter().map(GetItemDto::into_item).collect(),
-                },
-            },
+            } => {
+                let request = GetRequest::new(
+                    target.into_spec()?,
+                    community,
+                    oids.into_iter().map(GetItemDto::into_item),
+                );
+                ScheduledScenario::snmp_get(request.plan()?, schedule, attempt)
+            }
             QueryDto::SnmpSet {
                 target,
                 write_community,
@@ -261,28 +262,20 @@ impl TryFrom<TaskConfigDto> for InitialTask {
                 if let Some(read_community) = read_community {
                     access = access.with_read_community(read_community);
                 }
-                ScenarioSpec {
-                    target: target.into_spec()?,
-                    operation: Operation::Set {
-                        access,
-                        items: oids.into_iter().map(SetItemDto::into_item).collect(),
-                    },
-                }
+                let request = SetRequest::new(
+                    target.into_spec()?,
+                    access,
+                    oids.into_iter().map(SetItemDto::into_item),
+                );
+                ScheduledScenario::snmp_set(request.plan()?, schedule, attempt)
             }
-        };
-        let plan = request.plan().map_err(|error| -> anyhow::Error {
+        }
+        .map_err(|error| -> anyhow::Error {
             match error {
-                ScenarioError::Input(error) => error.into(),
+                ScenarioSpecError::SnmpInput(error) => (*error).into(),
                 error => error.into(),
             }
         })?;
-        let scenario =
-            ScheduledScenario::snmp(plan, schedule, attempt).map_err(|error| -> anyhow::Error {
-                match error {
-                    ScenarioSpecError::SnmpInput(error) => (*error).into(),
-                    error => error.into(),
-                }
-            })?;
 
         Ok(Self {
             config: TaskConfig::try_new(dto.name, scenario, dto.deep_history.unwrap_or_default())?,

@@ -253,7 +253,7 @@ struct CycleStep {
 
 #[cfg(test)]
 mod tests {
-    use tools_core::snmp::OperationKind;
+    use tools_core::snmp::Operation;
 
     use super::*;
 
@@ -333,13 +333,13 @@ scenario:
     - stage: 2
       duration: 5s
 "#;
-        for (yaml, kind) in [
-            (set, OperationKind::Set),
-            (phase, OperationKind::RequestPhase),
-            (cycle, OperationKind::PhaseCycle),
-        ] {
+        let load_and_plan = |yaml| {
             let (spec, _) = load(yaml, Some("127.0.0.1")).unwrap();
-            assert_eq!(spec.plan().unwrap().kind(), kind);
-        }
+            spec.clone().plan().unwrap();
+            spec.operation
+        };
+        assert!(matches!(load_and_plan(set), Operation::Set { .. }));
+        assert!(matches!(load_and_plan(phase), Operation::RequestPhase { .. }));
+        assert!(matches!(load_and_plan(cycle), Operation::PhaseCycle { .. }));
     }
 }

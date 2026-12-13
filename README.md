@@ -75,7 +75,7 @@ uses the `compact` view by default and accepts `--view classic`.
 - Convert an SCN to the UTC index used in an OID for a MIB browser. [SCN conversion](crates/tools-core/README.md#scn-conversion)
 - Prepare and execute SNMP requests directly. The GET example reads the current
   stage from a Potok UG405 test agent, and the SET example writes `sysContact.0`
-  on a local test agent. [Direct SNMP requests](crates/tools-core/README.md#direct-snmp-requests)
+  on a local test agent. [Direct SNMP requests](crates/tools-core/README.md#snmp-scenarios)
 - Start a monitor, run a polling scenario, and read its results. [Monitor](crates/tools-core/README.md#monitor)
 - Annotate a Potok SNMP agent log. [Potok SNMP agent logs](crates/tools-core/README.md#potok-snmp-agent-logs)
 

@@ -3,12 +3,14 @@ use std::time::Duration;
 use thiserror::Error;
 use tokio::time::sleep;
 
-use crate::stage::Stage;
+use crate::{Scn, stage::Stage};
 
 use super::{
-    PhaseControlError, PlannedOid, PreparedPhaseControl, SnmpPhaseControlSpec, SnmpRequestOptions,
-    SnmpValue, SnmpWriteAccess, TargetSpec, phase_control::encode_phase, prepare_phase_control,
+    DeviceProfile, PhaseControlError, PlannedOid, PreparedPhaseControl, SnmpPhaseControlSpec,
+    SnmpRequestOptions, SnmpValue, SnmpWriteAccess, TargetSpec,
+    phase_control::{encode_phase, plan_phase_control},
     registry::device_profiles::PhaseProcedure,
+    target::ResolvedTarget,
 };
 
 /// One pass through an ordered list of timed phase requests on a controller.
@@ -31,6 +33,12 @@ pub struct PhaseStep {
     pub duration: Duration,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct PlannedPhaseCycle {
+    pub(super) control: SnmpPhaseControlSpec,
+    steps: Vec<PlannedPhaseStep>,
+}
+
 /// A validated phase sequence with a prepared controller connection.
 #[derive(Debug)]
 pub struct PreparedPhaseCycle {
@@ -39,8 +47,8 @@ pub struct PreparedPhaseCycle {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct PlannedPhaseStep {
-    pub(super) step: PhaseStep,
+struct PlannedPhaseStep {
+    step: PhaseStep,
     value: SnmpValue,
 }
 
@@ -97,16 +105,50 @@ pub async fn prepare_phase_cycle(
     cycle: PhaseCycle,
     options: SnmpRequestOptions,
 ) -> Result<PreparedPhaseCycle, PhaseCycleError> {
-    if cycle.steps.is_empty() {
-        return Err(PhaseCycleError::Empty);
-    }
-    let control = SnmpPhaseControlSpec::try_new(cycle.target, cycle.access)?;
-    let steps = plan_steps(control.procedure(), cycle.steps)?;
-    let controller = prepare_phase_control(control, options).await?;
-    Ok(PreparedPhaseCycle::new(controller, steps))
+    let target = cycle.target.resolve().map_err(PhaseControlError::from)?;
+    let plan = plan_phase_cycle(target, cycle.access, cycle.steps)?;
+    let discovery = plan
+        .control
+        .discovery_profile()
+        .map_err(PhaseControlError::from)?;
+    plan.prepare(discovery, options)
+        .await
+        .map(|(cycle, _)| cycle)
 }
 
-pub(super) fn plan_steps(
+pub(super) fn plan_phase_cycle(
+    target: ResolvedTarget,
+    access: SnmpWriteAccess,
+    steps: Vec<PhaseStep>,
+) -> Result<PlannedPhaseCycle, PhaseCycleError> {
+    if steps.is_empty() {
+        return Err(PhaseCycleError::Empty);
+    }
+    let procedure = plan_phase_control(target.profile)?;
+    let steps = plan_steps(&procedure, steps)?;
+    let control = SnmpPhaseControlSpec::from_procedure(target, access, procedure)
+        .map_err(PhaseControlError::from)?;
+    Ok(PlannedPhaseCycle { control, steps })
+}
+
+impl PlannedPhaseCycle {
+    pub(super) async fn prepare(
+        self,
+        discovery: Option<&DeviceProfile>,
+        options: SnmpRequestOptions,
+    ) -> Result<(PreparedPhaseCycle, Option<Scn>), PhaseCycleError> {
+        let (controller, scn) = self.control.prepare(discovery, options).await?;
+        Ok((
+            PreparedPhaseCycle {
+                controller,
+                steps: self.steps,
+            },
+            scn,
+        ))
+    }
+}
+
+fn plan_steps(
     procedure: &PhaseProcedure<PlannedOid>,
     steps: Vec<PhaseStep>,
 ) -> Result<Vec<PlannedPhaseStep>, PhaseCycleError> {
@@ -133,10 +175,6 @@ pub(super) fn plan_steps(
 }
 
 impl PreparedPhaseCycle {
-    pub(super) fn new(controller: PreparedPhaseControl, steps: Vec<PlannedPhaseStep>) -> Self {
-        Self { controller, steps }
-    }
-
     pub(super) fn controller(&self) -> &PreparedPhaseControl {
         &self.controller
     }

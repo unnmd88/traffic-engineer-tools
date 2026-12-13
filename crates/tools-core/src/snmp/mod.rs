@@ -1,30 +1,28 @@
-//! Plan and run declarative scenarios for an SNMP agent from a Tokio runtime.
+//! Plan and run SNMP requests and controller scenarios from a Tokio runtime.
 //!
-//! [`Operation`] lists the available scenarios. It includes GET, SET, a request
-//! for one phase, and one pass through a timed phase cycle.
-//! [`ScenarioSpec::request_phase`] and [`ScenarioSpec::phase_cycle`] take the
-//! controller profile name as an argument.
-//! [`ScenarioSpec::plan`] validates input offline, [`ScenarioPlan::prepare`]
-//! opens the transport, and [`PreparedScenario::execute`] runs one pass.
-//! [`run`] performs the same three stages in one call.
-//! Inspect [`PreparedScenario::peer_addr`], [`PreparedScenario::scn`], and
-//! [`PreparedScenario::oids`] before executing. A prepared SET provides its
-//! encoded [`PreparedSet::bindings`].
+//! Use [`GetRequest`] or [`SetRequest`] when the operation is known in your code.
+//! Planning validates input offline. Preparation opens the transport and can
+//! read the SCN. Execution reads the requested objects or sends the prepared
+//! bindings. [`GetRequest::run`] and [`SetRequest::run`] perform all three stages.
+//! Inspect [`PreparedGet::oids`] or [`PreparedSet::bindings`] before executing.
+//!
+//! Use [`ScenarioSpec`] when the operation is selected at runtime, for example
+//! from configuration. [`Operation`] includes GET, SET, a request for one phase,
+//! and one pass through a timed phase cycle. [`run`] executes a scenario and
+//! returns a [`ScenarioOutcome`].
 //!
 //! ## Read one numeric OID
 //!
 //! This example reads `sysDescr.0` from a local SNMPv2c agent on UDP port 161.
 //!
 //! ```no_run
-//! use tools_core::snmp::{ScenarioOutcome, ScenarioSpec, run};
+//! use tools_core::snmp::GetRequest;
 //!
 //! #[tokio::main]
 //! async fn main() -> Result<(), tools_core::Error> {
-//!     let spec = ScenarioSpec::get("127.0.0.1", "public", ["1.3.6.1.2.1.1.1.0"]);
-//!     if let ScenarioOutcome::Get(samples) = run(spec, Default::default()).await? {
-//!         for sample in samples {
-//!             println!("{} = {}", sample.oid, sample.raw_value);
-//!         }
+//!     let request = GetRequest::new("127.0.0.1", "public", ["1.3.6.1.2.1.1.1.0"]);
+//!     for sample in request.run(Default::default()).await? {
+//!         println!("{} = {}", sample.oid, sample.raw_value);
 //!     }
 //!     Ok(())
 //! }
@@ -35,12 +33,12 @@
 //! A numeric OID is used as supplied unless an item specifies [`UtcIndexSpec`].
 //! MIB names and aliases use the selected profile's addressing rules.
 //! Supply a known identifier with [`TargetSpec::with_scn`]. If your application
-//! supplies the identifier after planning, use [`ScenarioPlan::with_scn`].
-//! Check [`ScenarioPlan::needs_scn`] and [`ScenarioPlan::can_discover_scn`] to see
+//! supplies the identifier after planning, use [`GetPlan::with_scn`] or
+//! [`SetPlan::with_scn`]. Check [`GetPlan::needs_scn`] and [`GetPlan::can_discover_scn`] to see
 //! whether preparation needs to discover an SCN and can discover it from the agent.
 //!
 //! ```no_run
-//! use tools_core::snmp::{GetItemSpec, ScenarioSpec, TargetSpec, UtcIndexSpec};
+//! use tools_core::snmp::{GetItemSpec, GetRequest, TargetSpec, UtcIndexSpec};
 //!
 //! # async fn read() -> Result<(), tools_core::Error> {
 //! let target = TargetSpec::new("127.0.0.1")
@@ -48,11 +46,10 @@
 //!     .with_scn("CO101");
 //! let item = GetItemSpec::new("1.3.6.1.4.1.13267.3.2.5.1.1.3")
 //!     .with_utc_index(UtcIndexSpec::at_utc(1, 0, 0));
-//! let spec = ScenarioSpec::get(target, "public", [item]);
-//! let plan = spec.plan()?;
+//! let plan = GetRequest::new(target, "public", [item]).plan()?;
 //! assert!(!plan.needs_scn());
-//! let mut prepared = plan.prepare(Default::default()).await?;
-//! let outcome = prepared.execute().await?;
+//! let prepared = plan.prepare(Default::default()).await?;
+//! let samples = prepared.execute().await?;
 //! # Ok(())
 //! # }
 //! ```
@@ -102,11 +99,12 @@ pub use phase_cycle::{
     PhaseCycle, PhaseCycleError, PhaseStep, PreparedPhaseCycle, prepare_phase_cycle,
 };
 pub use registry::device_profiles::DeviceProfile;
+pub(crate) use scenario::PlannedOperation;
 pub use scenario::{
-    GetItemSpec, GetItemsPlan, Operation, OperationKind, PlannedGetItem, PreparedGet,
+    GetItemSpec, GetItemsPlan, GetPlan, GetRequest, Operation, PlannedGetItem, PreparedGet,
     PreparedScenario, PreparedSet, ScenarioError, ScenarioOutcome, ScenarioPlan, ScenarioSpec,
-    SetItemSpec, SnmpGetSample, SnmpSetValue, SnmpSetValueSpecification, ValueDecoder,
-    plan_get_items, run,
+    SetItemSpec, SetPlan, SetRequest, SnmpGetSample, SnmpSetValue, SnmpSetValueSpecification,
+    ValueDecoder, plan_get_items, run,
 };
 pub use target::{SnmpWriteAccess, Target, TargetSpec, parse_target};
 pub use transport::SnmpRequestOptions;
