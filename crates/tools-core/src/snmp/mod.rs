@@ -2,6 +2,8 @@
 //!
 //! [`Operation`] lists the available scenarios. It includes GET, SET, a request
 //! for one phase, and one pass through a timed phase cycle.
+//! [`ScenarioSpec::request_phase`] and [`ScenarioSpec::phase_cycle`] take the
+//! controller profile name as an argument.
 //! [`ScenarioSpec::plan`] validates input offline, [`ScenarioPlan::prepare`]
 //! opens the transport, and [`PreparedScenario::execute`] runs one pass.
 //! [`run`] performs the same three stages in one call.
@@ -32,24 +34,23 @@
 //!
 //! A numeric OID is used as supplied unless an item specifies [`UtcIndexSpec`].
 //! MIB names and aliases use the selected profile's addressing rules.
-//! Check [`ScenarioPlan::needs_scn`] and [`ScenarioPlan::can_discover_scn`]
-//! to decide whether to call [`ScenarioPlan::with_scn`] with an identifier
-//! from your application. Preparation can also discover it from the agent.
+//! Supply a known identifier with [`TargetSpec::with_scn`]. If your application
+//! supplies the identifier after planning, use [`ScenarioPlan::with_scn`].
+//! Check [`ScenarioPlan::needs_scn`] and [`ScenarioPlan::can_discover_scn`] to see
+//! whether preparation needs to discover an SCN and can discover it from the agent.
 //!
 //! ```no_run
-//! use tools_core::{Scn, snmp::{GetItemSpec, ScenarioSpec, TargetSpec, UtcIndexSpec}};
+//! use tools_core::snmp::{GetItemSpec, ScenarioSpec, TargetSpec, UtcIndexSpec};
 //!
 //! # async fn read() -> Result<(), tools_core::Error> {
-//! let target = TargetSpec {
-//!     profile: Some("potok_ug405".into()),
-//!     ..TargetSpec::new("127.0.0.1")
-//! };
+//! let target = TargetSpec::new("127.0.0.1")
+//!     .with_profile("potok_ug405")
+//!     .with_scn("CO101");
 //! let item = GetItemSpec::new("1.3.6.1.4.1.13267.3.2.5.1.1.3")
 //!     .with_utc_index(UtcIndexSpec::at_utc(1, 0, 0));
 //! let spec = ScenarioSpec::get(target, "public", [item]);
 //! let plan = spec.plan()?;
-//! let scn: Scn = "CO101".parse()?;
-//! let plan = plan.with_scn(&scn)?;
+//! assert!(!plan.needs_scn());
 //! let mut prepared = plan.prepare(Default::default()).await?;
 //! let outcome = prepared.execute().await?;
 //! # Ok(())

@@ -7,10 +7,7 @@ use tools_core::snmp::{GetItemSpec, ScenarioOutcome, ScenarioSpec, TargetSpec, U
 #[tokio::main]
 async fn main() -> Result<(), tools_core::Error> {
     let request = ScenarioSpec::get(
-        TargetSpec {
-            profile: Some("potok_ug405".into()),
-            ..TargetSpec::new("127.0.0.1:1162")
-        },
+        TargetSpec::new("127.0.0.1:1162").with_profile("potok_ug405"),
         "public",
         [
             GetItemSpec::new("stage"),

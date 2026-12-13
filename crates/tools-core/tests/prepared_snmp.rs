@@ -502,12 +502,13 @@ async fn check_prepared_get_with_scn(scn: Option<Scn>) {
     const UNKNOWN_CO1_AT_0100: &str = "1.3.6.1.4.1.32473.42.3602.3.67.79.49";
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let needs_discovery = scn.is_none();
+    let target = TargetSpec::new(peer.local_addr().unwrap()).with_profile("potok_ug405");
+    let target = match scn {
+        Some(scn) => target.with_scn(scn.to_string()),
+        None => target,
+    };
     let request = ScenarioSpec::get(
-        TargetSpec {
-            profile: Some("potok_ug405".into()),
-            scn: scn.map(|scn| scn.to_string()),
-            ..TargetSpec::new(peer.local_addr().unwrap())
-        },
+        target,
         "read",
         [
             "stage".into(),
@@ -970,16 +971,9 @@ async fn peek_with_known_scn_skips_discovery_but_still_verifies_monitor_mode() {
 #[tokio::test]
 async fn potok_phase_requests_send_one_set_each_after_discovering_scn() {
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let target = TargetSpec {
-        profile: Some("potok_ug405".into()),
-        ..TargetSpec::new(peer.local_addr().unwrap())
-    };
-    let spec = |stage| ScenarioSpec {
-        target: target.clone(),
-        operation: Operation::RequestPhase {
-            access: write_access(),
-            stage: Stage::new(stage),
-        },
+    let endpoint = peer.local_addr().unwrap();
+    let spec = |stage| {
+        ScenarioSpec::request_phase(endpoint, "potok_ug405", write_access(), Stage::new(stage))
     };
     assert!(matches!(
         spec(65).plan(),
@@ -1074,21 +1068,15 @@ async fn swarco_phase_requests_use_only_the_scalar_command() {
 async fn phase_cycle_waits_from_each_acknowledgement_and_includes_the_final_wait() {
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let hold = Duration::from_millis(40);
-    let cycle = ScenarioSpec {
-        target: TargetSpec {
-            profile: Some("swarco".into()),
-            ..TargetSpec::new(peer.local_addr().unwrap())
-        },
-        operation: Operation::PhaseCycle {
-            access: write_access(),
-            steps: [2, 4]
-                .map(|stage| PhaseStep {
-                    stage: Stage::new(stage),
-                    duration: hold,
-                })
-                .to_vec(),
-        },
-    };
+    let cycle = ScenarioSpec::phase_cycle(
+        peer.local_addr().unwrap(),
+        "swarco",
+        write_access(),
+        [2, 4].map(|stage| PhaseStep {
+            stage: Stage::new(stage),
+            duration: hold,
+        }),
+    );
     let mut prepared = cycle
         .plan()
         .unwrap()

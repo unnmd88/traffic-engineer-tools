@@ -48,6 +48,44 @@ impl ScenarioSpec {
             },
         }
     }
+
+    /// Describes a request for one phase using the named controller profile.
+    ///
+    /// The profile argument replaces any profile on the supplied target.
+    /// Planning checks whether the profile supports the phase request.
+    pub fn request_phase(
+        target: impl Into<TargetSpec>,
+        profile: impl Into<String>,
+        access: impl Into<SnmpWriteAccess>,
+        stage: Stage,
+    ) -> Self {
+        Self {
+            target: target.into().with_profile(profile),
+            operation: Operation::RequestPhase {
+                access: access.into(),
+                stage,
+            },
+        }
+    }
+
+    /// Describes one pass through a timed sequence of phase requests.
+    ///
+    /// The profile argument replaces any profile on the supplied target.
+    /// Planning checks the profile, phases, and durations.
+    pub fn phase_cycle(
+        target: impl Into<TargetSpec>,
+        profile: impl Into<String>,
+        access: impl Into<SnmpWriteAccess>,
+        steps: impl IntoIterator<Item = PhaseStep>,
+    ) -> Self {
+        Self {
+            target: target.into().with_profile(profile),
+            operation: Operation::PhaseCycle {
+                access: access.into(),
+                steps: steps.into_iter().collect(),
+            },
+        }
+    }
 }
 
 /// The scenarios available for one SNMP agent.

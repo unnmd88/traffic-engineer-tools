@@ -9,7 +9,7 @@ use std::env;
 
 use anyhow::{Context, Result, bail};
 use tools_core::{
-    snmp::{Operation, ScenarioOutcome, ScenarioSpec, SnmpWriteAccess, TargetSpec, run},
+    snmp::{ScenarioOutcome, ScenarioSpec, SnmpWriteAccess, run},
     stage::Stage,
 };
 
@@ -30,13 +30,7 @@ async fn main() -> Result<()> {
         Err(env::VarError::NotPresent) => access,
         Err(error) => return Err(error).context("could not read SNMP_READ_COMMUNITY"),
     };
-    let spec = ScenarioSpec {
-        target: TargetSpec {
-            profile: Some(profile.clone()),
-            ..TargetSpec::new(target.as_str())
-        },
-        operation: Operation::RequestPhase { access, stage },
-    };
+    let spec = ScenarioSpec::request_phase(target.as_str(), profile.as_str(), access, stage);
     if let ScenarioOutcome::PhaseAcknowledged { stage } = run(spec, Default::default()).await? {
         println!("{target} acknowledged the request for phase {stage}");
     }

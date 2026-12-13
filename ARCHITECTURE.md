@@ -31,7 +31,9 @@ color, for example `GREEN restGreen`.
 [Swarco group states](crates/tools-core/src/snmp/group_state_swarco.rs)
 
 Declarative scenarios use `snmp::TargetSpec` for the agent endpoint, profile name,
-and optional known SCN. An endpoint can be an IP address or hostname and defaults
+and optional known SCN. `TargetSpec::with_profile` selects a profile by name,
+and `TargetSpec::with_scn` supplies an SCN for offline OID resolution.
+An endpoint can be an IP address or hostname and defaults
 to port 161. `TargetSpec::from_host` accepts separate host and optional port fields
 from callers such as the CLI. Hostname resolution runs during preparation. GET uses a `Community`.
 SET and both phase operations use `SnmpWriteAccess`. With omitted
@@ -47,9 +49,10 @@ message size constrains the length, and the agent controls access.
 [Community type](crates/tools-core/src/snmp/community.rs)
 
 `snmp::ScenarioSpec` combines that target with one `Operation`. The GET and SET
-constructors accept a full `TargetSpec` or an endpoint. The operations
-are GET, SET, an individual phase request, and one pass through a timed phase
-cycle. `ScenarioSpec::plan` validates everything that can be checked offline,
+constructors accept a full `TargetSpec` or an endpoint. The
+`request_phase` and `phase_cycle` constructors also require the controller
+profile name, which takes precedence over any profile on the target.
+`ScenarioSpec::plan` validates everything that can be checked offline,
 including phase numbers and durations. `ScenarioPlan::prepare` takes transport
 options, opens the client, and can read the SCN. `PreparedScenario::execute`
 performs one pass and returns a `ScenarioOutcome`. Every call starts another

@@ -7,32 +7,28 @@
 use std::{env, time::Duration};
 
 use tools_core::{
-    snmp::{Operation, PhaseStep, ScenarioSpec, TargetSpec},
+    snmp::{PhaseStep, ScenarioSpec},
     stage::Stage,
 };
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let community = env::var("SNMP_WRITE_COMMUNITY")?;
-    let cycle = ScenarioSpec {
-        target: TargetSpec {
-            profile: Some("swarco".into()),
-            ..TargetSpec::new("127.0.0.1:1161")
-        },
-        operation: Operation::PhaseCycle {
-            access: community.into(),
-            steps: vec![
-                PhaseStep {
-                    stage: Stage::new(1),
-                    duration: Duration::from_secs(10),
-                },
-                PhaseStep {
-                    stage: Stage::new(2),
-                    duration: Duration::from_secs(20),
-                },
-            ],
-        },
-    };
+    let cycle = ScenarioSpec::phase_cycle(
+        "127.0.0.1:1161",
+        "swarco",
+        community,
+        [
+            PhaseStep {
+                stage: Stage::new(1),
+                duration: Duration::from_secs(10),
+            },
+            PhaseStep {
+                stage: Stage::new(2),
+                duration: Duration::from_secs(20),
+            },
+        ],
+    );
 
     let mut prepared = cycle.plan()?.prepare(Default::default()).await?;
     prepared.execute().await?;

@@ -186,6 +186,20 @@ impl TargetSpec {
         }
     }
 
+    /// Selects the device profile by name. Planning resolves the name.
+    #[must_use]
+    pub fn with_profile(mut self, profile: impl Into<String>) -> Self {
+        self.profile = Some(profile.into());
+        self
+    }
+
+    /// Supplies a known SCN. Planning validates it and uses it to form indexed OIDs.
+    #[must_use]
+    pub fn with_scn(mut self, scn: impl Into<String>) -> Self {
+        self.scn = Some(scn.into());
+        self
+    }
+
     /// Describes an agent from separate host and optional port fields.
     ///
     /// A missing port defaults to 161. Planning validates the host, and DNS
