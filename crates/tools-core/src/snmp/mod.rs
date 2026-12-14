@@ -94,6 +94,7 @@ pub use group_state_potok_ug405::{GroupStateDefinition, GroupStatePotokUg405};
 pub use group_state_swarco::{GroupStateSwarco, SwarcoSignalState};
 pub use oid::SnmpOid;
 pub use parsers::OidValueDisplayFn;
+pub(crate) use phase_control::ensure_ug405_mode;
 pub use phase_control::{
     PhaseControlError, PreparedPhaseControl, SnmpPhaseControlSpec, prepare_phase_control,
 };

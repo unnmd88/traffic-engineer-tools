@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 use crate::{
     Scn,
     snmp2::{
-        SnmpError, SnmpOid, SnmpValue, Target,
+        SnmpOid, SnmpValue, Target,
         client::{PrepareError, WriteSession},
         objects::AddressPlan,
         phase::{PhasePlan, PreparedPhase},
@@ -11,7 +11,7 @@ use crate::{
     stage::Stage,
 };
 
-use super::{PlanError, ScenarioDescriptor};
+use super::{PhaseExecutionError, PlanError, ScenarioDescriptor};
 
 /// Requests one phase using the controller's profile.
 #[derive(Debug)]
@@ -105,7 +105,7 @@ impl PreparedRequestPhase {
     /// Sends the phase request once and returns the acknowledgement.
     ///
     /// An exchange failure can leave the result of the command unknown.
-    pub async fn execute(&mut self) -> Result<PhaseAcknowledged, SnmpError> {
+    pub async fn execute(&mut self) -> Result<PhaseAcknowledged, PhaseExecutionError> {
         self.phase.send(&self.value).await?;
         Ok(PhaseAcknowledged {
             stage: self.stage.clone(),

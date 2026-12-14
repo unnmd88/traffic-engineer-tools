@@ -248,7 +248,7 @@ impl PreparedPhaseControl {
     }
 }
 
-async fn ensure_ug405_mode(
+pub(crate) async fn ensure_ug405_mode(
     reader: &SnmpClient,
     writer: &SnmpClient,
     operation_mode: &SnmpOid,

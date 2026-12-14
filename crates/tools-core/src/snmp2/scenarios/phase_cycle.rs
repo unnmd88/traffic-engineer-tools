@@ -5,7 +5,7 @@ use thiserror::Error;
 use crate::{
     Scn,
     snmp2::{
-        SnmpError, SnmpOid, SnmpValue, Target,
+        SnmpOid, SnmpValue, Target,
         client::{PrepareError, WriteSession},
         objects::AddressPlan,
         phase::{PhasePlan, PreparedPhase},
@@ -13,7 +13,7 @@ use crate::{
     stage::Stage,
 };
 
-use super::{PlanError, ScenarioDescriptor};
+use super::{PhaseExecutionError, PlanError, ScenarioDescriptor};
 
 /// Runs one timed sequence of phase requests using one controller session.
 #[derive(Debug)]
@@ -99,9 +99,9 @@ pub struct PhaseCycleError {
     pub position: usize,
     /// Phase requested by the step.
     pub stage: Stage,
-    /// Failure reported by the SNMP client.
+    /// Why the phase procedure stopped.
     #[source]
-    pub source: SnmpError,
+    pub source: PhaseExecutionError,
 }
 
 /// A phase cycle ready to run through its steps on one controller.

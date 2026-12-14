@@ -6,7 +6,7 @@ use tools_core::{
     snmp2::{
         Target,
         client::{ReadSession, WriteSession},
-        objects::Address,
+        objects::{Address, ObjectIndex},
         profiles,
         scenarios::{self, Get, PhaseCycle, PhaseStep, RequestPhase, Set, SetItem},
     },
@@ -37,8 +37,16 @@ async fn main() -> anyhow::Result<()> {
 
     let target = Target::new(agent.as_str()).with_profile(profile);
     match (id.as_str(), inputs) {
-        ("get", []) => {
-            let plan = Get::new(target, [Address::named("stage")]).plan()?;
+        ("get", inputs) => {
+            let address = match inputs {
+                [] => Address::named("stage"),
+                [address] => Address::parse(address, None)?,
+                [object, ring] => {
+                    Address::named_with_index(object, ObjectIndex::ring(ring.parse()?)?)
+                }
+                _ => bail!("get accepts an optional address and ring number"),
+            };
+            let plan = Get::new(target, [address]).plan()?;
             let prepared = plan.prepare(&ReadSession::new(community.as_str())).await?;
             for sample in prepared.execute().await? {
                 println!("{} = {}", sample.oid, sample.raw_value);
@@ -77,7 +85,7 @@ async fn main() -> anyhow::Result<()> {
             println!("Both phase requests acknowledged and their waits elapsed");
         }
         _ => bail!(
-            "get takes no inputs; set takes <object> <value>; request_phase takes <phase>; phase_cycle takes <phase> <phase>"
+            "Pass an object and value for set, one phase for request_phase, or two phases for phase_cycle"
         ),
     }
     Ok(())

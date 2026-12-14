@@ -4,6 +4,7 @@ use crate::snmp2::{
     ParseError, SnmpInputError, SnmpOid, SnmpValueType, Target,
     client::{PrepareError, Session, SessionOptions},
     objects::{AddressError, AddressPlan},
+    site_id::PlannedDiscovery,
 };
 
 /// A scenario's configuration could not be planned offline.
@@ -19,6 +20,23 @@ pub enum PlanError {
         /// Zero-based binding position.
         position: usize,
         /// Why the address was rejected.
+        #[source]
+        source: AddressError,
+    },
+    /// An instance needs an SCN and the target has no way to discover it.
+    #[error(
+        "SNMP binding {position} needs an SCN; supply one or select a profile with SCN discovery"
+    )]
+    DiscoveryUnavailable {
+        /// Zero-based position of the first binding that needs an SCN.
+        position: usize,
+    },
+    /// The profile's SCN discovery address could not be planned.
+    #[error("cannot plan SCN discovery for profile {profile}: {source}")]
+    DiscoveryAddress {
+        /// Canonical profile name.
+        profile: &'static str,
+        /// Why the discovery address was rejected.
         #[source]
         source: AddressError,
     },
@@ -83,11 +101,38 @@ pub enum PlanError {
 
 #[derive(Debug)]
 pub(in crate::snmp2) struct RequestPlan<T> {
-    pub(in crate::snmp2) target: Target,
+    target: Target,
     pub(in crate::snmp2) bindings: Vec<(AddressPlan, T)>,
+    discovery: Option<(&'static str, PlannedDiscovery)>,
 }
 
 impl<T> RequestPlan<T> {
+    pub(in crate::snmp2) fn new(
+        target: Target,
+        bindings: Vec<(AddressPlan, T)>,
+    ) -> Result<Self, PlanError> {
+        let pending = bindings
+            .iter()
+            .position(|(address, _)| address.pending_scn().is_some());
+        let discovery = if let Some(position) = pending {
+            let (profile, source) = target
+                .profile()
+                .and_then(|profile| profile.scn_discovery.map(|source| (profile.name(), source)))
+                .ok_or(PlanError::DiscoveryUnavailable { position })?;
+            let plan = source
+                .plan()
+                .map_err(|source| PlanError::DiscoveryAddress { profile, source })?;
+            Some((profile, plan))
+        } else {
+            None
+        };
+        Ok(Self {
+            target,
+            bindings,
+            discovery,
+        })
+    }
+
     pub(in crate::snmp2) fn addresses(&self) -> impl ExactSizeIterator<Item = &AddressPlan> {
         self.bindings.iter().map(|(address, _)| address)
     }
@@ -96,10 +141,7 @@ impl<T> RequestPlan<T> {
         self,
         options: SessionOptions<'_>,
     ) -> Result<(Session, Vec<(SnmpOid, T)>), PrepareError> {
-        let needs_scn = self
-            .addresses()
-            .any(|address| address.pending_scn().is_some());
-        let session = Session::open(self.target, options, needs_scn).await?;
+        let session = Session::open(self.target, options, self.discovery).await?;
         let bindings = self
             .bindings
             .into_iter()

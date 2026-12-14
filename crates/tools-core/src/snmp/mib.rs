@@ -12,3 +12,8 @@ pub(crate) const POTOK_GROUP_STATE: &[u32] = &[1, 3, 6, 1, 4, 1, 13267, 3, 2, 5,
 pub(crate) const SWARCO_STAGE: &[u32] = &[1, 3, 6, 1, 4, 1, 1618, 3, 7, 2, 11, 2];
 pub(crate) const SWARCO_COMMAND: &[u32] = &[1, 3, 6, 1, 4, 1, 1618, 3, 7, 2, 11, 1];
 pub(crate) const SWARCO_GROUP_STATE: &[u32] = &[1, 3, 6, 1, 4, 1, 1618, 3, 5, 2, 1, 6];
+
+pub(crate) const SIGNAL_RING_PREFIX: &[u32] = &[1, 3, 6, 1, 4, 1, 54182, 6, 6, 2];
+pub(crate) const SIGNAL_RING_STAGE_SUFFIX: &[u32] = &[3, 7, 2, 11, 2, 0];
+pub(crate) const SIGNAL_RING_COUNT: &[u32] = &[1, 3, 6, 1, 4, 1, 54182, 6, 6, 1, 1];
+pub(crate) const SIGNAL_INTERFACE_VERSION: &[u32] = &[1, 3, 6, 1, 4, 1, 54182, 7, 2, 1, 2];

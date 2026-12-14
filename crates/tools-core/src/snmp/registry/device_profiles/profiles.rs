@@ -283,8 +283,8 @@ static SIGNAL_RING_STAGE: ProfileObject = ProfileObject {
     aliases: &[],
     description: "Current phase within the addressed ring",
     address: Address::SingleArc {
-        prefix: &[1, 3, 6, 1, 4, 1, 54182, 6, 6, 2],
-        suffix: &[3, 7, 2, 11, 2, 0],
+        prefix: mib::SIGNAL_RING_PREFIX,
+        suffix: mib::SIGNAL_RING_STAGE_SUFFIX,
     },
     syntax: SnmpValueType::Integer,
     read: Some(ReadSpec {
@@ -298,7 +298,7 @@ static SIGNAL_INTERFACE_VERSION: ProfileObject = ProfileObject {
     aliases: &[],
     description: "Interface module version",
     address: Address::Scalar {
-        base: &[1, 3, 6, 1, 4, 1, 54182, 7, 2, 1, 2],
+        base: mib::SIGNAL_INTERFACE_VERSION,
     },
     syntax: SnmpValueType::OctetString,
     read: Some(ReadSpec {

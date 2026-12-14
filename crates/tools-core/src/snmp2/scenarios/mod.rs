@@ -7,6 +7,7 @@ mod request;
 mod request_phase;
 mod set;
 
+pub use super::phase::PhaseExecutionError;
 pub(super) use request::RequestPlan;
 
 pub use catalog::{ScenarioDescriptor, catalog, find};

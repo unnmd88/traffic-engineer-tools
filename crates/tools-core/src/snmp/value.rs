@@ -185,6 +185,7 @@ impl From<&async_snmp::Value> for SnmpValue {
             async_snmp::Value::Gauge32(v) => SnmpValue::Gauge32(*v),
             async_snmp::Value::Counter64(v) => SnmpValue::Counter64(*v),
             async_snmp::Value::OctetString(v) => SnmpValue::OctetString(v.to_vec()),
+            async_snmp::Value::Opaque(v) => SnmpValue::Opaque(v.to_vec()),
             async_snmp::Value::ObjectIdentifier(v) => SnmpValue::Oid(SnmpOid::new(v.clone())),
             async_snmp::Value::IpAddress(v) => SnmpValue::IpAddress(*v),
             async_snmp::Value::Null => SnmpValue::Null,

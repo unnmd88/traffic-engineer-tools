@@ -29,9 +29,7 @@ pub fn parse_stcip_stage_potok(value: &SnmpValue) -> Result<BusinessValue, Parse
     Ok(BusinessValue::Stage(Stage::new(parse_phase_index(value)?)))
 }
 
-pub(in crate::snmp) fn parse_signal_ring_stage(
-    value: &SnmpValue,
-) -> Result<BusinessValue, ParseError> {
+pub(crate) fn parse_signal_ring_stage(value: &SnmpValue) -> Result<BusinessValue, ParseError> {
     let phase = value
         .as_i32()
         .ok_or_else(|| ParseError::invalid_type("Integer", SnmpValueType::from(value)))?;

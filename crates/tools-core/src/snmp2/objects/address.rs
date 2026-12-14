@@ -1,10 +1,10 @@
-use std::time::Duration;
+use std::{num::NonZeroU32, time::Duration};
 
 use thiserror::Error;
 
-use crate::Scn;
+use crate::{Scn, ScnError};
 
-use super::{Object, object::Index};
+use super::{Object, object::ObjectAddress};
 use crate::snmp2::{SnmpInputError, SnmpOid, profiles::DeviceProfile};
 
 /// A UTMC UTC timestamp encoded as an OID index arc.
@@ -40,6 +40,24 @@ impl UtcIndex {
     }
 }
 
+/// An explicit index for a named object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectIndex {
+    /// UTC timestamp for an object with a UTC/SCN index.
+    Utc(UtcIndex),
+    /// One-based ring number for a ring-specific object.
+    Ring(NonZeroU32),
+}
+
+impl ObjectIndex {
+    /// Creates a ring index from a one-based ring number.
+    pub fn ring(number: u32) -> Result<Self, AddressError> {
+        NonZeroU32::new(number)
+            .map(Self::Ring)
+            .ok_or(AddressError::ZeroRing)
+    }
+}
+
 /// A reference to an SNMP instance.
 #[derive(Debug, Clone)]
 pub enum Address {
@@ -49,8 +67,8 @@ pub enum Address {
     Named {
         /// Object name or profile alias.
         name: String,
-        /// Override for an object with a UTC/SCN index.
-        utc_index: Option<UtcIndex>,
+        /// Explicit parameters for the object's index.
+        index: Option<ObjectIndex>,
     },
     /// A numeric base OID to which a UTC/SCN index will be appended.
     Utc {
@@ -88,7 +106,7 @@ impl Address {
 
         Ok(Self::Named {
             name: text.to_owned(),
-            utc_index,
+            index: utc_index.map(ObjectIndex::Utc),
         })
     }
 
@@ -96,15 +114,20 @@ impl Address {
     pub fn named(name: impl Into<String>) -> Self {
         Self::Named {
             name: name.into(),
-            utc_index: None,
+            index: None,
         }
     }
 
     /// Uses an object name or alias with an explicit UTC timestamp index.
     pub fn named_at(name: impl Into<String>, index: UtcIndex) -> Self {
+        Self::named_with_index(name, ObjectIndex::Utc(index))
+    }
+
+    /// Uses an object name or alias with an explicit index.
+    pub fn named_with_index(name: impl Into<String>, index: ObjectIndex) -> Self {
         Self::Named {
             name: name.into(),
-            utc_index: Some(index),
+            index: Some(index),
         }
     }
 }
@@ -136,6 +159,15 @@ pub enum AddressError {
     /// The requested object does not take a UTC index.
     #[error("object {0} does not take a UTC index")]
     UnexpectedUtcIndex(&'static str),
+    /// This object requires a ring number.
+    #[error("object {0} needs a ring number")]
+    MissingRing(&'static str),
+    /// This object does not take a ring index.
+    #[error("object {0} does not take a ring index")]
+    UnexpectedRing(&'static str),
+    /// A ring index starts at one.
+    #[error("ring number must be positive")]
+    ZeroRing,
     /// The numeric UTC index is outside the permitted range.
     #[error("UTC index {0} must be in 1..=86401")]
     InvalidUtcIndex(u32),
@@ -234,6 +266,15 @@ fn check_utc_size(base: &SnmpOid, scn_len: usize) -> Result<(), AddressError> {
     Ok(())
 }
 
+pub(in crate::snmp2) fn scn_from_utc_index(arcs: &[u32]) -> Result<Scn, ScnError> {
+    let Some((&utc, scn_index)) = arcs.split_first() else {
+        return Err(ScnError::InvalidFormat);
+    };
+    UtcIndex::from_arc(utc).map_err(|_| ScnError::InvalidFormat)?;
+    let suffix = async_snmp::Oid::new(scn_index.iter().copied());
+    Scn::from_scn_index(&suffix.to_string())
+}
+
 /// Resolves a named object, explicit instance, or UTC base offline.
 ///
 /// A named address keeps its object definition for later value encoding or
@@ -246,7 +287,7 @@ pub fn plan_address(
     match address {
         Address::Instance(oid) => AddressPlan::new(None, oid, None, scn),
         Address::Utc { base, index } => AddressPlan::new(None, base, Some(index), scn),
-        Address::Named { name, utc_index } => {
+        Address::Named { name, index } => {
             let Some(profile) = profile else {
                 return Err(AddressError::MissingProfile(name));
             };
@@ -256,23 +297,40 @@ pub fn plan_address(
                     profile: profile.name(),
                     name,
                 })?;
-            plan_object(object, utc_index, scn)
+            plan_object(object, index, scn)
         }
     }
 }
 
 pub(in crate::snmp2) fn plan_object(
     object: &'static Object,
-    index: Option<UtcIndex>,
+    index: Option<ObjectIndex>,
     scn: Option<&Scn>,
 ) -> Result<AddressPlan, AddressError> {
-    let base = object.base_oid();
-    let (oid, index) = match (object.index, index) {
-        (Index::Scalar, None) => (base.child(0), None),
-        (Index::Utc, index) => (base, Some(index.unwrap_or(UtcIndex::CURRENT))),
-        (Index::Scalar, Some(_)) => {
+    let (oid, index) = match (object.address, index) {
+        (ObjectAddress::Scalar(base), None) => {
+            (SnmpOid::new(async_snmp::Oid::new(base.iter().copied().chain([0]))), None)
+        }
+        (ObjectAddress::Utc(base), None) => (
+            SnmpOid::new(async_snmp::Oid::new(base.iter().copied())),
+            Some(UtcIndex::CURRENT),
+        ),
+        (ObjectAddress::Utc(base), Some(ObjectIndex::Utc(index))) => {
+            (SnmpOid::new(async_snmp::Oid::new(base.iter().copied())), Some(index))
+        }
+        (ObjectAddress::Ring { prefix, suffix }, Some(ObjectIndex::Ring(ring))) => {
+            let arcs = prefix
+                .iter()
+                .copied()
+                .chain([ring.get()])
+                .chain(suffix.iter().copied());
+            (SnmpOid::new(async_snmp::Oid::new(arcs)), None)
+        }
+        (_, Some(ObjectIndex::Utc(_))) => {
             return Err(AddressError::UnexpectedUtcIndex(object.name()));
         }
+        (_, Some(ObjectIndex::Ring(_))) => return Err(AddressError::UnexpectedRing(object.name())),
+        (ObjectAddress::Ring { .. }, None) => return Err(AddressError::MissingRing(object.name())),
     };
     AddressPlan::new(Some(object), oid, index, scn)
 }

@@ -1,20 +1,22 @@
-//! Built-in profiles for Potok UG405 and Swarco.
+//! Built-in SNMP device profiles.
 
 use super::{
     objects::{Object, definitions::*},
-    phase::{POTOK_PHASE, PhaseProcedure, SWARCO_PHASE},
+    phase::{PEEK_PHASE, POTOK_PHASE, PhaseProcedure, SWARCO_PHASE},
+    site_id::ScnDiscovery,
 };
+use crate::snmp::mib;
 
 /// A device's named objects and supported SNMP procedures.
 #[derive(Debug)]
 pub struct DeviceProfile {
     name: &'static str,
     objects: &'static [ProfileObject],
-    pub(super) scn_source: Option<&'static Object>,
+    pub(super) scn_discovery: Option<ScnDiscovery>,
     pub(super) phase: Option<&'static PhaseProcedure>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 struct ProfileObject {
     object: &'static Object,
     aliases: &'static [&'static str],
@@ -48,7 +50,7 @@ impl DeviceProfile {
 
     /// Returns whether preparation can read the SCN from this profile's agent.
     pub const fn supports_scn_discovery(&self) -> bool {
-        self.scn_source.is_some()
+        self.scn_discovery.is_some()
     }
 
     /// Returns whether the profile provides a phase request procedure.
@@ -61,26 +63,31 @@ const STAGE: &[&str] = &["stage", "фаза", "current_stage"];
 const SET_STAGE: &[&str] = &["set_stage", "set_phase", "force_stage", "phase_command"];
 const GROUPS: &[&str] = &["groups", "groups_state", "group_state"];
 
+const UG405_STAGE: ProfileObject = ProfileObject {
+    object: &UTC_REPLY_GN,
+    aliases: STAGE,
+};
+const UG405_MODE: ProfileObject = ProfileObject {
+    object: &UTC_OPERATION_MODE,
+    aliases: &["operation mode", "operation_mode", "mode", "opmode"],
+};
+const UG405_TAKEOVER: ProfileObject = ProfileObject {
+    object: &UTC_TAKEOVER,
+    aliases: &["to", "to_bit"],
+};
+const UG405_FORCE_STAGE: ProfileObject = ProfileObject {
+    object: &UTC_FORCE_STAGE,
+    aliases: SET_STAGE,
+};
+
 /// Potok controller using the UG405 object set.
 pub static POTOK_UG405: DeviceProfile = DeviceProfile {
     name: "potok_ug405",
     objects: &[
-        ProfileObject {
-            object: &UTC_REPLY_GN,
-            aliases: STAGE,
-        },
-        ProfileObject {
-            object: &UTC_OPERATION_MODE,
-            aliases: &["operation mode", "operation_mode", "mode", "opmode"],
-        },
-        ProfileObject {
-            object: &UTC_TAKEOVER,
-            aliases: &["to", "to_bit"],
-        },
-        ProfileObject {
-            object: &UTC_FORCE_STAGE,
-            aliases: SET_STAGE,
-        },
+        UG405_STAGE,
+        UG405_MODE,
+        UG405_TAKEOVER,
+        UG405_FORCE_STAGE,
         ProfileObject {
             object: &POTOK_SCN,
             aliases: &["scn"],
@@ -94,8 +101,16 @@ pub static POTOK_UG405: DeviceProfile = DeviceProfile {
             aliases: GROUPS,
         },
     ],
-    scn_source: Some(&POTOK_SCN),
+    scn_discovery: Some(ScnDiscovery::GetValue(&POTOK_SCN)),
     phase: Some(&POTOK_PHASE),
+};
+
+/// Peek controller using UG405 and GETNEXT site discovery.
+pub static PEEK_UG405: DeviceProfile = DeviceProfile {
+    name: "peek",
+    objects: &[UG405_STAGE, UG405_MODE, UG405_TAKEOVER, UG405_FORCE_STAGE],
+    scn_discovery: Some(ScnDiscovery::GetNextUtcIndex(mib::UTC_REPLY_GN)),
+    phase: Some(&PEEK_PHASE),
 };
 
 /// Swarco controller using STCIP.
@@ -115,11 +130,32 @@ pub static SWARCO: DeviceProfile = DeviceProfile {
             aliases: GROUPS,
         },
     ],
-    scn_source: None,
+    scn_discovery: None,
     phase: Some(&SWARCO_PHASE),
 };
 
-static PROFILES: &[&DeviceProfile] = &[&POTOK_UG405, &SWARCO];
+/// Signal SXTP controller with ring-specific objects.
+pub static SIGNAL_SXTP: DeviceProfile = DeviceProfile {
+    name: "signal_sxtp",
+    objects: &[
+        ProfileObject {
+            object: &SIGNAL_RING_STAGE,
+            aliases: STAGE,
+        },
+        ProfileObject {
+            object: &SIGNAL_RING_COUNT,
+            aliases: &[],
+        },
+        ProfileObject {
+            object: &SIGNAL_INTERFACE_VERSION,
+            aliases: &[],
+        },
+    ],
+    scn_discovery: None,
+    phase: None,
+};
+
+static PROFILES: &[&DeviceProfile] = &[&POTOK_UG405, &SWARCO, &PEEK_UG405, &SIGNAL_SXTP];
 
 /// Lists the built-in device profiles.
 pub const fn catalog() -> &'static [&'static DeviceProfile] {

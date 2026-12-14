@@ -97,7 +97,7 @@ impl Set {
                 Ok((address, value))
             })
             .collect::<Result<_, PlanError>>()?;
-        Ok(SetPlan(RequestPlan { target, bindings }))
+        Ok(SetPlan(RequestPlan::new(target, bindings)?))
     }
 }
 

@@ -10,7 +10,7 @@ responsibility. [Module declarations](crates/tools-core/src/lib.rs)
 | [`monitor`](crates/tools-core/src/monitor/mod.rs) | Runs and manages device scenarios. Owns task configuration, lifecycle, and results. |
 | [`polling`](crates/tools-core/src/polling/mod.rs) | Executes an operation with timeouts and retries and reports its attempts. The same mechanism works with any `Pollable` adapter. |
 | [`snmp`](crates/tools-core/src/snmp/mod.rs) | Provides standalone SNMP scenarios, an SNMP client, and device profiles for addressing and value codecs. |
-| [`snmp2`](crates/tools-core/src/snmp2/mod.rs) | Evaluates the standalone SNMP API with the Potok UG405 and Swarco profiles. |
+| [`snmp2`](crates/tools-core/src/snmp2/mod.rs) | Evaluates the standalone SNMP API with Potok UG405, Peek UG405, Swarco, and Signal SXTP profiles. |
 | [`scn`](crates/tools-core/src/scn.rs) | Converts site identifiers between text and index representations. |
 | [`stage`](crates/tools-core/src/stage.rs) | Defines and parses traffic signal stage numbers. |
 | [`potok_log`](crates/tools-core/src/potok_log/mod.rs) | Annotates Potok SNMP agent logs with UG405 stage information. |
@@ -199,35 +199,53 @@ the distinct `utcReplyGn` instances it found and prints the responses.
 
 ## Standalone SNMP API under evaluation
 
-`tools_core::snmp2` exposes the built-in Potok UG405 and Swarco profiles and
-the `get`, `set`, `request_phase`, and `phase_cycle` scenarios. The scenario
-catalog provides IDs, descriptions, and offline profile support checks.
+`tools_core::snmp2` exposes the built-in Potok UG405, Peek UG405, Swarco, and
+Signal SXTP profiles and the `get`, `set`, `request_phase`, and `phase_cycle`
+scenarios. The scenario catalog provides IDs, descriptions, and offline profile
+support checks.
 Each scenario implements its lifecycle and declares its descriptor alongside
 the implementation. Monitor and `tctl` use the existing `snmp` API until a
 separate migration.
 
-The object registry owns canonical names, base OIDs, instance rules, and
+The object registry owns canonical names, OID templates, instance rules, and
 value codecs. Profiles select objects, add aliases, and declare their SCN
-source and phase procedure. An address explicitly selects a named object, a
-complete instance OID, or a numeric base with a UTC/SCN index. The same
-offline resolver serves callers building OIDs for a MIB browser, GET and SET
-bindings, SCN discovery, and the objects used by phase commands.
+discovery method and phase procedure. An address explicitly selects a named
+object, a complete instance OID, or a numeric base with a UTC/SCN index. The
+same offline resolver serves callers building OIDs for a MIB browser, GET and
+SET bindings, SCN discovery, and the objects used by phase commands.
 `Address::parse` converts declarative strings into these address forms. A
 supplied UTC index makes a numeric OID a base. The parser reports malformed
 numeric OIDs immediately. Profile lookup happens during address planning.
 
+Catalog consumers can use `Object::index_kind` to determine which inputs an
+object needs. The resolver adds `.0` to a scalar, uses the current UTC index
+by default for a UTC/SCN object, and requires a ring number for a ring object.
+For Signal SXTP, `Address::named_with_index("ring_stage", ObjectIndex::ring(2)?)`
+resolves the current phase in ring 2. The resolver inserts a positive ring
+number between the object's prefix and suffix. `Object::base_oid` returns the
+base for scalar and UTC/SCN objects. Ring objects expose their resolved OID
+once the caller supplies the index. The profile exposes `ring_count` so callers
+can query the configured upper bound. An explicit ring number can be resolved
+offline and used without a count query.
+
 `plan` validates inputs offline and exposes either complete OIDs or pending
-SCN indices. SET planning also encodes every value. `prepare` opens a session
-and reads the SCN once when pending indices require it. A write session can
-use a separate community for that read on the same resolved peer.
-`execute` performs one pass. A phase request reports command acknowledgement.
-A phase cycle uses the same procedure for every step and waits after
-each acknowledgement, including the final one. Prepared sessions retain
-resolved OIDs and can execute again.
+SCN indices. A scenario with pending indices requires a profile with SCN
+discovery. The standalone `plan_address` function also supports pending indices
+that the caller will resolve offline later. SET planning encodes every value.
+`prepare` opens a session and discovers the SCN once when pending indices
+require it. Potok reads
+`utcReplySiteID.0` with GET. Peek uses GETNEXT from `utcReplyGn` and extracts the
+SCN from a validated UTC index in the returned OID. A write session can use
+a separate read community for discovery and procedure reads on the same peer.
+`execute` performs one pass. The Peek procedure reads the operating mode
+before each phase command and verifies entry into monitor mode when starting
+in standalone mode. A phase request reports command acknowledgement. A phase
+cycle uses the same procedure for every step and waits after each
+acknowledgement, including the final one. Prepared sessions retain resolved
+OIDs and can execute again.
 
 The prototype reuses the SNMPv2c client, wire values, MIB base OIDs, and
-existing value codecs. The current profiles exercise scalar and UTC/SCN
-addressing.
+existing value codecs.
 [Offline OID example](crates/tools-core/examples/building_blocks/snmp2_oid.rs) ·
 [Scenario example](crates/tools-core/examples/features/snmp2_scenarios.rs)
 

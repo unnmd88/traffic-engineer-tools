@@ -51,7 +51,7 @@ impl Get {
                 Ok((plan, object))
             })
             .collect::<Result<_, PlanError>>()?;
-        Ok(GetPlan(RequestPlan { target, bindings }))
+        Ok(GetPlan(RequestPlan::new(target, bindings)?))
     }
 }
 

@@ -7,8 +7,8 @@ use thiserror::Error;
 use crate::Scn;
 
 use super::{
-    Community, SnmpError, SnmpInputError, SnmpValue, SnmpValueType, Target,
-    objects::{AddressError, plan_object},
+    Community, SnmpError, SnmpInputError, SnmpValue, Target, objects::AddressError,
+    site_id::PlannedDiscovery,
 };
 
 pub use crate::snmp::{SnmpClient, SnmpClientConfig, SnmpVarbind, Target as Endpoint};
@@ -43,8 +43,9 @@ impl ReadSession {
     pub(super) fn options(&self) -> SessionOptions<'_> {
         SessionOptions {
             primary: &self.community,
-            discovery: &self.community,
+            read: &self.community,
             timeout: self.timeout,
+            retain_reader: false,
         }
     }
 }
@@ -67,7 +68,7 @@ impl WriteSession {
         }
     }
 
-    /// Uses a separate read community for SCN discovery.
+    /// Uses a separate community for discovery and procedure reads.
     #[must_use]
     pub fn with_read_community(mut self, community: impl Into<Community>) -> Self {
         self.read = Some(community.into());
@@ -84,25 +85,31 @@ impl WriteSession {
     pub(super) fn options(&self) -> SessionOptions<'_> {
         SessionOptions {
             primary: &self.write,
-            discovery: self.read.as_ref().unwrap_or(&self.write),
+            read: self.read.as_ref().unwrap_or(&self.write),
             timeout: self.timeout,
+            retain_reader: false,
         }
     }
 }
 
 pub(super) struct SessionOptions<'a> {
     primary: &'a Community,
-    discovery: &'a Community,
+    read: &'a Community,
     timeout: Duration,
+    retain_reader: bool,
+}
+
+impl SessionOptions<'_> {
+    pub(super) fn retain_reader(mut self, retain: bool) -> Self {
+        self.retain_reader = retain;
+        self
+    }
 }
 
 /// A scenario could not prepare its connection or resolve its pending addresses.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum PrepareError {
-    /// The plan needs an SCN and the target offers no discovery method.
-    #[error("the plan needs an SCN; supply one or select a profile with SCN discovery")]
-    DiscoveryUnavailable,
     /// An instance address could not be completed.
     #[error(transparent)]
     Address(#[from] AddressError),
@@ -114,49 +121,42 @@ pub enum PrepareError {
 pub(super) struct Session {
     pub(super) client: SnmpClient,
     pub(super) scn: Option<Scn>,
+    reader: Option<SnmpClient>,
 }
 
 impl Session {
     pub(super) async fn open(
         target: Target,
         options: SessionOptions<'_>,
-        needs_scn: bool,
-    ) -> Result<Self, PrepareError> {
-        let discovery = if needs_scn {
-            let (name, source) = target
-                .profile
-                .and_then(|profile| profile.scn_source.map(|source| (profile.name(), source)))
-                .ok_or(PrepareError::DiscoveryUnavailable)?;
-            Some((name, plan_object(source, None, None)?.resolve(None)?))
-        } else {
-            None
-        };
-
+        discovery: Option<(&'static str, PlannedDiscovery)>,
+    ) -> Result<Self, SnmpError> {
         let client = connect(target.endpoint, options.primary, options.timeout).await?;
-        let scn = if let Some((profile, oid)) = discovery {
-            let reader = if options.primary == options.discovery {
-                client.clone()
+        let reader =
+            if (discovery.is_some() || options.retain_reader) && options.read != options.primary {
+                Some(connect(client.socket_addr().into(), options.read, options.timeout).await?)
             } else {
-                connect(client.socket_addr().into(), options.discovery, options.timeout).await?
+                None
             };
-            let binding = reader.get(&oid).await?;
-            let error = |reason| SnmpError::ScnDiscovery {
-                profile: profile.to_owned(),
-                oid: Some(oid.to_string()),
-                reason,
-            };
-            let bytes = binding.value.as_bytes().ok_or_else(|| {
-                error(format!(
-                    "expected OctetString or Opaque, got {}",
-                    SnmpValueType::from(&binding.value)
-                ))
-            })?;
-            Some(Scn::from_bytes(bytes).map_err(|source| error(source.to_string()))?)
+        let scn = if let Some((profile, discovery)) = discovery {
+            Some(
+                discovery
+                    .read(profile, reader.as_ref().unwrap_or(&client))
+                    .await?,
+            )
         } else {
             target.scn
         };
 
-        Ok(Self { client, scn })
+        let reader = reader.filter(|_| options.retain_reader);
+        Ok(Self {
+            client,
+            scn,
+            reader,
+        })
+    }
+
+    pub(super) fn reader(&self) -> &SnmpClient {
+        self.reader.as_ref().unwrap_or(&self.client)
     }
 
     pub(super) fn peer_addr(&self) -> SocketAddr {
