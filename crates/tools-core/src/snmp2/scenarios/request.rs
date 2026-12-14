@@ -4,7 +4,7 @@ use crate::snmp2::{
     ParseError, SnmpInputError, SnmpOid, SnmpValueType, Target,
     client::{PrepareError, Session, SessionOptions},
     objects::{AddressError, AddressPlan},
-    site_id::PlannedDiscovery,
+    site_id::ScnDiscovery,
 };
 
 /// A scenario's configuration could not be planned offline.
@@ -30,15 +30,6 @@ pub enum PlanError {
     DiscoveryUnavailable {
         /// Zero-based position of the first binding that needs an SCN.
         position: usize,
-    },
-    /// The profile's SCN discovery address could not be planned.
-    #[error("cannot plan SCN discovery for profile {profile}: {source}")]
-    DiscoveryAddress {
-        /// Canonical profile name.
-        profile: &'static str,
-        /// Why the discovery address was rejected.
-        #[source]
-        source: AddressError,
     },
     /// A named SET addressed an object without a write definition.
     #[error("SNMP binding {position} references read-only object {object}")]
@@ -103,7 +94,7 @@ pub enum PlanError {
 pub(in crate::snmp2) struct RequestPlan<T> {
     target: Target,
     pub(in crate::snmp2) bindings: Vec<(AddressPlan, T)>,
-    discovery: Option<(&'static str, PlannedDiscovery)>,
+    discovery: Option<ScnDiscovery>,
 }
 
 impl<T> RequestPlan<T> {
@@ -115,14 +106,12 @@ impl<T> RequestPlan<T> {
             .iter()
             .position(|(address, _)| address.pending_scn().is_some());
         let discovery = if let Some(position) = pending {
-            let (profile, source) = target
-                .profile()
-                .and_then(|profile| profile.scn_discovery.map(|source| (profile.name(), source)))
-                .ok_or(PlanError::DiscoveryUnavailable { position })?;
-            let plan = source
-                .plan()
-                .map_err(|source| PlanError::DiscoveryAddress { profile, source })?;
-            Some((profile, plan))
+            Some(
+                target
+                    .profile()
+                    .and_then(|profile| profile.scn_discovery)
+                    .ok_or(PlanError::DiscoveryUnavailable { position })?,
+            )
         } else {
             None
         };

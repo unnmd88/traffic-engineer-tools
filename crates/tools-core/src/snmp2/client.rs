@@ -8,7 +8,7 @@ use crate::Scn;
 
 use super::{
     Community, SnmpError, SnmpInputError, SnmpValue, Target, objects::AddressError,
-    site_id::PlannedDiscovery,
+    site_id::ScnDiscovery,
 };
 
 pub use crate::snmp::{SnmpClient, SnmpClientConfig, SnmpVarbind, Target as Endpoint};
@@ -128,7 +128,7 @@ impl Session {
     pub(super) async fn open(
         target: Target,
         options: SessionOptions<'_>,
-        discovery: Option<(&'static str, PlannedDiscovery)>,
+        discovery: Option<ScnDiscovery>,
     ) -> Result<Self, SnmpError> {
         let client = connect(target.endpoint, options.primary, options.timeout).await?;
         let reader =
@@ -137,12 +137,8 @@ impl Session {
             } else {
                 None
             };
-        let scn = if let Some((profile, discovery)) = discovery {
-            Some(
-                discovery
-                    .read(profile, reader.as_ref().unwrap_or(&client))
-                    .await?,
-            )
+        let scn = if let Some(discovery) = discovery {
+            Some(discovery.read(reader.as_ref().unwrap_or(&client)).await?)
         } else {
             target.scn
         };

@@ -11,9 +11,9 @@ pub mod client;
 pub mod objects;
 pub mod profiles;
 pub mod scenarios;
+pub mod site_id;
 
 mod phase;
-mod site_id;
 mod target;
 
 pub use crate::snmp::{

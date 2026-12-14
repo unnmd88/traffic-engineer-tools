@@ -5,8 +5,6 @@ use super::{
     phase::{PEEK_PHASE, POTOK_PHASE, PhaseProcedure, SWARCO_PHASE},
     site_id::ScnDiscovery,
 };
-use crate::snmp::mib;
-
 /// A device's named objects and supported SNMP procedures.
 #[derive(Debug)]
 pub struct DeviceProfile {
@@ -101,7 +99,7 @@ pub static POTOK_UG405: DeviceProfile = DeviceProfile {
             aliases: GROUPS,
         },
     ],
-    scn_discovery: Some(ScnDiscovery::GetValue(&POTOK_SCN)),
+    scn_discovery: Some(ScnDiscovery::Potok),
     phase: Some(&POTOK_PHASE),
 };
 
@@ -109,7 +107,7 @@ pub static POTOK_UG405: DeviceProfile = DeviceProfile {
 pub static PEEK_UG405: DeviceProfile = DeviceProfile {
     name: "peek",
     objects: &[UG405_STAGE, UG405_MODE, UG405_TAKEOVER, UG405_FORCE_STAGE],
-    scn_discovery: Some(ScnDiscovery::GetNextUtcIndex(mib::UTC_REPLY_GN)),
+    scn_discovery: Some(ScnDiscovery::Peek),
     phase: Some(&PEEK_PHASE),
 };
 

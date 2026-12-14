@@ -10,13 +10,14 @@ use tools_core::{
     snmp::PhaseControlError,
     snmp2::{
         BusinessValue, SnmpError, SnmpOid, SnmpValue, SnmpValueType, Target,
-        client::{PrepareError, ReadSession, WriteSession},
+        client::{PrepareError, ReadSession, SnmpClient, SnmpClientConfig, WriteSession},
         objects::{Address, AddressError, ObjectIndex, ObjectIndexKind, UtcIndex, plan_address},
         profiles::{PEEK_UG405, POTOK_UG405, SIGNAL_SXTP, SWARCO},
         scenarios::{
             self, Get, PhaseCycle, PhaseExecutionError, PhaseStep, PlanError, RequestPhase, Set,
             SetItem,
         },
+        site_id::{discover_peek_scn, discover_potok_scn},
     },
     stage::Stage,
 };
@@ -225,6 +226,32 @@ fn scenario_planning_requires_an_scn_source_for_pending_addresses() {
 }
 
 #[tokio::test]
+async fn public_scn_discovery_uses_an_existing_client() {
+    let agent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let client = SnmpClient::new(SnmpClientConfig {
+        target: agent.local_addr().unwrap().into(),
+        community: "read".into(),
+        timeout: Duration::from_secs(2),
+        retries: 0,
+        retry_delay: Duration::ZERO,
+    })
+    .await
+    .unwrap();
+
+    let (potok, ()) = tokio::join!(
+        discover_potok_scn(&client),
+        reply_with_potok_scn(&agent, Value::OctetString(b"CO1".as_slice().into())),
+    );
+    assert_eq!(potok.unwrap().as_str(), "CO1");
+
+    let (peek, ()) = tokio::join!(
+        discover_peek_scn(&client),
+        reply_to_getnext(&agent, POTOK_STAGE, Value::OctetString(vec![1].into())),
+    );
+    assert_eq!(peek.unwrap().as_str(), "CO1");
+}
+
+#[tokio::test]
 async fn potok_get_discovers_one_scn_then_decodes_both_named_objects() {
     let agent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let target = Target::new(agent.local_addr().unwrap()).with_profile(&POTOK_UG405);
@@ -235,7 +262,7 @@ async fn potok_get_discovers_one_scn_then_decodes_both_named_objects() {
 
     let (prepared, ()) = tokio::join!(
         plan.prepare(&session),
-        discover_potok_scn(&agent, Value::OctetString(b"CO1".as_slice().into())),
+        reply_with_potok_scn(&agent, Value::OctetString(b"CO1".as_slice().into())),
     );
     let prepared = prepared.unwrap();
     assert_eq!(prepared.scn().unwrap().as_str(), "CO1");
@@ -276,7 +303,7 @@ async fn potok_set_prepares_with_read_community_and_writes_only_during_execution
         .with_timeout(Duration::from_secs(2));
     let (prepared, ()) = tokio::join!(
         plan.prepare(&session),
-        discover_potok_scn(&agent, Value::Opaque(b"CO1".as_slice().into())),
+        reply_with_potok_scn(&agent, Value::Opaque(b"CO1".as_slice().into())),
     );
     let mut prepared = prepared.unwrap();
     assert_eq!(prepared.bindings()[0].0.to_string(), POTOK_FORCE);
@@ -508,7 +535,7 @@ async fn peek_discovery_rejects_responses_without_a_valid_utc_scn_index() {
     }
 }
 
-async fn discover_potok_scn(agent: &UdpSocket, value: Value) {
+async fn reply_with_potok_scn(agent: &UdpSocket, value: Value) {
     exchange(agent, b"read", PduType::GetRequest, &[(SITE_ID, Value::Null)], Some(&[value])).await;
 }
 

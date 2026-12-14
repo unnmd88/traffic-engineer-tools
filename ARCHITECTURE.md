@@ -233,10 +233,16 @@ SCN indices. A scenario with pending indices requires a profile with SCN
 discovery. The standalone `plan_address` function also supports pending indices
 that the caller will resolve offline later. SET planning encodes every value.
 `prepare` opens a session and discovers the SCN once when pending indices
-require it. Potok reads
+require it. A write session can use a separate read community for discovery
+and procedure reads on the same peer.
+
+`snmp2::site_id` exposes `discover_potok_scn` and `discover_peek_scn` for
+callers with an existing `SnmpClient`. Scenario preparation calls the same
+functions through the method selected by the profile. Potok reads
 `utcReplySiteID.0` with GET. Peek uses GETNEXT from `utcReplyGn` and extracts the
-SCN from a validated UTC index in the returned OID. A write session can use
-a separate read community for discovery and procedure reads on the same peer.
+SCN from a validated UTC index in the returned OID.
+[SCN discovery API](crates/tools-core/src/snmp2/site_id.rs)
+
 `execute` performs one pass. The Peek procedure reads the operating mode
 before each phase command and verifies entry into monitor mode when starting
 in standalone mode. A phase request reports command acknowledgement. A phase
