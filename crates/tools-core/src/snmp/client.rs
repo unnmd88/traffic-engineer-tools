@@ -10,7 +10,7 @@ use crate::snmp::{
 
 const MAX_BINDINGS_PER_REQUEST: usize = 10;
 
-pub(super) fn validate_set_item_count(count: usize) -> Result<(), SnmpInputError> {
+pub(crate) fn validate_set_item_count(count: usize) -> Result<(), SnmpInputError> {
     match count {
         0 => Err(SnmpInputError::EmptyRequest),
         1..=MAX_BINDINGS_PER_REQUEST => Ok(()),

@@ -63,7 +63,7 @@ pub fn to_stage_val_swarco_8stages(value: &str) -> Result<SnmpValue, ParseError>
     swarco_stage_value(parse_to_u32(value)?)
 }
 
-pub(super) fn swarco_stage_value(stage: u32) -> Result<SnmpValue, ParseError> {
+pub(crate) fn swarco_stage_value(stage: u32) -> Result<SnmpValue, ParseError> {
     if stage > SWARCO_MAX_STAGE {
         return Err(ParseError::invalid_value(stage, "stage > 8 not allowed for Swarco ITC-2"));
     }
@@ -72,7 +72,7 @@ pub(super) fn swarco_stage_value(stage: u32) -> Result<SnmpValue, ParseError> {
     Ok(SnmpValue::Gauge32(if stage == 8 { 1 } else { stage }))
 }
 
-pub(super) fn stage_to_bitmask(stage: u32) -> Result<Vec<u8>, ParseError> {
+pub(crate) fn stage_to_bitmask(stage: u32) -> Result<Vec<u8>, ParseError> {
     if stage == 0 || stage > 64 {
         return Err(ParseError::invalid_value(stage, "stage must be in range 1..64"));
     }

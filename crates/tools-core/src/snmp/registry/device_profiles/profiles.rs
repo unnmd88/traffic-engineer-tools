@@ -5,6 +5,7 @@ use super::phase::PhaseProcedure;
 use crate::snmp::{
     ParseError, SnmpValue, SnmpValueType,
     builders::{swarco_stage_value, to_i32, to_stage_u405, to_stage_val_swarco_8stages},
+    mib,
     parsers::{
         group_state_potok::group_state_from1_to66_potok_ug405,
         group_state_swarco::parse_swarco_group_state,
@@ -16,15 +17,15 @@ use crate::snmp::{
 const STAGE_ALIASES: &[&str] = &["stage", "фаза", "current_stage"];
 const SET_STAGE_ALIASES: &[&str] = &["set_stage", "set_phase", "force_stage", "phase_command"];
 
-const UTC_REPLY_GN: &[u32] = &[1, 3, 6, 1, 4, 1, 13267, 3, 2, 5, 1, 1, 3];
-const POTOK_SITE_ID: &[u32] = &[1, 3, 6, 1, 4, 1, 13267, 3, 2, 5, 1, 1, 2];
 const POTOK_SITE_ID_INDEX: u32 = 0;
 
 static UG405_STAGE: ProfileObject = ProfileObject {
     mib_name: Some("utcReplyGn"),
     aliases: STAGE_ALIASES,
     description: "Condition 1 confirms that a particular stage, or phase if specified is running.\nG1 and G2 shall normally be returned simultaneously to indicate that one of the following has occurred:\na) the mains supply to the signal aspects is off;\nb) manual method of traffic control is either in operation or requested;\nc) The traffic controller is switched off;\nd) The traffic controller has failed or shut down due to a fault;\ne) The interface between the OTU and the controller has been disconnected.",
-    address: Address::WithScn { base: UTC_REPLY_GN },
+    address: Address::WithScn {
+        base: mib::UTC_REPLY_GN,
+    },
     syntax: SnmpValueType::OctetString,
     read: Some(ReadSpec {
         interpret: Some(parse_ug405_stage),
@@ -37,7 +38,7 @@ static UG405_MODE: ProfileObject = ProfileObject {
     aliases: &["operation mode", "operation_mode", "mode", "opmode"],
     description: "Tells the Outstation what mode to operate in;\ntells the Instation the current mode of the Outstation.\nThe Outstation will only accept changes to the next greater or any lesser value\ni.e. standalone to monitor or monitor to utccontrol the outstation must\nreject (as bad value?) requests that increment the value by more than 1.\nIn standalone mode all output bits are set to zero. Reply bits are not sent but can be polled.\nIn monitor mode all output bits are set to zero. The OTU sends inform requests to the Instation as defined elsewhere within this MIB.\nIn utccontrol mode inform requests are sent as in monitor mode and output bits are controlled by an external system.",
     address: Address::Scalar {
-        base: &[1, 3, 6, 1, 4, 1, 13267, 3, 2, 4, 1],
+        base: mib::UTC_OPERATION_MODE,
     },
     syntax: SnmpValueType::Integer,
     read: Some(ReadSpec { interpret: None }),
@@ -51,7 +52,7 @@ static UG405_TAKE_OVER: ProfileObject = ProfileObject {
     aliases: &["to", "to_bit"],
     description: "This facility shall allow control to be accepted from a remote source.\nWhile the TO bit is set to logic 0 (inactive condition) the controller\nshall ignore the control bits specified in an associated works specification.\nWhere an ancillary MOVA unit is specified and control is via the UTC\ninterface, control shall only be operational when the Take Over bit\n(logic condition 1) is present",
     address: Address::WithScn {
-        base: &[1, 3, 6, 1, 4, 1, 13267, 3, 2, 4, 2, 1, 15],
+        base: mib::UTC_TAKEOVER,
     },
     syntax: SnmpValueType::Integer,
     read: Some(ReadSpec { interpret: None }),
@@ -65,7 +66,7 @@ pub(in crate::snmp) static UG405_FORCE_STAGE: ProfileObject = ProfileObject {
     aliases: SET_STAGE_ALIASES,
     description: "Condition 1 shall force the controller to make an immediate change to the selected stage or shall hold a selected stage subject to the following conditions:\na) if the selected stage does not have rightofway then condition 1 on the force bit for that stage, and no other, shall cause a forced change to that stage provided that a demand exists or is assumed to exist for the stage;\nb) if the controller is in an intergreen or a minimum green period, the change to the selected stage shall be deferred until the expiry of the minimum green period, provided that the force condition still exists;\nc) if the selected stage has already appeared, condition 1 on the force bit for that stage shall reset the phase maximum timers and hold that stage for so long as the condition 1 is received, provided that gap changes to another demanded stage are prevented by vehicle extensions (e.g. either by control demand signals or from local detectors).",
     address: Address::WithScn {
-        base: &[1, 3, 6, 1, 4, 1, 13267, 3, 2, 4, 2, 1, 5],
+        base: mib::UTC_FORCE_STAGE,
     },
     syntax: SnmpValueType::OctetString,
     read: Some(ReadSpec {
@@ -81,7 +82,7 @@ static POTOK_SCN: ProfileObject = ProfileObject {
     aliases: &["scn"],
     description: "Identifies which, of possibly several, equipment at this site the\nobject should be applied to. The format is a Free Text ASCII String\nTypically this could be an SCN, IP address, or a number. Potok use only index 0",
     address: Address::Fixed {
-        base: POTOK_SITE_ID,
+        base: mib::POTOK_SITE_ID,
         index: POTOK_SITE_ID_INDEX,
     },
     syntax: SnmpValueType::OctetString,
@@ -96,7 +97,7 @@ static POTOK_FIRMWARE: ProfileObject = ProfileObject {
     aliases: &["firmware", "прошивка"],
     description: "Получение версии.",
     address: Address::Scalar {
-        base: &[1, 3, 6, 1, 4, 1, 13267, 3, 2, 1, 2],
+        base: mib::POTOK_FIRMWARE,
     },
     syntax: SnmpValueType::OctetString,
     read: Some(ReadSpec {
@@ -148,7 +149,7 @@ ARROW
 ARROW_FLASH
  = 22",
     address: Address::WithScn {
-        base: &[1, 3, 6, 1, 4, 1, 13267, 3, 2, 5, 1, 1, 3, 2, 1],
+        base: mib::POTOK_GROUP_STATE,
     },
     syntax: SnmpValueType::OctetString,
     read: Some(ReadSpec {
@@ -162,7 +163,7 @@ const SWARCO_STAGE: ProfileObject = ProfileObject {
     aliases: STAGE_ALIASES,
     description: "Current phase",
     address: Address::Scalar {
-        base: &[1, 3, 6, 1, 4, 1, 1618, 3, 7, 2, 11, 2],
+        base: mib::SWARCO_STAGE,
     },
     syntax: SnmpValueType::Unsigned32,
     read: Some(ReadSpec {
@@ -183,7 +184,7 @@ static SWARCO_PHASE_COMMAND: ProfileObject = ProfileObject {
     aliases: SET_STAGE_ALIASES,
     description: "Commands the controller to go to the specified phase.\nA phase of 0 means no phase commanded.",
     address: Address::Scalar {
-        base: &[1, 3, 6, 1, 4, 1, 1618, 3, 7, 2, 11, 1],
+        base: mib::SWARCO_COMMAND,
     },
     syntax: SnmpValueType::Unsigned32,
     read: Some(ReadSpec { interpret: None }),
@@ -197,7 +198,7 @@ static SWARCO_GROUP_STATE: ProfileObject = ProfileObject {
     aliases: &["groups", "groups_state", "group_state"],
     description: "Current signal group states, with one byte per group.",
     address: Address::Scalar {
-        base: &[1, 3, 6, 1, 4, 1, 1618, 3, 5, 2, 1, 6],
+        base: mib::SWARCO_GROUP_STATE,
     },
     syntax: SnmpValueType::OctetString,
     read: Some(ReadSpec {
@@ -217,7 +218,7 @@ static PEEK_UG405: DeviceProfile = DeviceProfile {
     scn: Some(&ScnSupport {
         index: ScnIndex::UtcNow,
         discovery: Some(ScnDiscovery::GetNextIndex {
-            column: UTC_REPLY_GN,
+            column: mib::UTC_REPLY_GN,
         }),
     }),
     phase_control: Some(ug405_phase_control(true)),
@@ -237,7 +238,7 @@ static POTOK_UG405: DeviceProfile = DeviceProfile {
     scn: Some(&ScnSupport {
         index: ScnIndex::UtcNow,
         discovery: Some(ScnDiscovery::GetValue {
-            base: POTOK_SITE_ID,
+            base: mib::POTOK_SITE_ID,
             index: POTOK_SITE_ID_INDEX,
         }),
     }),

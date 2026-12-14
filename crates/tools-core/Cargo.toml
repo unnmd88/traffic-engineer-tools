@@ -33,6 +33,14 @@ path = "examples/features/snmp_request_phase.rs"
 name = "snmp_set"
 path = "examples/features/snmp_set.rs"
 
+[[example]]
+name = "snmp2_oid"
+path = "examples/building_blocks/snmp2_oid.rs"
+
+[[example]]
+name = "snmp2_scenarios"
+path = "examples/features/snmp2_scenarios.rs"
+
 [dependencies]
 thiserror = { workspace = true }
 anyhow = { workspace = true }

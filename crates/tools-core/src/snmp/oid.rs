@@ -34,11 +34,11 @@ impl SnmpOid {
         Ok(oid)
     }
 
-    pub(super) fn looks_numeric(s: &str) -> bool {
+    pub(crate) fn looks_numeric(s: &str) -> bool {
         s.is_empty() || s.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '+' | '-'))
     }
 
-    pub(super) fn validate(&self) -> Result<(), SnmpInputError> {
+    pub(crate) fn validate(&self) -> Result<(), SnmpInputError> {
         self.validate_arcs()
             .map_err(|reason| SnmpInputError::oid(self.to_string(), reason))
     }

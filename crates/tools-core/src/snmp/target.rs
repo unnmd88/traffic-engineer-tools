@@ -96,7 +96,7 @@ pub fn parse_target(target: &Target) -> Result<SocketAddr, SnmpInputError> {
     Ok(address)
 }
 
-pub(super) fn validate_target(target: Target) -> Result<Target, SnmpInputError> {
+pub(crate) fn validate_target(target: Target) -> Result<Target, SnmpInputError> {
     let address_error = match parse_target(&target) {
         Ok(address) => return Ok(address.into()),
         Err(error) => error,
