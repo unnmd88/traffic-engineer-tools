@@ -1,9 +1,10 @@
-//! Object definitions and offline resolution of instance OIDs.
+//! Addresses, object definitions, and named SET value encoding.
 
 mod address;
 pub(super) mod definitions;
 mod object;
 
-pub use address::{Address, AddressError, AddressPlan, ObjectIndex, UtcIndex, plan_address};
-pub(super) use address::{plan_object, scn_from_utc_index};
-pub use object::{Object, ObjectIndexKind};
+pub use crate::snmp::builders::encode_by_type;
+pub use address::{Address, AddressError, UtcTimestamp};
+pub use object::{Decoder, Object, ObjectIndexKind, SetValueError};
+pub(super) use object::{ObjectAddress, validate_set_wire_value};

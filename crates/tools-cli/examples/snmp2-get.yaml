@@ -1,0 +1,7 @@
+target: 127.0.0.1:1162
+community: public
+profile: potok_ug405
+timeout: 2s
+oids:
+  - oid: mode
+  - oid: stage

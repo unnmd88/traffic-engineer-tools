@@ -199,61 +199,64 @@ the distinct `utcReplyGn` instances it found and prints the responses.
 
 ## Standalone SNMP API under evaluation
 
-`tools_core::snmp2` exposes the built-in Potok UG405, Peek UG405, Swarco, and
-Signal SXTP profiles and the `get`, `set`, `request_phase`, and `phase_cycle`
-scenarios. The scenario catalog provides IDs, descriptions, and offline profile
-support checks.
-Each scenario implements its lifecycle and declares its descriptor alongside
-the implementation. Monitor and `tctl` use the existing `snmp` API until a
-separate migration.
+`tools_core::snmp2` exposes SNMP operations for applications to compose.
+Monitor, `tctl poll`, and `tctl scenario` use the existing `snmp` API.
+The prototype shares the SNMPv2c client, wire values, MIB OIDs, and value codecs.
 
-The object registry owns canonical names, OID templates, instance rules, and
-value codecs. Profiles select objects, add aliases, and declare their SCN
-discovery method and phase procedure. An address explicitly selects a named
-object, a complete instance OID, or a numeric base with a UTC/SCN index. The
-same offline resolver serves callers building OIDs for a MIB browser, GET and
-SET bindings, SCN discovery, and the objects used by phase commands.
-`Address::parse` converts declarative strings into these address forms. A
-supplied UTC index makes a numeric OID a base. The parser reports malformed
-numeric OIDs immediately. Profile lookup happens during address planning.
+- `objects` defines addresses, object index rules, value syntax, and codecs.
+  An `Address` is either a selector variant (`Named`, `NamedUtc`,
+  `NamedUtcSite`, `NamedRing`) or a raw variant (`Oid`, `UtcBase`). A selector
+  names an object by canonical name/alias or by numeric base OID and is
+  resolved in the profile; the raw variants carry a parsed `SnmpOid` and bypass
+  the registry. `Named` selects the default instance (`.0` for a scalar, the
+  current timestamp for a UTC object). `NamedUtc` pins an explicit timestamp
+  and leaves the site pending; `NamedUtcSite` adds an explicit site and
+  completes immediately; `NamedRing` inserts a one-based ring number between
+  the object's OID prefix and suffix. `UtcBase` appends a UTC index to a
+  numeric base. `Object::encode_set_value` uses the named object's custom
+  encoder or SNMP syntax; `Object::validate_set_value` checks an already typed
+  value. Both check write access and wire compatibility. Numeric addresses can
+  use a typed `SnmpValue` or `objects::encode_by_type`.
+- `profiles` maps Potok UG405, Peek UG405, Swarco, and Signal SXTP object names
+  and aliases to their definitions. `DeviceProfile::discover_scn` uses a
+  caller-supplied open client. The internal `site_id` module reads Potok's
+  `utcReplySiteID.0` with GET and obtains Peek's SCN from the validated
+  `utcReplyGn` instance returned by GETNEXT.
+- `plan` owns offline planning. `plan` resolves `(address, label)` pairs into
+  `Plan::Ready` or `Plan::Pending`: every item carries a complete instance OID
+  (or, while pending, a UTC base awaiting a site), the registry object when the
+  profile recognizes it, and its result name (the label, or the object's
+  canonical name). `Pending` completes with `with_scn` (a known SCN) or
+  `resolve` (discover + apply) and returns a `Ready` plan of
+  `{ oid, object, name }` items in input order. `PreparedGet` takes a ready
+  plan and the client and exposes a repeatable `execute`; `PreparedSet` takes a
+  ready plan, the client, and per-item values. Both materialize the operation
+  context once. A raw `Oid` is sent literally; the planner attaches the object
+  read-only when the profile recognizes the instance or base.
+- `client` provides `SnmpClient` for direct exchanges and `Session` for sharing
+  one resolved peer between read and write communities. The caller decides
+  when to read the SCN, resolve OIDs, and send each GET or SET.
 
-Catalog consumers can use `Object::index_kind` to determine which inputs an
-object needs. The resolver adds `.0` to a scalar, uses the current UTC index
-by default for a UTC/SCN object, and requires a ring number for a ring object.
-For Signal SXTP, `Address::named_with_index("ring_stage", ObjectIndex::ring(2)?)`
-resolves the current phase in ring 2. The resolver inserts a positive ring
-number between the object's prefix and suffix. `Object::base_oid` returns the
-base for scalar and UTC/SCN objects. Ring objects expose their resolved OID
-once the caller supplies the index. The profile exposes `ring_count` so callers
-can query the configured upper bound. An explicit ring number can be resolved
-offline and used without a count query.
+`Address` is plain data: callers build the variants structurally, and the only
+text entry point is `Address::parse` (also `FromStr`). It distinguishes names
+from literal numeric OIDs. A selector resolves against the profile: a
+name/alias is looked up directly, a numeric selector is matched to an object's
+base OID. `Named` resolves to the default
+instance; `NamedUtc` leaves a pending plan completed by `Pending::with_scn`
+or `Pending::resolve`; `NamedUtcSite` and `UtcBase` complete offline. Scalar
+names resolve with `.0`. Ring objects require an explicit positive ring number,
+which the resolver inserts between the object's OID prefix and suffix. The
+Signal SXTP profile also exposes `ring_count` for callers that need the
+configured upper bound.
 
-`plan` validates inputs offline and exposes either complete OIDs or pending
-SCN indices. A scenario with pending indices requires a profile with SCN
-discovery. The standalone `plan_address` function also supports pending indices
-that the caller will resolve offline later. SET planning encodes every value.
-`prepare` opens a session and discovers the SCN once when pending indices
-require it. A write session can use a separate read community for discovery
-and procedure reads on the same peer.
+`tctl snmp2-get` exercises the OID API from YAML. It reads a missing SCN on
+demand, resolves the plan, and runs a `PreparedGet`. The output uses a
+configured label when supplied and the canonical object name otherwise. It
+shows raw values and applies any profile decoders.
+[Experimental GET command](crates/tools-cli/src/commands/snmp2_get.rs)
 
-`snmp2::site_id` exposes `discover_potok_scn` and `discover_peek_scn` for
-callers with an existing `SnmpClient`. Scenario preparation calls the same
-functions through the method selected by the profile. Potok reads
-`utcReplySiteID.0` with GET. Peek uses GETNEXT from `utcReplyGn` and extracts the
-SCN from a validated UTC index in the returned OID.
-[SCN discovery API](crates/tools-core/src/snmp2/site_id.rs)
-
-`execute` performs one pass. The Peek procedure reads the operating mode
-before each phase command and verifies entry into monitor mode when starting
-in standalone mode. A phase request reports command acknowledgement. A phase
-cycle uses the same procedure for every step and waits after each
-acknowledgement, including the final one. Prepared sessions retain resolved
-OIDs and can execute again.
-
-The prototype reuses the SNMPv2c client, wire values, MIB base OIDs, and
-existing value codecs.
 [Offline OID example](crates/tools-core/examples/building_blocks/snmp2_oid.rs) ·
-[Scenario example](crates/tools-core/examples/features/snmp2_scenarios.rs)
+[GET and SET example](crates/tools-core/examples/features/snmp2_requests.rs)
 
 ## Potok SNMP agent logs
 

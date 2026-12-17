@@ -86,7 +86,6 @@ pub(crate) mod value;
 pub use addressing::{PlannedOid, UtcIndexSpec};
 pub use builders::encode_set_value;
 pub use business_value::BusinessValue;
-pub(crate) use client::validate_set_item_count;
 pub use client::{SnmpClient, SnmpClientConfig, SnmpVarbind};
 pub use community::Community;
 pub use error::{ParseError, SnmpError, SnmpInputError};
@@ -94,7 +93,6 @@ pub use group_state_potok_ug405::{GroupStateDefinition, GroupStatePotokUg405};
 pub use group_state_swarco::{GroupStateSwarco, SwarcoSignalState};
 pub use oid::SnmpOid;
 pub use parsers::OidValueDisplayFn;
-pub(crate) use phase_control::ensure_ug405_mode;
 pub use phase_control::{
     PhaseControlError, PreparedPhaseControl, SnmpPhaseControlSpec, prepare_phase_control,
 };

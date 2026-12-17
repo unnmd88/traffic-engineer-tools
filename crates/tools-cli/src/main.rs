@@ -13,7 +13,10 @@ async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let _guard = if matches!(
         cli.command,
-        cli::Commands::SnmpAgentLog(_) | cli::Commands::ScanScn(_) | cli::Commands::Scenario(_)
+        cli::Commands::SnmpAgentLog(_)
+            | cli::Commands::ScanScn(_)
+            | cli::Commands::Scenario(_)
+            | cli::Commands::Snmp2Get { .. }
     ) {
         None
     } else {
@@ -29,6 +32,7 @@ async fn main() -> anyhow::Result<()> {
         cli::Commands::Scenario(args) => {
             commands::scenario::run(&args.config, args.target.as_deref()).await?
         }
+        cli::Commands::Snmp2Get { config } => commands::snmp2_get::run(&config).await?,
         cli::Commands::ToScn { input, output } => {
             let res = commands::scn::run_from_string(input)?;
             print_output(output, &res)?;

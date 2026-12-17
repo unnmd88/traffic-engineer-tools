@@ -1,17 +1,19 @@
 //! Built-in SNMP device profiles.
 
 use super::{
+    SnmpError, SnmpOid,
+    client::SnmpClient,
     objects::{Object, definitions::*},
-    phase::{PEEK_PHASE, POTOK_PHASE, PhaseProcedure, SWARCO_PHASE},
     site_id::ScnDiscovery,
 };
-/// A device's named objects and supported SNMP procedures.
+use crate::Scn;
+
+/// A device's named objects.
 #[derive(Debug)]
 pub struct DeviceProfile {
     name: &'static str,
     objects: &'static [ProfileObject],
-    pub(super) scn_discovery: Option<ScnDiscovery>,
-    pub(super) phase: Option<&'static PhaseProcedure>,
+    scn_discovery: Option<ScnDiscovery>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -46,14 +48,32 @@ impl DeviceProfile {
             .map(|entry| entry.object)
     }
 
-    /// Returns whether preparation can read the SCN from this profile's agent.
+    /// Returns whether the profile can read an SCN from its agent.
     pub const fn supports_scn_discovery(&self) -> bool {
         self.scn_discovery.is_some()
     }
 
-    /// Returns whether the profile provides a phase request procedure.
-    pub const fn supports_phase_requests(&self) -> bool {
-        self.phase.is_some()
+    /// Reads the SCN through an open client for an agent of this profile.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the profile has no discovery method, the exchange fails,
+    /// or the agent's reply contains no valid SCN.
+    pub async fn discover_scn(&self, client: &SnmpClient) -> Result<Scn, SnmpError> {
+        let discovery = self.scn_discovery.ok_or_else(|| SnmpError::ScnDiscovery {
+            profile: self.name.into(),
+            oid: None,
+            reason: "profile does not define an SCN discovery method".into(),
+        })?;
+        discovery.read(client).await
+    }
+
+    pub(crate) fn object_by_instance(&self, oid: &SnmpOid) -> Option<&'static Object> {
+        self.objects().find(|object| object.matches_instance(oid))
+    }
+
+    pub(crate) fn object_by_base(&self, oid: &SnmpOid) -> Option<&'static Object> {
+        self.objects().find(|object| object.matches_base(oid))
     }
 }
 
@@ -100,7 +120,6 @@ pub static POTOK_UG405: DeviceProfile = DeviceProfile {
         },
     ],
     scn_discovery: Some(ScnDiscovery::Potok),
-    phase: Some(&POTOK_PHASE),
 };
 
 /// Peek controller using UG405 and GETNEXT site discovery.
@@ -108,7 +127,6 @@ pub static PEEK_UG405: DeviceProfile = DeviceProfile {
     name: "peek",
     objects: &[UG405_STAGE, UG405_MODE, UG405_TAKEOVER, UG405_FORCE_STAGE],
     scn_discovery: Some(ScnDiscovery::Peek),
-    phase: Some(&PEEK_PHASE),
 };
 
 /// Swarco controller using STCIP.
@@ -129,7 +147,6 @@ pub static SWARCO: DeviceProfile = DeviceProfile {
         },
     ],
     scn_discovery: None,
-    phase: Some(&SWARCO_PHASE),
 };
 
 /// Signal SXTP controller with ring-specific objects.
@@ -150,7 +167,6 @@ pub static SIGNAL_SXTP: DeviceProfile = DeviceProfile {
         },
     ],
     scn_discovery: None,
-    phase: None,
 };
 
 static PROFILES: &[&DeviceProfile] = &[&POTOK_UG405, &SWARCO, &PEEK_UG405, &SIGNAL_SXTP];

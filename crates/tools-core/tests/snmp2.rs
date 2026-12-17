@@ -1,23 +1,15 @@
-use std::time::Duration;
+use std::{num::NonZeroU32, time::Duration};
 
 use async_snmp::{Pdu, PduType, Value, message::CommunityMessage};
-use tokio::{
-    net::UdpSocket,
-    time::{Instant, timeout},
-};
+use tokio::{net::UdpSocket, time::timeout};
 use tools_core::{
     Scn,
-    snmp::PhaseControlError,
     snmp2::{
-        BusinessValue, SnmpError, SnmpOid, SnmpValue, SnmpValueType, Target,
-        client::{PrepareError, ReadSession, SnmpClient, SnmpClientConfig, WriteSession},
-        objects::{Address, AddressError, ObjectIndex, ObjectIndexKind, UtcIndex, plan_address},
+        BusinessValue, SnmpError, SnmpOid, SnmpValue, SnmpValueType,
+        client::{Session, SessionOptions, SnmpClient, SnmpClientConfig},
+        objects::{Address, AddressError, ObjectIndexKind, SetValueError, UtcTimestamp},
+        plan::{Plan, PlanError, PlanItem, PreparedGet, PreparedSet, SetValue, plan},
         profiles::{PEEK_UG405, POTOK_UG405, SIGNAL_SXTP, SWARCO},
-        scenarios::{
-            self, Get, PhaseCycle, PhaseExecutionError, PhaseStep, PlanError, RequestPhase, Set,
-            SetItem,
-        },
-        site_id::{discover_peek_scn, discover_potok_scn},
     },
     stage::Stage,
 };
@@ -26,254 +18,417 @@ const SITE_ID: &str = "1.3.6.1.4.1.13267.3.2.5.1.1.2.0";
 const UTC_REPLY_GN_BASE: &str = "1.3.6.1.4.1.13267.3.2.5.1.1.3";
 const POTOK_STAGE: &str = "1.3.6.1.4.1.13267.3.2.5.1.1.3.1.3.67.79.49";
 const POTOK_GROUPS: &str = "1.3.6.1.4.1.13267.3.2.5.1.1.3.2.1.1.3.67.79.49";
-const POTOK_MODE: &str = "1.3.6.1.4.1.13267.3.2.4.1.0";
-const POTOK_TAKEOVER: &str = "1.3.6.1.4.1.13267.3.2.4.2.1.15.1.3.67.79.49";
 const POTOK_FORCE: &str = "1.3.6.1.4.1.13267.3.2.4.2.1.5.1.3.67.79.49";
 const SWARCO_STATUS: &str = "1.3.6.1.4.1.1618.3.7.2.11.2.0";
-const SWARCO_COMMAND: &str = "1.3.6.1.4.1.1618.3.7.2.11.1.0";
 const SIGNAL_STAGE_ONE: &str = "1.3.6.1.4.1.54182.6.6.2.1.3.7.2.11.2.0";
 const SIGNAL_STAGE_TWO: &str = "1.3.6.1.4.1.54182.6.6.2.2.3.7.2.11.2.0";
 const SIGNAL_RING_COUNT: &str = "1.3.6.1.4.1.54182.6.6.1.1.0";
 
 #[test]
-fn address_parse_selects_the_address_form_from_text_and_index() {
-    let index = UtcIndex::CURRENT;
-    for utc_index in [None, Some(index)] {
-        let parsed = Address::parse(" stage ", utc_index).unwrap();
-        assert!(matches!(
-            parsed,
-            Address::Named { name, index: parsed_index }
-                if name == "stage" && parsed_index == utc_index.map(ObjectIndex::Utc)
-        ));
-    }
+fn address_parse_selects_the_address_form_from_text() {
+    assert!(matches!(
+        Address::parse(" stage ").unwrap(),
+        Address::Named { object } if object == "stage"
+    ));
 
     let oid = SnmpOid::parse(POTOK_STAGE).unwrap();
     assert!(matches!(
-        Address::parse(POTOK_STAGE, None).unwrap(),
-        Address::Instance(parsed) if parsed == oid
-    ));
-
-    let base_text = "1.3.6.1.4.1.13267.3.2.5.1.1.3";
-    let base_oid = SnmpOid::parse(base_text).unwrap();
-    assert!(matches!(
-        Address::parse(base_text, Some(index)).unwrap(),
-        Address::Utc { base, index: parsed_index } if base == base_oid && parsed_index == index
+        Address::parse(POTOK_STAGE).unwrap(),
+        Address::Oid(parsed) if parsed == oid
     ));
 }
 
 #[test]
 fn address_parse_rejects_empty_and_malformed_numeric_input() {
-    assert!(matches!(Address::parse(" \t", None), Err(AddressError::Empty)));
-    assert!(matches!(Address::parse(" 1.3..6 ", None), Err(AddressError::InvalidOid(_))));
+    assert!(matches!(Address::parse(" \t"), Err(AddressError::Empty)));
+    assert!(matches!(
+        Address::parse(" 1.3..6 "),
+        Err(AddressError::InvalidOid(_))
+    ));
 }
 
 #[test]
-fn offline_resolution_uses_the_same_address_for_known_and_later_scn() {
+fn plan_resolves_mixed_items_with_a_site_in_input_order() {
+    let planned = plan(
+        Some(&POTOK_UG405),
+        [
+            PlanItem::from(Address::Named { object: "mode".into() }),
+            PlanItem::from(Address::Named { object: "stage".into() }),
+            PlanItem::from(Address::Oid(SnmpOid::parse(SITE_ID).unwrap())),
+        ],
+    )
+    .unwrap();
+    let Plan::Pending(pending) = planned else {
+        panic!("the Potok stage requires a site");
+    };
+    assert!(pending.can_discover_scn());
+
     let scn = Scn::from_str("CO1").unwrap();
-    let pending = plan_address(Some(&POTOK_UG405), Address::named("stage"), None).unwrap();
-    assert!(pending.oid().is_none());
-    assert_eq!(pending.pending_scn().unwrap().1, UtcIndex::CURRENT);
-    assert_eq!(pending.object().unwrap().name(), "utcReplyGn");
+    let ready = pending.with_scn(&scn).unwrap();
+    let [mode, stage, raw] = ready.items.as_slice() else {
+        panic!("expected one resolved item per input address");
+    };
 
-    let resolved = pending.resolve(Some(&scn)).unwrap();
-    let from_name =
-        plan_address(Some(&POTOK_UG405), Address::named("utcReplyGn"), Some(&scn)).unwrap();
-    assert_eq!(from_name.oid(), Some(&resolved));
-    assert_eq!(resolved.to_string(), POTOK_STAGE);
+    assert_eq!(mode.oid.to_string(), "1.3.6.1.4.1.13267.3.2.4.1.0");
+    assert_eq!(stage.oid.to_string(), POTOK_STAGE);
+    assert_eq!(raw.oid.to_string(), SITE_ID);
+    assert!(mode.object.is_some());
+    assert!(stage.object.is_some());
+}
 
-    let exact = plan_address(None, Address::Instance(resolved.clone()), None).unwrap();
-    assert_eq!(exact.oid(), Some(&resolved));
-    assert!(exact.object().is_none());
+#[test]
+fn planner_rejects_unknown_names_and_requires_a_profile() {
+    assert!(matches!(
+        plan(Some(&POTOK_UG405), [PlanItem::from(Address::Named { object: "unknown".into() })]),
+        Err(PlanError::Address { position: 0, source })
+            if matches!(*source, AddressError::UnknownObject { .. })
+    ));
+    assert!(matches!(
+        plan(None, [PlanItem::from(Address::Named { object: "stage".into() })]),
+        Err(PlanError::Address { position: 0, source })
+            if matches!(*source, AddressError::MissingProfile(_))
+    ));
+    assert!(matches!(
+        plan(Some(&POTOK_UG405), [PlanItem::from(Address::Named { object: "stage".into() })]),
+        Ok(Plan::Pending(_))
+    ));
+}
 
-    let index = UtcIndex::at_time(Duration::from_secs(3600)).unwrap();
-    let base = from_name.object().unwrap().base_oid().unwrap();
-    let historic = plan_address(None, Address::Utc { base, index }, Some(&scn)).unwrap();
+#[test]
+fn offline_plan_preserves_distinct_utc_indices_for_the_same_base() {
+    let morning = UtcTimestamp::at_time(Duration::from_secs(8 * 3600)).unwrap();
+    let later = UtcTimestamp::at_time(Duration::from_secs(9 * 3600)).unwrap();
+    let planned = plan(
+        Some(&POTOK_UG405),
+        [
+            PlanItem::from(Address::NamedUtc { object: "stage".into(), timestamp: morning }),
+            PlanItem::from(Address::NamedUtc { object: "stage".into(), timestamp: later }),
+            PlanItem::from(Address::Named { object: "stage".into() }),
+        ],
+    )
+    .unwrap();
+    let Plan::Pending(pending) = planned else {
+        panic!("Potok UTC objects require a site");
+    };
+    let scn = Scn::from_str("CO1").unwrap();
+    let ready = pending.with_scn(&scn).unwrap();
+    let [first, second, current] = ready.items.as_slice() else {
+        panic!("expected one resolved item per input address");
+    };
     assert_eq!(
-        historic.oid().unwrap().to_string(),
-        "1.3.6.1.4.1.13267.3.2.5.1.1.3.3602.3.67.79.49"
+        first.oid.to_string(),
+        format!("{UTC_REPLY_GN_BASE}.28802.3.67.79.49")
+    );
+    assert_eq!(
+        second.oid.to_string(),
+        format!("{UTC_REPLY_GN_BASE}.32402.3.67.79.49")
+    );
+    assert_eq!(current.oid.to_string(), POTOK_STAGE);
+
+    // A raw UTC base with an explicit site resolves to the same instance.
+    let base = POTOK_UG405.object("stage").unwrap().base_oid().unwrap();
+    let raw = plan(
+        Some(&POTOK_UG405),
+        [PlanItem::from(Address::UtcBase { base, timestamp: morning, site: scn.clone() })],
+    )
+    .unwrap();
+    let Plan::Ready(raw_ready) = raw else {
+        panic!("an explicit site must be ready");
+    };
+    assert_eq!(
+        raw_ready.items[0].oid.to_string(),
+        format!("{UTC_REPLY_GN_BASE}.28802.3.67.79.49")
     );
 
-    let scalar = plan_address(Some(&SWARCO), Address::named("stage"), None).unwrap();
-    assert_eq!(scalar.oid().unwrap().to_string(), SWARCO_STATUS);
+    let scalar = plan(Some(&SWARCO), [PlanItem::from(Address::Named { object: "stage".into() })]).unwrap();
+    let Plan::Ready(scalar_ready) = scalar else {
+        panic!("a scalar must be ready");
+    };
+    assert_eq!(scalar_ready.items[0].oid.to_string(), SWARCO_STATUS);
+
     assert!(matches!(
-        plan_address(Some(&SWARCO), Address::named_at("stage", index), None),
-        Err(AddressError::UnexpectedUtcIndex(_))
+        plan(Some(&SWARCO), [PlanItem::from(Address::NamedUtc { object: "stage".into(), timestamp: morning })]),
+        Err(PlanError::Address { position: 0, source })
+            if matches!(*source, AddressError::UnexpectedUtcIndex(_))
     ));
 }
 
 #[test]
 fn catalog_objects_describe_their_index_requirements() {
-    assert_eq!(POTOK_UG405.object("scn").unwrap().index_kind(), ObjectIndexKind::Scalar);
-    assert_eq!(POTOK_UG405.object("stage").unwrap().index_kind(), ObjectIndexKind::Utc);
-    assert_eq!(SIGNAL_SXTP.object("ring_stage").unwrap().index_kind(), ObjectIndexKind::Ring);
+    assert_eq!(
+        POTOK_UG405.object("scn").unwrap().index_kind(),
+        ObjectIndexKind::Scalar
+    );
+    assert_eq!(
+        POTOK_UG405.object("stage").unwrap().index_kind(),
+        ObjectIndexKind::Utc
+    );
+    assert_eq!(
+        SIGNAL_SXTP.object("ring_stage").unwrap().index_kind(),
+        ObjectIndexKind::Ring
+    );
+    assert!(POTOK_UG405.supports_scn_discovery());
+    assert!(PEEK_UG405.supports_scn_discovery());
+    assert!(!SWARCO.supports_scn_discovery());
+    assert!(!SIGNAL_SXTP.supports_scn_discovery());
 }
 
 #[test]
 fn signal_ring_index_is_required_and_fits_between_fixed_oid_arcs() {
-    let ring = ObjectIndex::ring(2).unwrap();
-    let address = Address::named_with_index("ring_stage", ring);
-    let plan = plan_address(Some(&SIGNAL_SXTP), address, None).unwrap();
-    assert_eq!(plan.oid().unwrap().to_string(), SIGNAL_STAGE_TWO);
-    assert!(plan.object().unwrap().base_oid().is_none());
-    assert!(matches!(ObjectIndex::ring(0), Err(AddressError::ZeroRing)));
+    let ring = NonZeroU32::new(2).unwrap();
+    let planned = plan(
+        Some(&SIGNAL_SXTP),
+        [PlanItem::from(Address::NamedRing { object: "ring_stage".into(), ring })],
+    )
+    .unwrap();
+    let Plan::Ready(ready) = planned else {
+        panic!("a ring address must be ready");
+    };
+    assert_eq!(ready.items[0].oid.to_string(), SIGNAL_STAGE_TWO);
+    assert!(SIGNAL_SXTP.object("ring_stage").unwrap().base_oid().is_none());
     assert!(matches!(
-        plan_address(Some(&SIGNAL_SXTP), Address::named("ring_stage"), None),
-        Err(AddressError::MissingRing("ring_stage"))
+        plan(Some(&SIGNAL_SXTP), [PlanItem::from(Address::Named { object: "ring_stage".into() })]),
+        Err(PlanError::Address { position: 0, source })
+            if matches!(*source, AddressError::MissingRing("ring_stage"))
     ));
     assert!(matches!(
-        plan_address(Some(&SIGNAL_SXTP), Address::named_with_index("ring_count", ring), None),
-        Err(AddressError::UnexpectedRing("ring_count"))
+        plan(Some(&SIGNAL_SXTP), [PlanItem::from(Address::NamedRing { object: "ring_count".into(), ring })]),
+        Err(PlanError::Address { position: 0, source })
+            if matches!(*source, AddressError::UnexpectedRing("ring_count"))
     ));
 }
 
 #[test]
-fn offline_resolution_rejects_an_index_that_cannot_fit() {
-    let base =
-        SnmpOid::new(async_snmp::Oid::new([1, 3].into_iter().chain(std::iter::repeat_n(1, 123))));
-    let address = Address::Utc {
-        base,
-        index: UtcIndex::CURRENT,
-    };
-    let plan = plan_address(None, address, None).unwrap();
+fn offline_resolution_rejects_a_utc_base_that_cannot_fit_the_index() {
+    let timestamp = UtcTimestamp::CURRENT;
+
+    let base = SnmpOid::new(async_snmp::Oid::new(
+        [1, 3].into_iter().chain(std::iter::repeat_n(1, 123)),
+    ));
+    let site = Scn::from_str("AB").unwrap();
     assert!(matches!(
-        plan.resolve(Some(&Scn::from_str("AB").unwrap())),
-        Err(AddressError::UtcAddressTooLong(_, 2))
+        plan(None, [PlanItem::from(Address::UtcBase { base, timestamp, site })]),
+        Err(PlanError::Address { position: 0, source })
+            if matches!(*source, AddressError::UtcAddressTooLong(_, 2))
     ));
 
-    let base =
-        SnmpOid::new(async_snmp::Oid::new([1, 3].into_iter().chain(std::iter::repeat_n(1, 124))));
-    let address = Address::Utc {
-        base,
-        index: UtcIndex::CURRENT,
-    };
+    let base = SnmpOid::new(async_snmp::Oid::new(
+        [1, 3].into_iter().chain(std::iter::repeat_n(1, 124)),
+    ));
+    let site = Scn::from_str("A").unwrap();
     assert!(matches!(
-        plan_address(None, address, None),
-        Err(AddressError::UtcAddressTooLong(_, 1))
+        plan(None, [PlanItem::from(Address::UtcBase { base, timestamp, site })]),
+        Err(PlanError::Address { position: 0, source })
+            if matches!(*source, AddressError::UtcAddressTooLong(_, 1))
     ));
 }
 
 #[test]
-fn builtin_catalog_and_offline_validation() {
-    let ids: Vec<_> = scenarios::catalog()
-        .iter()
-        .map(|descriptor| descriptor.id)
-        .collect();
-    assert_eq!(ids, ["get", "set", "request_phase", "phase_cycle"]);
-    assert!(scenarios::find("get").unwrap().supports(None));
-    let phase = scenarios::find("request_phase").unwrap();
-    assert!(!phase.supports(None));
-    assert!(phase.supports(Some(&POTOK_UG405)));
-    assert!(phase.supports(Some(&SWARCO)));
-    assert!(phase.supports(Some(&PEEK_UG405)));
-    assert!(!phase.supports(Some(&SIGNAL_SXTP)));
+fn named_set_validates_access_and_type_independently_of_text_encoding() {
+    let stage = SWARCO.object("stage").unwrap();
+    assert!(matches!(
+        stage.validate_set_value(&SnmpValue::Gauge32(1)),
+        Err(SetValueError::ReadOnly(_))
+    ));
+    assert!(matches!(
+        stage.encode_set_value("1"),
+        Err(SetValueError::ReadOnly(_))
+    ));
 
-    let target = Target::new("bench.invalid").with_profile(&SWARCO);
-    let invalid =
-        Set::new(target.clone(), [SetItem::new(Address::named("stage"), SnmpValue::Gauge32(1))]);
-    assert!(matches!(invalid.plan(), Err(PlanError::ReadOnly { position: 0, .. })));
-    let invalid = Set::new(
-        target.clone(),
-        [SetItem::typed_text(
-            Address::named("set_stage"),
-            SnmpValueType::Integer,
-            "2",
-        )],
-    );
-    assert!(matches!(invalid.plan(), Err(PlanError::ValueType { position: 0, .. })));
-    let invalid = RequestPhase::new(target.clone(), Stage::new(0));
-    assert!(matches!(invalid.plan(), Err(PlanError::Phase { position: 0, .. })));
-    let invalid = PhaseCycle::new(
-        target,
-        [
-            PhaseStep {
-                stage: Stage::new(2),
-                duration: Duration::from_secs(1),
-            },
-            PhaseStep {
-                stage: Stage::new(9),
-                duration: Duration::from_secs(1),
-            },
-        ],
-    );
-    assert!(matches!(invalid.plan(), Err(PlanError::Phase { position: 1, .. })));
+    let command = SWARCO.object("set_stage").unwrap();
+    assert!(matches!(
+        command.validate_set_value(&SnmpValue::Integer(2)),
+        Err(SetValueError::ValueType {
+            expected: SnmpValueType::Gauge32,
+            actual: SnmpValueType::Integer,
+        })
+    ));
+    assert!(matches!(
+        command.encode_set_value("8"),
+        Ok(SnmpValue::Gauge32(1))
+    ));
+
+    let mode = POTOK_UG405.object("mode").unwrap();
+    assert!(matches!(mode.encode_set_value("2"), Ok(SnmpValue::Integer(2))));
+    mode.validate_set_value(&SnmpValue::Integer(3)).unwrap();
+    assert!(matches!(
+        mode.encode_set_value("not an integer"),
+        Err(SetValueError::Encode(_))
+    ));
 }
 
-#[test]
-fn scenario_planning_requires_an_scn_source_for_pending_addresses() {
-    let address = Address::Utc {
-        base: SnmpOid::parse(UTC_REPLY_GN_BASE).unwrap(),
-        index: UtcIndex::CURRENT,
+#[tokio::test]
+async fn set_preparation_validates_named_values_before_sending() {
+    let agent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let client = open_client(&agent, "write").await;
+
+    let mode = Address::Named { object: "mode".into() };
+    let Plan::Ready(ready) = plan(Some(&POTOK_UG405), [PlanItem::from(mode.clone())]).unwrap() else {
+        panic!("mode is a scalar and must be ready");
     };
-    let target = Target::new("bench.invalid");
-    let instance = Address::from(SnmpOid::parse(SWARCO_STATUS).unwrap());
-    let get = Get::new(target.clone(), [instance, address.clone()]);
-    assert!(matches!(get.plan(), Err(PlanError::DiscoveryUnavailable { position: 1 })));
+    assert!(PreparedSet::new(ready, client.clone(), &[SetValue::Text("2".into())]).is_ok());
 
-    let set = Set::new(
-        target.clone().with_profile(&SWARCO),
-        [SetItem::new(address.clone(), SnmpValue::Integer(1))],
+    let Plan::Ready(read_only) = plan(Some(&POTOK_UG405), [PlanItem::from(Address::Named { object: "scn".into() })])
+        .unwrap()
+    else {
+        panic!("scn is a scalar and must be ready");
+    };
+    assert!(matches!(
+        PreparedSet::new(
+            read_only,
+            client.clone(),
+            &[SnmpValue::OctetString(vec![2]).into()]
+        ),
+        Err(SetValueError::ReadOnly("utcReplySiteID"))
+    ));
+
+    let Plan::Ready(wrong_type) = plan(Some(&POTOK_UG405), [PlanItem::from(mode)]).unwrap() else {
+        panic!("mode is a scalar and must be ready");
+    };
+    assert!(matches!(
+        PreparedSet::new(
+            wrong_type,
+            client.clone(),
+            &[SetValue::TypedText {
+                syntax: SnmpValueType::Gauge32,
+                text: "2".into(),
+            }]
+        ),
+        Err(SetValueError::ValueType {
+            expected: SnmpValueType::Integer,
+            actual: SnmpValueType::Gauge32,
+        })
+    ));
+}
+
+#[tokio::test]
+async fn set_preparation_requires_a_type_for_numeric_text_and_validates_wire_values() {
+    let agent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let client = open_client(&agent, "write").await;
+
+    let address = Address::Oid(SnmpOid::parse("1.3.6.1.2.1.1.5.0").unwrap());
+    let Plan::Ready(ready) = plan(None, [PlanItem::from(address)]).unwrap() else {
+        panic!("a numeric OID must be ready");
+    };
+
+    assert!(matches!(
+        PreparedSet::new(ready.clone(), client.clone(), &[SetValue::Text("0x41".into())]),
+        Err(SetValueError::MissingType)
+    ));
+    assert!(matches!(
+        PreparedSet::new(
+            ready.clone(),
+            client.clone(),
+            &[SnmpValue::NoSuchInstance.into()]
+        ),
+        Err(SetValueError::Wire(_))
+    ));
+    assert!(PreparedSet::new(
+        ready,
+        client.clone(),
+        &[SetValue::TypedText {
+            syntax: SnmpValueType::OctetString,
+            text: "0x41".into(),
+        }]
+    )
+    .is_ok());
+}
+
+#[tokio::test]
+async fn set_resolves_the_selected_utc_index_when_site_is_supplied() {
+    let agent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let client = open_client(&agent, "write").await;
+    let timestamp = UtcTimestamp::at_time(Duration::from_secs(8 * 3600)).unwrap();
+    let planned = plan(
+        Some(&POTOK_UG405),
+        [PlanItem::from(Address::NamedUtc { object: "set_stage".into(), timestamp })],
+    )
+    .unwrap();
+    let Plan::Pending(pending) = planned else {
+        panic!("a UTC SET should wait for a site");
+    };
+    let scn = Scn::from_str("CO1").unwrap();
+    let ready = pending.with_scn(&scn).unwrap();
+    assert_eq!(
+        ready.items[0].oid.to_string(),
+        "1.3.6.1.4.1.13267.3.2.4.2.1.5.28802.3.67.79.49"
     );
-    assert!(matches!(set.plan(), Err(PlanError::DiscoveryUnavailable { position: 0 })));
-
-    let known = target.clone().with_scn(Scn::from_str("CO1").unwrap());
-    let plan = Get::new(known, [address.clone()]).plan().unwrap();
-    assert_eq!(plan.addresses().next().unwrap().oid().unwrap().to_string(), POTOK_STAGE);
-
-    let plan = Get::new(target.with_profile(&POTOK_UG405), [address])
-        .plan()
-        .unwrap();
-    assert!(plan.addresses().next().unwrap().pending_scn().is_some());
+    assert!(PreparedSet::new(ready, client, &[SetValue::Text("2".into())]).is_ok());
 }
 
 #[tokio::test]
 async fn public_scn_discovery_uses_an_existing_client() {
     let agent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let client = SnmpClient::new(SnmpClientConfig {
-        target: agent.local_addr().unwrap().into(),
-        community: "read".into(),
-        timeout: Duration::from_secs(2),
-        retries: 0,
-        retry_delay: Duration::ZERO,
-    })
-    .await
-    .unwrap();
+    let client = open_client(&agent, "read").await;
 
     let (potok, ()) = tokio::join!(
-        discover_potok_scn(&client),
+        POTOK_UG405.discover_scn(&client),
         reply_with_potok_scn(&agent, Value::OctetString(b"CO1".as_slice().into())),
     );
     assert_eq!(potok.unwrap().as_str(), "CO1");
 
     let (peek, ()) = tokio::join!(
-        discover_peek_scn(&client),
+        PEEK_UG405.discover_scn(&client),
         reply_to_getnext(&agent, POTOK_STAGE, Value::OctetString(vec![1].into())),
     );
     assert_eq!(peek.unwrap().as_str(), "CO1");
+    assert!(matches!(
+        SWARCO.discover_scn(&client).await,
+        Err(SnmpError::ScnDiscovery { profile, oid: None, .. }) if profile == "swarco"
+    ));
 }
 
 #[tokio::test]
-async fn potok_get_discovers_one_scn_then_decodes_both_named_objects() {
+async fn discovery_can_refresh_the_scn_on_the_same_client() {
     let agent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let target = Target::new(agent.local_addr().unwrap()).with_profile(&POTOK_UG405);
-    let plan = Get::new(target, [Address::named("stage"), Address::named("groups")])
-        .plan()
-        .unwrap();
-    let session = ReadSession::new("read").with_timeout(Duration::from_secs(2));
+    let client = open_client(&agent, "read").await;
+    let planned = plan(Some(&POTOK_UG405), [PlanItem::from(Address::Named { object: "stage".into() })]).unwrap();
+    let Plan::Pending(pending) = planned else {
+        panic!("the Potok stage requires a site");
+    };
+    for (scn, expected) in [
+        ("CO1", POTOK_STAGE),
+        ("CO21", "1.3.6.1.4.1.13267.3.2.5.1.1.3.1.4.67.79.50.49"),
+    ] {
+        let (result, ()) = tokio::join!(
+            POTOK_UG405.discover_scn(&client),
+            reply_with_potok_scn(&agent, Value::OctetString(scn.as_bytes().to_vec().into())),
+        );
+        let ready = pending.with_scn(&result.unwrap()).unwrap();
+        assert_eq!(ready.items[0].oid.to_string(), expected);
+    }
+    let (result, ()) = tokio::join!(
+        POTOK_UG405.discover_scn(&client),
+        reply_with_potok_scn(&agent, Value::Integer(1)),
+    );
+    assert!(matches!(result, Err(SnmpError::ScnDiscovery { .. })));
+}
 
-    let (prepared, ()) = tokio::join!(
-        plan.prepare(&session),
+#[tokio::test]
+async fn potok_get_uses_one_discovered_scn_and_decodes_both_named_objects() {
+    let agent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let client = open_client(&agent, "read").await;
+    let planned = plan(
+        Some(&POTOK_UG405),
+        ["stage", "groups"].map(|name| PlanItem::from(Address::Named { object: name.into() })),
+    )
+    .unwrap();
+    let Plan::Pending(pending) = planned else {
+        panic!("Potok UTC objects should require a site");
+    };
+
+    let (scn, ()) = tokio::join!(
+        POTOK_UG405.discover_scn(&client),
         reply_with_potok_scn(&agent, Value::OctetString(b"CO1".as_slice().into())),
     );
-    let prepared = prepared.unwrap();
-    assert_eq!(prepared.scn().unwrap().as_str(), "CO1");
-    assert_eq!(prepared.oids()[0].to_string(), POTOK_STAGE);
-
+    let ready = pending.with_scn(&scn.unwrap()).unwrap();
+    let get = PreparedGet::new(ready, client.clone());
     let replies = [
         Value::OctetString(vec![2].into()),
         Value::OctetString(vec![2, 3].into()),
     ];
     let (samples, ()) = tokio::join!(
-        prepared.execute(),
+        get.execute(),
         exchange(
             &agent,
             b"read",
@@ -283,132 +438,130 @@ async fn potok_get_discovers_one_scn_then_decodes_both_named_objects() {
         ),
     );
     let samples = samples.unwrap();
+    assert_eq!(samples[0].oid.to_string(), POTOK_STAGE);
     assert!(matches!(
-        &samples[0].decoded,
-        Some(Ok(BusinessValue::StageUg405 { number, .. })) if *number == Stage::new(2)
+        samples[0].value.as_ref(),
+        Some(BusinessValue::StageUg405 { number, .. }) if *number == Stage::new(2)
     ));
-    assert!(matches!(&samples[1].decoded, Some(Ok(_))));
+    assert!(samples[1].value.is_some());
 }
 
 #[tokio::test]
-async fn potok_set_prepares_with_read_community_and_writes_only_during_execution() {
+async fn potok_set_uses_read_community_for_discovery_and_write_community_for_set() {
     let agent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let target = Target::new(agent.local_addr().unwrap()).with_profile(&POTOK_UG405);
-    let plan = Set::new(target, [SetItem::profile_text(Address::named("set_stage"), "2")])
-        .plan()
-        .unwrap();
-    assert!(plan.bindings()[0].0.pending_scn().is_some());
-    let session = WriteSession::new("write")
-        .with_read_community("read")
-        .with_timeout(Duration::from_secs(2));
-    let (prepared, ()) = tokio::join!(
-        plan.prepare(&session),
+    let planned = plan(
+        Some(&POTOK_UG405),
+        [PlanItem::from(Address::Named { object: "set_stage".into() })],
+    )
+    .unwrap();
+    let Plan::Pending(pending) = planned else {
+        panic!("a UTC SET should wait for a site");
+    };
+    let session = open_write_session(&agent).await;
+    let (scn, ()) = tokio::join!(
+        POTOK_UG405.discover_scn(session.read_client()),
         reply_with_potok_scn(&agent, Value::Opaque(b"CO1".as_slice().into())),
     );
-    let mut prepared = prepared.unwrap();
-    assert_eq!(prepared.bindings()[0].0.to_string(), POTOK_FORCE);
-
+    let ready = pending.with_scn(&scn.unwrap()).unwrap();
+    assert_eq!(ready.items[0].oid.to_string(), POTOK_FORCE);
+    let set = PreparedSet::new(
+        ready,
+        session.write_client().clone(),
+        &[SetValue::Text("2".into())],
+    )
+    .unwrap();
     let expected = [(POTOK_FORCE, Value::OctetString(vec![2].into()))];
     let (result, ()) = tokio::join!(
-        prepared.execute(),
-        exchange(&agent, b"write", PduType::SetRequest, &expected, None,),
-    );
-    result.unwrap();
-}
-
-#[tokio::test]
-async fn potok_phase_uses_the_same_object_addresses_and_sends_one_set() {
-    let agent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let target = Target::new(agent.local_addr().unwrap())
-        .with_profile(&POTOK_UG405)
-        .with_scn(Scn::from_str("CO1").unwrap());
-    let plan = RequestPhase::new(target, Stage::new(2)).plan().unwrap();
-    assert_eq!(
-        plan.addresses()
-            .map(|address| address.oid().unwrap().to_string())
-            .collect::<Vec<_>>(),
-        [POTOK_MODE, POTOK_TAKEOVER, POTOK_FORCE]
-    );
-    let mut prepared = plan.prepare(&WriteSession::new("write")).await.unwrap();
-
-    let expected = [
-        (POTOK_MODE, Value::Integer(3)),
-        (POTOK_TAKEOVER, Value::Integer(1)),
-        (POTOK_FORCE, Value::OctetString(vec![2].into())),
-    ];
-    let (result, ()) = tokio::join!(
-        prepared.execute(),
+        set.execute(),
         exchange(&agent, b"write", PduType::SetRequest, &expected, None),
     );
-    assert_eq!(result.unwrap().stage, Stage::new(2));
+    result.unwrap();
 }
 
 #[tokio::test]
-async fn swarco_cycle_uses_direct_writes_and_waits_after_the_final_acknowledgement() {
+async fn get_and_set_share_a_session_with_known_or_numeric_oids() {
     let agent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let target = Target::new(agent.local_addr().unwrap()).with_profile(&SWARCO);
-    let wait = Duration::from_millis(10);
-    let plan = PhaseCycle::new(
-        target,
-        [
-            PhaseStep {
-                stage: Stage::new(2),
-                duration: wait,
-            },
-            PhaseStep {
-                stage: Stage::new(8),
-                duration: wait,
-            },
-        ],
+    let session = open_write_session(&agent).await;
+    let known = Scn::from_str("CO1").unwrap();
+    let named = plan(Some(&POTOK_UG405), [PlanItem::from(Address::Named { object: "stage".into() })]).unwrap();
+    let Plan::Pending(named_pending) = named else {
+        panic!("the Potok stage requires a site");
+    };
+    let named_ready = named_pending.with_scn(&known).unwrap();
+    let named_oid = &named_ready.items[0].oid;
+    let numeric = plan(None, [PlanItem::from(Address::Oid(SnmpOid::parse(POTOK_STAGE).unwrap()))]).unwrap();
+    let Plan::Ready(numeric_ready) = numeric else {
+        panic!("a numeric instance must be ready");
+    };
+    let numeric_oid = &numeric_ready.items[0].oid;
+    let set = plan(None, [PlanItem::from(Address::Oid(SnmpOid::parse(POTOK_FORCE).unwrap()))]).unwrap();
+    let Plan::Ready(set_ready) = set else {
+        panic!("a numeric SET must be ready");
+    };
+    let prepared_set = PreparedSet::new(
+        set_ready,
+        session.write_client().clone(),
+        &[SnmpValue::OctetString(vec![2]).into()],
     )
-    .plan()
     .unwrap();
-    let mut prepared = plan.prepare(&WriteSession::new("write")).await.unwrap();
 
-    let started = Instant::now();
-    let (result, last_ack) = tokio::join!(prepared.execute(), async {
-        exchange(
-            &agent,
-            b"write",
-            PduType::SetRequest,
-            &[(SWARCO_COMMAND, Value::Gauge32(2))],
-            None,
-        )
-        .await;
-        exchange(
-            &agent,
-            b"write",
-            PduType::SetRequest,
-            &[(SWARCO_COMMAND, Value::Gauge32(1))],
-            None,
-        )
-        .await;
-        Instant::now()
-    });
-    result.unwrap();
-    assert!(last_ack - started >= wait);
-    assert!(Instant::now() - last_ack >= wait);
+    tokio::join!(
+        async {
+            for oid in [named_oid, numeric_oid, named_oid] {
+                let samples = session
+                    .read_client()
+                    .get_many(std::slice::from_ref(oid))
+                    .await
+                    .unwrap();
+                assert_eq!(samples[0].oid.to_string(), POTOK_STAGE);
+            }
+            prepared_set.execute().await.unwrap();
+        },
+        async {
+            let get_reply = [Value::OctetString(vec![2].into())];
+            let set_expected = [(POTOK_FORCE, Value::OctetString(vec![2].into()))];
+            for _ in 0..3 {
+                exchange(
+                    &agent,
+                    b"read",
+                    PduType::GetRequest,
+                    &[(POTOK_STAGE, Value::Null)],
+                    Some(&get_reply),
+                )
+                .await;
+            }
+            exchange(
+                &agent,
+                b"write",
+                PduType::SetRequest,
+                &set_expected,
+                None,
+            )
+            .await;
+        },
+    );
 }
 
 #[tokio::test]
 async fn signal_get_reads_two_rings_and_the_ring_count_in_one_exchange() {
     let agent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let target = Target::new(agent.local_addr().unwrap()).with_profile(&SIGNAL_SXTP);
-    let plan = Get::new(
-        target,
+    let planned = plan(
+        Some(&SIGNAL_SXTP),
         [
-            Address::named_with_index("ring_stage", ObjectIndex::ring(1).unwrap()),
-            Address::named_with_index("ring_stage", ObjectIndex::ring(2).unwrap()),
-            Address::named("ring_count"),
+            PlanItem::from(Address::NamedRing { object: "ring_stage".into(), ring: NonZeroU32::new(1).unwrap() }),
+            PlanItem::from(Address::NamedRing { object: "ring_stage".into(), ring: NonZeroU32::new(2).unwrap() }),
+            PlanItem::from(Address::Named { object: "ring_count".into() }),
         ],
     )
-    .plan()
     .unwrap();
-    let prepared = plan.prepare(&ReadSession::new("read")).await.unwrap();
-    assert!(prepared.scn().is_none());
+    let Plan::Ready(ready) = planned else {
+        panic!("Signal OIDs must be ready");
+    };
+    let client = open_client(&agent, "read").await;
+    let get = PreparedGet::new(ready, client.clone());
     let values = [Value::Integer(3), Value::Integer(4), Value::Gauge32(2)];
-    let (reply, ()) = tokio::join!(
-        prepared.execute(),
+    let (samples, ()) = tokio::join!(
+        get.execute(),
         exchange(
             &agent,
             b"read",
@@ -421,122 +574,67 @@ async fn signal_get_reads_two_rings_and_the_ring_count_in_one_exchange() {
             Some(&values),
         ),
     );
-    let samples = reply.unwrap();
-    for (sample, stage) in samples.iter().take(2).zip([3, 4]) {
+    let samples = samples.unwrap();
+    for (sample, stage) in samples.iter().zip([3, 4]) {
         assert!(matches!(
-            &sample.decoded,
-            Some(Ok(BusinessValue::Stage(actual))) if *actual == Stage::new(stage)
+            sample.value.as_ref(),
+            Some(BusinessValue::Stage(actual)) if *actual == Stage::new(stage)
         ));
     }
-    assert!(matches!(samples[2].raw_value, SnmpValue::Gauge32(2)));
-}
-
-#[tokio::test]
-async fn peek_prepares_with_getnext_then_establishes_mode_during_phase_execution() {
-    let agent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let target = Target::new(agent.local_addr().unwrap()).with_profile(&PEEK_UG405);
-    let plan = RequestPhase::new(target, Stage::new(2)).plan().unwrap();
-    let session = WriteSession::new("write")
-        .with_read_community("read")
-        .with_timeout(Duration::from_secs(2));
-    let (prepared, ()) = tokio::join!(
-        plan.prepare(&session),
-        reply_to_getnext(&agent, POTOK_STAGE, Value::OctetString(vec![1].into())),
-    );
-    let mut prepared = prepared.unwrap();
-    assert_eq!(prepared.scn().unwrap().as_str(), "CO1");
-    assert_eq!(
-        prepared.oids().map(ToString::to_string).collect::<Vec<_>>(),
-        [POTOK_MODE, POTOK_TAKEOVER, POTOK_FORCE]
-    );
-
-    let (result, ()) = tokio::join!(prepared.execute(), async {
-        reply_with_mode(&agent, 1).await;
-        exchange(&agent, b"write", PduType::SetRequest, &[(POTOK_MODE, Value::Integer(2))], None)
-            .await;
-        reply_with_mode(&agent, 2).await;
-        exchange(
-            &agent,
-            b"write",
-            PduType::SetRequest,
-            &[
-                (POTOK_MODE, Value::Integer(3)),
-                (POTOK_TAKEOVER, Value::Integer(1)),
-                (POTOK_FORCE, Value::OctetString(vec![2].into())),
-            ],
-            None,
-        )
-        .await;
-    });
-    assert_eq!(result.unwrap().stage, Stage::new(2));
-}
-
-#[tokio::test]
-async fn peek_phase_cycle_with_known_scn_stops_if_monitor_mode_is_unconfirmed() {
-    let agent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let target = Target::new(agent.local_addr().unwrap())
-        .with_profile(&PEEK_UG405)
-        .with_scn(Scn::from_str("CO1").unwrap());
-    let plan = PhaseCycle::new(
-        target,
-        [PhaseStep {
-            stage: Stage::new(2),
-            duration: Duration::from_secs(1),
-        }],
-    )
-    .plan()
-    .unwrap();
-    let session = WriteSession::new("write")
-        .with_read_community("read")
-        .with_timeout(Duration::from_secs(2));
-    let mut prepared = plan.prepare(&session).await.unwrap();
-    let (result, ()) = tokio::join!(prepared.execute(), async {
-        reply_with_mode(&agent, 1).await;
-        exchange(&agent, b"write", PduType::SetRequest, &[(POTOK_MODE, Value::Integer(2))], None)
-            .await;
-        reply_with_mode(&agent, 1).await;
-    });
-    let error = result.unwrap_err();
-    assert_eq!(error.position, 0);
-    assert!(matches!(
-        error.source,
-        PhaseExecutionError::OperationMode(PhaseControlError::MonitorModeNotConfirmed(
-            SnmpValue::Integer(1)
-        ))
-    ));
-    assert_eq!(
-        agent.try_recv_from(&mut [0; 2048]).unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
-    );
+    assert!(matches!(samples[2].raw, SnmpValue::Gauge32(2)));
 }
 
 #[tokio::test]
 async fn peek_discovery_rejects_responses_without_a_valid_utc_scn_index() {
     let agent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let target = Target::new(agent.local_addr().unwrap()).with_profile(&PEEK_UG405);
-    let session = ReadSession::new("read").with_timeout(Duration::from_secs(2));
+    let client = open_client(&agent, "read").await;
     for (oid, reason) in [
         ("1.3.6.1.4.1.13267.3.2.5.1.1.4.1.3.67.79.49", "outside the SCN column"),
         ("1.3.6.1.4.1.13267.3.2.5.1.1.3.1.4.67.79.49", "invalid SCN index"),
         ("1.3.6.1.4.1.13267.3.2.5.1.1.3.86402.3.67.79.49", "invalid SCN index"),
     ] {
-        let plan = Get::new(target.clone(), [Address::named("stage")])
-            .plan()
-            .unwrap();
         let (result, ()) = tokio::join!(
-            plan.prepare(&session),
+            PEEK_UG405.discover_scn(&client),
             reply_to_getnext(&agent, oid, Value::OctetString(vec![1].into())),
         );
         assert!(matches!(
             result,
-            Err(PrepareError::Snmp(SnmpError::ScnDiscovery { profile, reason: diagnostic, .. }))
+            Err(SnmpError::ScnDiscovery { profile, reason: diagnostic, .. })
                 if profile == "peek" && diagnostic.contains(reason)
         ));
     }
 }
 
+async fn open_write_session(agent: &UdpSocket) -> Session {
+    let options = SessionOptions::new("write")
+        .with_read_community("read")
+        .with_timeout(Duration::from_secs(2));
+    Session::open(agent.local_addr().unwrap(), &options)
+        .await
+        .unwrap()
+}
+
+async fn open_client(agent: &UdpSocket, community: &str) -> SnmpClient {
+    SnmpClient::new(SnmpClientConfig {
+        target: agent.local_addr().unwrap().into(),
+        community: community.into(),
+        timeout: Duration::from_secs(2),
+        retries: 0,
+        retry_delay: Duration::ZERO,
+    })
+    .await
+    .unwrap()
+}
+
 async fn reply_with_potok_scn(agent: &UdpSocket, value: Value) {
-    exchange(agent, b"read", PduType::GetRequest, &[(SITE_ID, Value::Null)], Some(&[value])).await;
+    exchange(
+        agent,
+        b"read",
+        PduType::GetRequest,
+        &[(SITE_ID, Value::Null)],
+        Some(&[value]),
+    )
+    .await;
 }
 
 async fn reply_to_getnext(agent: &UdpSocket, oid: &str, value: Value) {
@@ -549,17 +647,6 @@ async fn reply_to_getnext(agent: &UdpSocket, oid: &str, value: Value) {
             reply.varbinds[0].oid = oid.parse().unwrap();
             reply.varbinds[0].value = value;
         },
-    )
-    .await;
-}
-
-async fn reply_with_mode(agent: &UdpSocket, mode: i32) {
-    exchange(
-        agent,
-        b"read",
-        PduType::GetRequest,
-        &[(POTOK_MODE, Value::Null)],
-        Some(&[Value::Integer(mode)]),
     )
     .await;
 }

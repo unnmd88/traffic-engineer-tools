@@ -42,6 +42,13 @@ pub enum Commands {
     /// Execute one scenario from a YAML file.
     Scenario(Box<ScenarioArgs>),
 
+    /// Try the experimental SNMP GET flow with a YAML file.
+    Snmp2Get {
+        /// GET configuration file.
+        #[arg(short, long)]
+        config: PathBuf,
+    },
+
     /// Encode an ASCII SCN as an SNMP UTC table index.
     #[command(after_help = "Examples
   tctl to-scn CO101

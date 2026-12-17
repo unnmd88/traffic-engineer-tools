@@ -62,6 +62,24 @@ in milliseconds. Preparation includes validation, transport setup, and SCN
 discovery when required. Execution includes the configured waits in a phase
 cycle.
 
+### `snmp2-get` — try the experimental GET API
+
+```sh
+tctl snmp2-get --config examples/snmp2-get.yaml
+```
+
+The [example configuration](examples/snmp2-get.yaml) reads the operating mode
+and current stage from a local Potok UG405 agent at `127.0.0.1:1162`.
+An `oid` can be a numeric instance OID or an object name from the selected
+`profile`. A named UTC object defaults to its current value. Set `utc_time`
+on an item for an explicit time since UTC midnight, such as `1h`. On a
+numeric OID, `utc_time` treats the number as a base for a UTC/SCN index.
+
+Set `scn` to supply a known SCN. When an OID needs an SCN and the file omits
+it, the command can read it from a Potok UG405 or Peek agent. It prints the
+instance OIDs, raw values, and any decoded values. Set `label` on an item to
+choose its display name.
+
 ### `poll` — run the monitor
 
 Polls devices according to a YAML configuration of tasks.

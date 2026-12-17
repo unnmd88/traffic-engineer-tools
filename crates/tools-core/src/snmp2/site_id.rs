@@ -1,11 +1,12 @@
 //! Read a controller's SCN using an existing SNMP client.
 
-use crate::{Scn, snmp::mib};
+use crate::{Scn, ScnError, snmp::mib};
 
 use super::{
     SnmpError, SnmpOid, SnmpValueType,
     client::SnmpClient,
-    objects::{definitions::POTOK_SCN, plan_object, scn_from_utc_index},
+    objects::{UtcTimestamp, definitions::POTOK_SCN},
+    plan::{PlannedOid, plan_default_object_oid},
     profiles::{PEEK_UG405, POTOK_UG405},
 };
 
@@ -31,11 +32,13 @@ impl ScnDiscovery {
 /// # Errors
 ///
 /// Returns an error if the GET exchange fails or its value does not contain a valid SCN.
-pub async fn discover_potok_scn(client: &SnmpClient) -> Result<Scn, SnmpError> {
+async fn discover_potok_scn(client: &SnmpClient) -> Result<Scn, SnmpError> {
     let profile = POTOK_UG405.name();
-    let oid = plan_object(&POTOK_SCN, None, None)
-        .and_then(|address| address.resolve(None))
+    let oid = plan_default_object_oid(&POTOK_SCN)
         .map_err(|error| discovery_error(profile, None, error.to_string()))?;
+    let PlannedOid::Ready(oid) = oid else {
+        return Err(discovery_error(profile, None, "invalid SCN object".into()));
+    };
     let reply = client.get(&oid).await?;
     let invalid_reply = |reason| discovery_error(profile, Some(&reply.oid), reason);
     let bytes = reply.value.as_bytes().ok_or_else(|| {
@@ -56,7 +59,7 @@ pub async fn discover_potok_scn(client: &SnmpClient) -> Result<Scn, SnmpError> {
 ///
 /// Returns an error if the GETNEXT exchange fails or the reply is not a valid
 /// `utcReplyGn` instance with an SCN.
-pub async fn discover_peek_scn(client: &SnmpClient) -> Result<Scn, SnmpError> {
+async fn discover_peek_scn(client: &SnmpClient) -> Result<Scn, SnmpError> {
     let column = SnmpOid::new(async_snmp::Oid::new(mib::UTC_REPLY_GN.iter().copied()));
     column.validate()?;
     let reply = client.get_next(&column).await?;
@@ -76,6 +79,15 @@ pub async fn discover_peek_scn(client: &SnmpClient) -> Result<Scn, SnmpError> {
         )));
     }
     scn_from_utc_index(index).map_err(|error| invalid_reply(format!("invalid SCN index: {error}")))
+}
+
+fn scn_from_utc_index(arcs: &[u32]) -> Result<Scn, ScnError> {
+    let Some((&utc, scn_index)) = arcs.split_first() else {
+        return Err(ScnError::InvalidFormat);
+    };
+    UtcTimestamp::from_arc(utc).map_err(|_| ScnError::InvalidFormat)?;
+    let suffix = async_snmp::Oid::new(scn_index.iter().copied());
+    Scn::from_scn_index(&suffix.to_string())
 }
 
 fn discovery_error(profile: &str, oid: Option<&SnmpOid>, reason: String) -> SnmpError {
