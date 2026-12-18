@@ -1,14 +1,19 @@
-use std::{num::NonZeroU32, time::Duration};
+use std::{
+    num::{NonZeroU32, NonZeroUsize},
+    time::Duration,
+};
 
 use async_snmp::{Pdu, PduType, Value, message::CommunityMessage};
 use tokio::{net::UdpSocket, time::timeout};
 use tools_core::{
     Scn,
     snmp2::{
-        BusinessValue, SnmpError, SnmpOid, SnmpValue, SnmpValueType,
-        client::{Session, SessionOptions, SnmpClient, SnmpClientConfig},
+        BusinessValue, SnmpError, SnmpInputError, SnmpOid, SnmpValue, SnmpValueType,
+        client::{Client, ClientConfig},
         objects::{Address, AddressError, ObjectIndexKind, SetValueError, UtcTimestamp},
-        plan::{Plan, PlanError, PlanItem, PreparedGet, PreparedSet, SetValue, plan},
+        plan::{
+            Plan, PlanError, PlanItem, PrepareSetError, PreparedGet, PreparedSet, SetValue, plan,
+        },
         profiles::{PEEK_UG405, POTOK_UG405, SIGNAL_SXTP, SWARCO},
     },
     stage::Stage,
@@ -274,12 +279,8 @@ async fn set_preparation_validates_named_values_before_sending() {
         panic!("scn is a scalar and must be ready");
     };
     assert!(matches!(
-        PreparedSet::new(
-            read_only,
-            client.clone(),
-            &[SnmpValue::OctetString(vec![2]).into()]
-        ),
-        Err(SetValueError::ReadOnly("utcReplySiteID"))
+        PreparedSet::new(read_only, client.clone(), &[SnmpValue::OctetString(vec![2]).into()]),
+        Err(PrepareSetError::Value(SetValueError::ReadOnly("utcReplySiteID")))
     ));
 
     let Plan::Ready(wrong_type) = plan(Some(&POTOK_UG405), [PlanItem::from(mode)]).unwrap() else {
@@ -294,10 +295,10 @@ async fn set_preparation_validates_named_values_before_sending() {
                 text: "2".into(),
             }]
         ),
-        Err(SetValueError::ValueType {
+        Err(PrepareSetError::Value(SetValueError::ValueType {
             expected: SnmpValueType::Integer,
             actual: SnmpValueType::Gauge32,
-        })
+        }))
     ));
 }
 
@@ -313,15 +314,11 @@ async fn set_preparation_requires_a_type_for_numeric_text_and_validates_wire_val
 
     assert!(matches!(
         PreparedSet::new(ready.clone(), client.clone(), &[SetValue::Text("0x41".into())]),
-        Err(SetValueError::MissingType)
+        Err(PrepareSetError::Value(SetValueError::MissingType))
     ));
     assert!(matches!(
-        PreparedSet::new(
-            ready.clone(),
-            client.clone(),
-            &[SnmpValue::NoSuchInstance.into()]
-        ),
-        Err(SetValueError::Wire(_))
+        PreparedSet::new(ready.clone(), client.clone(), &[SnmpValue::NoSuchInstance.into()]),
+        Err(PrepareSetError::Value(SetValueError::Wire(_)))
     ));
     assert!(PreparedSet::new(
         ready,
@@ -332,6 +329,123 @@ async fn set_preparation_requires_a_type_for_numeric_text_and_validates_wire_val
         }]
     )
     .is_ok());
+}
+
+#[tokio::test]
+async fn get_many_splits_requests_at_the_configured_binding_limit() {
+    let agent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let config = ClientConfig::new(agent.local_addr().unwrap(), "read")
+        .with_max_bindings_per_pdu(NonZeroUsize::new(2).unwrap());
+    let client = Client::connect(config).await.unwrap();
+    let expected = [
+        ("1.3.6.1.4.1.32473.1", Value::Null),
+        ("1.3.6.1.4.1.32473.2", Value::Null),
+        ("1.3.6.1.4.1.32473.3", Value::Null),
+    ];
+    let oids = expected
+        .each_ref()
+        .map(|(oid, _)| SnmpOid::parse(oid).unwrap());
+
+    let (result, ()) = tokio::join!(client.get_many(&oids), async {
+        exchange(&agent, b"read", PduType::GetRequest, &expected[..2], None).await;
+        exchange(&agent, b"read", PduType::GetRequest, &expected[2..], None).await;
+    });
+    let received_oids: Vec<_> = result
+        .unwrap()
+        .into_iter()
+        .map(|binding| binding.oid)
+        .collect();
+    assert_eq!(received_oids, oids);
+}
+
+#[tokio::test]
+async fn direct_and_prepared_sets_use_the_clients_binding_limit() {
+    let agent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let config = ClientConfig::new(agent.local_addr().unwrap(), "write");
+    let default_client = Client::connect(config.clone()).await.unwrap();
+    let oid_names: Vec<_> = (1..=11)
+        .map(|index| format!("1.3.6.1.4.1.32473.{index}"))
+        .collect();
+    let bindings: Vec<_> = oid_names
+        .iter()
+        .map(|name| (SnmpOid::parse(name).unwrap(), SnmpValue::Integer(1)))
+        .collect();
+    let items = bindings
+        .iter()
+        .map(|(oid, _)| PlanItem::from(Address::Oid(oid.clone())));
+    let Plan::Ready(ready) = plan(None, items).unwrap() else {
+        panic!("numeric OIDs must be ready");
+    };
+    let values = vec![SetValue::from(SnmpValue::Integer(1)); bindings.len()];
+
+    assert!(matches!(
+        default_client.set_many(&bindings).await,
+        Err(SnmpError::Input(SnmpInputError::TooManySetItems { count: 11, max: 10 }))
+    ));
+    assert!(matches!(
+        PreparedSet::new(ready.clone(), default_client, &values),
+        Err(PrepareSetError::Input(error))
+            if matches!(*error, SnmpInputError::TooManySetItems { count: 11, max: 10 })
+    ));
+
+    let config = config.with_max_bindings_per_pdu(NonZeroUsize::new(11).unwrap());
+    let client = Client::connect(config).await.unwrap();
+    let prepared = PreparedSet::new(ready, client.clone(), &values).unwrap();
+    let expected: Vec<_> = oid_names
+        .iter()
+        .map(|name| (name.as_str(), Value::Integer(1)))
+        .collect();
+
+    let (direct, ()) = tokio::join!(
+        client.set_many(&bindings),
+        exchange(&agent, b"write", PduType::SetRequest, &expected, None),
+    );
+    direct.unwrap();
+    let (prepared_result, ()) = tokio::join!(
+        prepared.execute(),
+        exchange(&agent, b"write", PduType::SetRequest, &expected, None),
+    );
+    prepared_result.unwrap();
+}
+
+#[tokio::test]
+async fn set_timeout_reports_the_number_of_retransmissions() {
+    let agent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let target = agent.local_addr().unwrap();
+    // async-snmp tracks UDP deadlines with std::time::Instant.
+    let attempt_timeout = Duration::from_millis(25);
+    let config = ClientConfig::new(target, "write").with_timeout(attempt_timeout);
+    let default_client = Client::connect(config.clone()).await.unwrap();
+    let retrying_client = Client::connect(config.with_retries(2, Duration::from_millis(10)))
+        .await
+        .unwrap();
+    let bindings = [(SnmpOid::parse(POTOK_FORCE).unwrap(), SnmpValue::Integer(1))];
+
+    for (client, retries) in [(default_client, 0), (retrying_client, 2)] {
+        // Keep the socket open without replying to any request.
+        let result = timeout(Duration::from_secs(5), client.set_many(&bindings))
+            .await
+            .unwrap();
+        assert_eq!(result, Err(SnmpError::Timeout { target, retries }));
+
+        let mut buffer = [0; 2048];
+        let mut request_id = None;
+        for _ in 0..=retries {
+            let (size, _) = timeout(Duration::from_secs(1), agent.recv_from(&mut buffer))
+                .await
+                .unwrap()
+                .unwrap();
+            let message = CommunityMessage::decode(buffer[..size].to_vec().into()).unwrap();
+            let pdu = message.pdu.standard().unwrap();
+            assert_eq!(pdu.pdu_type, PduType::SetRequest);
+            assert_eq!(*request_id.get_or_insert(pdu.request_id), pdu.request_id);
+        }
+        assert!(
+            timeout(attempt_timeout, agent.recv_from(&mut buffer))
+                .await
+                .is_err()
+        );
+    }
 }
 
 #[tokio::test]
@@ -605,23 +719,38 @@ async fn peek_discovery_rejects_responses_without_a_valid_utc_scn_index() {
     }
 }
 
-async fn open_write_session(agent: &UdpSocket) -> Session {
-    let options = SessionOptions::new("write")
-        .with_read_community("read")
-        .with_timeout(Duration::from_secs(2));
-    Session::open(agent.local_addr().unwrap(), &options)
-        .await
-        .unwrap()
+struct ReadWriteClients {
+    read: Client,
+    write: Client,
 }
 
-async fn open_client(agent: &UdpSocket, community: &str) -> SnmpClient {
-    SnmpClient::new(SnmpClientConfig {
-        target: agent.local_addr().unwrap().into(),
-        community: community.into(),
-        timeout: Duration::from_secs(2),
-        retries: 0,
-        retry_delay: Duration::ZERO,
-    })
+impl ReadWriteClients {
+    fn read_client(&self) -> &Client {
+        &self.read
+    }
+
+    fn write_client(&self) -> &Client {
+        &self.write
+    }
+}
+
+async fn open_write_session(agent: &UdpSocket) -> ReadWriteClients {
+    let write = open_client(agent, "write").await;
+    let read = Client::connect(
+        ClientConfig::new(write.peer_addr(), "read").with_timeout(Duration::from_secs(2)),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(read.peer_addr(), write.peer_addr());
+    ReadWriteClients { read, write }
+}
+
+async fn open_client(agent: &UdpSocket, community: &str) -> Client {
+    Client::connect(
+        ClientConfig::new(agent.local_addr().unwrap(), community)
+            .with_timeout(Duration::from_secs(2)),
+    )
     .await
     .unwrap()
 }

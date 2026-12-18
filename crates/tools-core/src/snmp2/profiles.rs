@@ -2,7 +2,7 @@
 
 use super::{
     SnmpError, SnmpOid,
-    client::SnmpClient,
+    client::Client,
     objects::{Object, definitions::*},
     site_id::ScnDiscovery,
 };
@@ -59,7 +59,7 @@ impl DeviceProfile {
     ///
     /// Returns an error if the profile has no discovery method, the exchange fails,
     /// or the agent's reply contains no valid SCN.
-    pub async fn discover_scn(&self, client: &SnmpClient) -> Result<Scn, SnmpError> {
+    pub async fn discover_scn(&self, client: &Client) -> Result<Scn, SnmpError> {
         let discovery = self.scn_discovery.ok_or_else(|| SnmpError::ScnDiscovery {
             profile: self.name.into(),
             oid: None,

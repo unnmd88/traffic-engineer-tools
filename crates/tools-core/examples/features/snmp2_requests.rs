@@ -7,7 +7,7 @@ use tools_core::{
     Scn,
     snmp2::{
         SnmpOid,
-        client::{Session, SessionOptions},
+        client::{Client, ClientConfig},
         objects::Address,
         plan::{Plan, PlanItem, PreparedGet, PreparedSet, Ready, SetValue, plan},
         profiles::{self},
@@ -35,7 +35,7 @@ async fn main() -> anyhow::Result<()> {
         "-" => None,
         value => Some(Scn::from_str(value)?),
     };
-    let options = SessionOptions::new(community.as_str());
+    let client = Client::connect(ClientConfig::new(agent.as_str(), community.as_str())).await?;
 
     match (operation.as_str(), inputs) {
         ("get" | "get-ring", inputs) => {
@@ -58,9 +58,8 @@ async fn main() -> anyhow::Result<()> {
                 _ => bail!("get-ring requires an object name and ring number"),
             };
 
-            let session = Session::open(agent.as_str(), &options).await?;
-            let ready = into_ready(plan(profile, items)?, &session, scn.as_ref()).await?;
-            let get = PreparedGet::new(ready, session.read_client().clone());
+            let ready = into_ready(plan(profile, items)?, &client, scn.as_ref()).await?;
+            let get = PreparedGet::new(ready, client.clone());
             let samples = get.execute().await?;
             for sample in samples {
                 if let Some(name) = sample.name {
@@ -93,9 +92,8 @@ async fn main() -> anyhow::Result<()> {
                 _ => bail!("supply set <object> <value> or set-oid <oid> <type> <value>"),
             };
 
-            let session = Session::open(agent.as_str(), &options).await?;
-            let ready = into_ready(plan(profile, [PlanItem::from(address)])?, &session, scn.as_ref()).await?;
-            let set = PreparedSet::new(ready, session.write_client().clone(), &[value])?;
+            let ready = into_ready(plan(profile, [PlanItem::from(address)])?, &client, scn.as_ref()).await?;
+            let set = PreparedSet::new(ready, client.clone(), &[value])?;
             set.execute().await?;
             println!("SET acknowledged");
         }
@@ -104,12 +102,12 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn into_ready(plan: Plan, session: &Session, scn: Option<&Scn>) -> anyhow::Result<Ready> {
+async fn into_ready(plan: Plan, client: &Client, scn: Option<&Scn>) -> anyhow::Result<Ready> {
     match plan {
         Plan::Ready(ready) => Ok(ready),
         Plan::NeedsScn(pending) => match scn {
             Some(scn) => Ok(pending.with_scn(scn)?),
-            None => Ok(pending.resolve(session.read_client()).await?),
+            None => Ok(pending.resolve(client).await?),
         },
     }
 }

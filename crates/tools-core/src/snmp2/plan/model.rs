@@ -8,7 +8,7 @@ use super::oid::PlannedOid;
 
 use crate::snmp2::{
     SnmpError, SnmpOid,
-    client::SnmpClient,
+    client::Client,
     objects::{Address, AddressError, Object},
     profiles::DeviceProfile,
 };
@@ -105,7 +105,7 @@ impl NeedsScn {
     /// # Errors
     ///
     /// Returns an error if the discovery exchange fails.
-    pub async fn discover_scn(&self, client: &SnmpClient) -> Result<Scn, SnmpError> {
+    pub async fn discover_scn(&self, client: &Client) -> Result<Scn, SnmpError> {
         self.profile.discover_scn(client).await
     }
 
@@ -136,7 +136,7 @@ impl NeedsScn {
     ///
     /// Returns an error if discovery fails or the discovered SCN produces an
     /// OID that exceeds the SNMP OID limit.
-    pub async fn resolve(&self, client: &SnmpClient) -> Result<Ready, ResolveError> {
+    pub async fn resolve(&self, client: &Client) -> Result<Ready, ResolveError> {
         let scn = self.discover_scn(client).await?;
         self.with_scn(&scn).map_err(Into::into)
     }

@@ -5,7 +5,7 @@ use serde::Deserialize;
 use tools_core::{
     Scn,
     snmp2::{
-        client::{SnmpClient, SnmpClientConfig},
+        client::{Client, ClientConfig},
         objects::{Address, UtcTimestamp},
         plan::{Plan, PlanItem, PreparedGet, plan},
         profiles,
@@ -70,13 +70,9 @@ pub async fn run(path: &Path) -> Result<()> {
         .collect::<Result<Vec<_>>>()?;
     let plan = plan(profile, items)?;
 
-    let client = SnmpClient::new(SnmpClientConfig {
-        target: config.target.into(),
-        community: config.community.into(),
-        timeout: config.timeout,
-        retries: 0,
-        retry_delay: Duration::ZERO,
-    })
+    let client = Client::connect(
+        ClientConfig::new(config.target, config.community).with_timeout(config.timeout),
+    )
     .await?;
 
     let ready = match plan {

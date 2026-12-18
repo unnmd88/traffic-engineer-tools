@@ -201,7 +201,8 @@ the distinct `utcReplyGn` instances it found and prints the responses.
 
 `tools_core::snmp2` exposes SNMP operations for applications to compose.
 Monitor, `tctl poll`, and `tctl scenario` use the existing `snmp` API.
-The prototype shares the SNMPv2c client, wire values, MIB OIDs, and value codecs.
+Both modules use `async-snmp` for SNMPv2c and share wire values, MIB OIDs, and
+value codecs.
 
 - `objects` defines addresses, object index rules, value syntax, and codecs.
   An `Address` is either a selector variant (`Named`, `NamedUtc`,
@@ -230,13 +231,23 @@ The prototype shares the SNMPv2c client, wire values, MIB OIDs, and value codecs
   `resolve` (discover + apply) and returns a `Ready` plan. `Ready::items`
   exposes the resolved OIDs, objects, and names in input order. `PreparedGet`
   takes a ready plan and the client and exposes a repeatable `execute`.
-  `PreparedSet` takes a ready plan, the client, and per-item values. Both
+  `PreparedSet` takes a ready plan, the client, and per-item values. It checks
+  the client's binding limit before encoding values. Both executors
   materialize the operation context once. The client sends a raw `Oid`
   literally. The planner attaches the object when the profile recognizes the
   instance or base.
-- `client` provides `SnmpClient` for direct exchanges and `Session` for sharing
-  one resolved peer between read and write communities. The caller decides
-  when to read the SCN, resolve OIDs, and send each GET or SET.
+- `client` provides `Client` for direct exchanges with one agent and community.
+  A `Target` accepts `host[:port]` or separate host and port fields. Converting a
+  `SocketAddr` to `Target` preserves its port and IPv6 scope ID.
+  `Client::connect` delegates address parsing, resolution, and UDP transport
+  setup to `async-snmp`. To open another client with a different community for
+  the same agent, use the first client's `peer_addr()` as the target.
+  `ClientConfig::max_bindings_per_pdu` defaults to 10. GETs can span several
+  PDUs. Each SET uses one PDU and must fit within the configured binding limit.
+  Transport retries default to zero. `ClientConfig::with_retries` enables
+  retransmissions after a timeout for each PDU, including SET. A missing SET
+  reply can leave the write outcome unknown and trigger a retransmission.
+  `SnmpError::Timeout` reports the retry count for the PDU that timed out.
 
 `Address` is plain data: callers build the variants structurally, and the only
 text entry point is `Address::parse` (also `FromStr`). It distinguishes names

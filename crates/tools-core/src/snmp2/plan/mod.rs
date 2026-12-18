@@ -16,4 +16,4 @@ mod set;
 pub use get::{GetSample, PreparedGet};
 pub use model::{NeedsScn, Plan, PlanError, PlanItem, Ready, ReadyItem, ResolveError};
 pub use planning::plan;
-pub use set::{PreparedSet, SetValue};
+pub use set::{PrepareSetError, PreparedSet, SetValue};

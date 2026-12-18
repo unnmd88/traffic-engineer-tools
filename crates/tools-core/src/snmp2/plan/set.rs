@@ -1,10 +1,24 @@
+use thiserror::Error;
+
 use crate::snmp2::{
-    SnmpError, SnmpOid, SnmpValue, SnmpValueType,
-    client::SnmpClient,
+    SnmpError, SnmpInputError, SnmpOid, SnmpValue, SnmpValueType,
+    client::Client,
     objects::{Object, SetValueError, encode_by_type, validate_set_wire_value},
 };
 
 use super::model::Ready;
+
+/// A SET request could not be prepared for its client.
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum PrepareSetError {
+    /// The number of bindings is invalid for the client.
+    #[error(transparent)]
+    Input(#[from] Box<SnmpInputError>),
+    /// A value cannot be encoded or does not match its object.
+    #[error(transparent)]
+    Value(#[from] SetValueError),
+}
 
 /// Input for encoding a value to send in a SET.
 #[derive(Debug, Clone)]
@@ -39,7 +53,7 @@ struct SetBinding {
 #[derive(derive_more::Debug)]
 pub struct PreparedSet {
     #[debug(skip)]
-    client: SnmpClient,
+    client: Client,
     bindings: Vec<SetBinding>,
 }
 
@@ -52,17 +66,17 @@ impl PreparedSet {
     ///
     /// # Errors
     ///
-    /// Returns an error if a value cannot be encoded or validated.
-    pub fn new(
-        ready: Ready,
-        client: SnmpClient,
-        values: &[SetValue],
-    ) -> Result<Self, SetValueError> {
-        assert_eq!(
-            ready.items().len(),
-            values.len(),
-            "values must match the planned items"
-        );
+    /// Returns an error if the plan exceeds the client's binding limit or a
+    /// value cannot be encoded or validated.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the plan and `values` have different lengths.
+    pub fn new(ready: Ready, client: Client, values: &[SetValue]) -> Result<Self, PrepareSetError> {
+        assert_eq!(ready.items().len(), values.len(), "values must match the planned items");
+        client
+            .validate_set_binding_count(values.len())
+            .map_err(Box::new)?;
         let bindings = ready
             .into_items()
             .into_iter()

@@ -1,6 +1,6 @@
 use crate::snmp2::{
     BusinessValue, ParseError, SnmpError, SnmpOid, SnmpValue,
-    client::{SnmpClient, SnmpVarbind},
+    client::{Client, Varbind},
     objects::{Decoder, Object},
 };
 
@@ -22,7 +22,7 @@ pub struct GetSample {
 }
 
 impl GetSample {
-    fn from_varbind(field: &GetField, varbind: SnmpVarbind) -> Self {
+    fn from_varbind(field: &GetField, varbind: Varbind) -> Self {
         let (value, decode_error) = match field.decoder.map(|decode| decode(&varbind.value)) {
             Some(Ok(value)) => (Some(value), None),
             Some(Err(error)) => (None, Some(error)),
@@ -50,7 +50,7 @@ struct GetField {
 #[derive(derive_more::Debug)]
 pub struct PreparedGet {
     #[debug(skip)]
-    client: SnmpClient,
+    client: Client,
     fields: Vec<GetField>,
 }
 
@@ -59,7 +59,7 @@ impl PreparedGet {
     ///
     /// Each item keeps its resolved result name and, when a profile object was
     /// recognized, its decoder.
-    pub fn new(ready: Ready, client: SnmpClient) -> Self {
+    pub fn new(ready: Ready, client: Client) -> Self {
         let fields = ready
             .into_items()
             .into_iter()

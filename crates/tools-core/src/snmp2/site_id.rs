@@ -4,7 +4,7 @@ use crate::{Scn, ScnError, snmp::mib};
 
 use super::{
     SnmpError, SnmpOid, SnmpValueType,
-    client::SnmpClient,
+    client::Client,
     objects::UtcTimestamp,
     profiles::{PEEK_UG405, POTOK_UG405},
 };
@@ -16,7 +16,7 @@ pub(super) enum ScnDiscovery {
 }
 
 impl ScnDiscovery {
-    pub(super) async fn read(self, client: &SnmpClient) -> Result<Scn, SnmpError> {
+    pub(super) async fn read(self, client: &Client) -> Result<Scn, SnmpError> {
         match self {
             Self::Potok => discover_potok_scn(client).await,
             Self::Peek => discover_peek_scn(client).await,
@@ -31,7 +31,7 @@ impl ScnDiscovery {
 /// # Errors
 ///
 /// Returns an error if the GET exchange fails or its value does not contain a valid SCN.
-async fn discover_potok_scn(client: &SnmpClient) -> Result<Scn, SnmpError> {
+async fn discover_potok_scn(client: &Client) -> Result<Scn, SnmpError> {
     let profile = POTOK_UG405.name();
     let oid = SnmpOid::new(async_snmp::Oid::new(
         mib::POTOK_SITE_ID.iter().copied().chain([0]),
@@ -56,7 +56,7 @@ async fn discover_potok_scn(client: &SnmpClient) -> Result<Scn, SnmpError> {
 ///
 /// Returns an error if the GETNEXT exchange fails or the reply is not a valid
 /// `utcReplyGn` instance with an SCN.
-async fn discover_peek_scn(client: &SnmpClient) -> Result<Scn, SnmpError> {
+async fn discover_peek_scn(client: &Client) -> Result<Scn, SnmpError> {
     let column = SnmpOid::new(async_snmp::Oid::new(mib::UTC_REPLY_GN.iter().copied()));
     column.validate()?;
     let reply = client.get_next(&column).await?;

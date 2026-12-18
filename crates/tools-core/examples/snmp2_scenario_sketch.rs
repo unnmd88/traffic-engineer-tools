@@ -1,47 +1,47 @@
-//! Scratch example for drafting an SNMP scenario.
+//! Sketch of a repeatable SNMP polling scenario built on the offline plan API.
 
 use std::time::Duration;
 
-use tools_core::{
-    snmp::{SnmpClient, SnmpClientConfig, Target},
-    snmp2::{
-        objects::{Address, UtcTimestamp},
-        plan::{Plan, PlanItem, plan},
-        profiles::POTOK_UG405,
-    },
+use tools_core::snmp2::{
+    client::{Client, ClientConfig},
+    objects::{Address, UtcTimestamp},
+    plan::{Plan, PlanItem, PreparedGet, plan},
+    profiles::POTOK_UG405,
 };
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let profile = Some(&POTOK_UG405);
-    let config = SnmpClientConfig {
-        target: Target::Address("127.0.0.1:161".to_string()),
-        community: "public".into(),
-        timeout: Duration::from_secs(1),
-        retries: 1,
-        retry_delay: Duration::from_millis(200),
+    let client = Client::connect(ClientConfig::new("127.0.0.1:161", "public")).await?;
+
+    // Plan a scalar and a UTC stage at 01:00 for a Potok controller.
+    let planned = plan(
+        Some(&POTOK_UG405),
+        [
+            PlanItem::from(Address::Named { object: "mode".into() }),
+            PlanItem::from(Address::NamedUtc {
+                object: "stage".into(),
+                timestamp: UtcTimestamp::at_time(Duration::from_secs(3600))?,
+            }),
+        ],
+    )?;
+
+    // The UTC stage needs a site: discover the SCN to complete the plan.
+    let ready = match planned {
+        Plan::Ready(ready) => ready,
+        Plan::NeedsScn(pending) => pending.resolve(&client).await?,
     };
-    let _transport = SnmpClient::new(config).await?;
 
-    let addresses = vec![
-        Address::Named {
-            object: "mode".into(),
-        },
-        Address::NamedUtc {
-            object: "stage".into(),
-            timestamp: UtcTimestamp::at_time(Duration::from_secs(3600))?,
-        },
-    ];
-
-    let planned = plan(profile, addresses.into_iter().map(PlanItem::from))?;
-    match planned {
-        Plan::Ready(ready) => {
-            let _ = ready.items();
+    // Prepare once, then poll repeatedly at a fixed tempo.
+    let get = PreparedGet::new(ready, client.clone());
+    for _ in 0..3 {
+        for sample in get.execute().await? {
+            let name = sample.name.as_deref().unwrap_or("<unnamed>");
+            match sample.value {
+                Some(value) => println!("{name} = {value}"),
+                None => println!("{name} = {}", sample.raw),
+            }
         }
-        Plan::NeedsScn(pending) => {
-            // TODO: pending.resolve(&client).await or pending.with_scn(&scn).
-            let _ = pending;
-        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
     Ok(())
 }
