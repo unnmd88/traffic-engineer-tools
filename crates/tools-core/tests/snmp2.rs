@@ -332,6 +332,29 @@ async fn set_preparation_requires_a_type_for_numeric_text_and_validates_wire_val
 }
 
 #[tokio::test]
+async fn get_rejects_replies_with_wrong_binding_count_or_oid() {
+    let agent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let client = open_client(&agent, "read").await;
+    let oid = SnmpOid::parse(SITE_ID).unwrap();
+    for (count, reply_oid) in [(0, SITE_ID), (2, SITE_ID), (1, POTOK_STAGE)] {
+        let (result, ()) = tokio::join!(
+            client.get(&oid),
+            exchange_with_reply(
+                &agent,
+                b"read",
+                PduType::GetRequest,
+                &[(SITE_ID, Value::Null)],
+                |reply| {
+                    reply.varbinds[0].oid = reply_oid.parse().unwrap();
+                    reply.varbinds.resize(count, reply.varbinds[0].clone());
+                },
+            ),
+        );
+        assert!(matches!(result, Err(SnmpError::InvalidResponse { .. })));
+    }
+}
+
+#[tokio::test]
 async fn get_many_splits_requests_at_the_configured_binding_limit() {
     let agent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let config = ClientConfig::new(agent.local_addr().unwrap(), "read")
@@ -699,6 +722,29 @@ async fn signal_get_reads_two_rings_and_the_ring_count_in_one_exchange() {
         ));
     }
     assert!(matches!(samples[2].raw, SnmpValue::Gauge32(2)));
+}
+
+#[tokio::test]
+async fn peek_discovery_rejects_getnext_replies_with_missing_or_extra_bindings() {
+    let agent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let client = open_client(&agent, "read").await;
+    for count in [0, 2] {
+        let (result, ()) = tokio::join!(
+            PEEK_UG405.discover_scn(&client),
+            exchange_with_reply(
+                &agent,
+                b"read",
+                PduType::GetNextRequest,
+                &[(UTC_REPLY_GN_BASE, Value::Null)],
+                |reply| {
+                    reply.varbinds[0].oid = POTOK_STAGE.parse().unwrap();
+                    reply.varbinds[0].value = Value::OctetString(vec![1].into());
+                    reply.varbinds.resize(count, reply.varbinds[0].clone());
+                },
+            ),
+        );
+        assert!(matches!(result, Err(SnmpError::InvalidResponse { .. })));
+    }
 }
 
 #[tokio::test]

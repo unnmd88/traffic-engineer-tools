@@ -195,33 +195,30 @@ impl Client {
         self.peer
     }
 
-    /// Reads one instance and checks that the reply contains the requested OID.
+    /// Reads one instance and requires exactly one binding with the requested OID.
     pub async fn get(&self, oid: &SnmpOid) -> Result<Varbind, SnmpError> {
         oid.validate()?;
-        let reply = self
-            .inner
-            .get(oid.inner())
-            .await
-            .map_err(|error| self.map_error(*error))?;
-        if reply.oid != *oid.inner() {
-            return Err(SnmpError::InvalidResponse {
-                target: self.peer,
-                reason: format!("expected OID {oid}, got {}", reply.oid),
-            });
-        }
-        Ok(Varbind {
-            oid: SnmpOid::new(reply.oid),
-            value: SnmpValue::from(&reply.value),
-        })
+        let mut reply = self
+            .get_wire_oids(std::slice::from_ref(oid.inner()))
+            .await?;
+        Ok(reply
+            .pop()
+            .expect("a validated single GET returns one binding"))
     }
 
-    /// Reads the next instance after the supplied OID.
+    /// Reads the next instance and requires exactly one binding in the reply.
     pub(crate) async fn get_next(&self, oid: &SnmpOid) -> Result<Varbind, SnmpError> {
-        let reply = self
+        oid.validate()?;
+        let response = self
             .inner
-            .get_next(oid.inner())
+            .get_next_many(std::slice::from_ref(oid.inner()))
             .await
             .map_err(|error| self.map_error(*error))?;
+        let [reply] =
+            <[VarBind; 1]>::try_from(response).map_err(|response| SnmpError::InvalidResponse {
+                target: self.peer,
+                reason: format!("expected 1 binding, got {}", response.len()),
+            })?;
         Ok(Varbind {
             oid: SnmpOid::new(reply.oid),
             value: SnmpValue::from(&reply.value),

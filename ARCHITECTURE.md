@@ -245,6 +245,8 @@ value codecs.
   the same agent, use the first client's `peer_addr()` as the target.
   `ClientConfig::max_bindings_per_pdu` defaults to 10. GETs can span several
   PDUs. Each SET uses one PDU and must fit within the configured binding limit.
+  GET responses must match the requested binding count and OID order. The
+  single GETNEXT used for SCN discovery requires exactly one response binding.
   Transport retries default to zero. `ClientConfig::with_retries` enables
   retransmissions after a timeout for each PDU, including SET. A missing SET
   reply can leave the write outcome unknown and trigger a retransmission.

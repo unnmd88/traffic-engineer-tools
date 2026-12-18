@@ -58,7 +58,6 @@ async fn discover_potok_scn(client: &Client) -> Result<Scn, SnmpError> {
 /// `utcReplyGn` instance with an SCN.
 async fn discover_peek_scn(client: &Client) -> Result<Scn, SnmpError> {
     let column = SnmpOid::new(async_snmp::Oid::new(mib::UTC_REPLY_GN.iter().copied()));
-    column.validate()?;
     let reply = client.get_next(&column).await?;
     let invalid_reply = |reason| discovery_error(PEEK_UG405.name(), Some(&reply.oid), reason);
     let index = reply
