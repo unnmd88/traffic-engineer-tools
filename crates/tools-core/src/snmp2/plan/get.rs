@@ -4,7 +4,7 @@ use crate::snmp2::{
     objects::{Decoder, Object},
 };
 
-use super::Ready;
+use super::model::Ready;
 
 /// One decoded GET result.
 #[derive(Debug, Clone)]

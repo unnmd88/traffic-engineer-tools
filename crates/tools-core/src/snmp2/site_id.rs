@@ -5,8 +5,7 @@ use crate::{Scn, ScnError, snmp::mib};
 use super::{
     SnmpError, SnmpOid, SnmpValueType,
     client::SnmpClient,
-    objects::{UtcTimestamp, definitions::POTOK_SCN},
-    plan::{PlannedOid, plan_default_object_oid},
+    objects::UtcTimestamp,
     profiles::{PEEK_UG405, POTOK_UG405},
 };
 
@@ -34,11 +33,9 @@ impl ScnDiscovery {
 /// Returns an error if the GET exchange fails or its value does not contain a valid SCN.
 async fn discover_potok_scn(client: &SnmpClient) -> Result<Scn, SnmpError> {
     let profile = POTOK_UG405.name();
-    let oid = plan_default_object_oid(&POTOK_SCN)
-        .map_err(|error| discovery_error(profile, None, error.to_string()))?;
-    let PlannedOid::Ready(oid) = oid else {
-        return Err(discovery_error(profile, None, "invalid SCN object".into()));
-    };
+    let oid = SnmpOid::new(async_snmp::Oid::new(
+        mib::POTOK_SITE_ID.iter().copied().chain([0]),
+    ));
     let reply = client.get(&oid).await?;
     let invalid_reply = |reason| discovery_error(profile, Some(&reply.oid), reason);
     let bytes = reply.value.as_bytes().ok_or_else(|| {

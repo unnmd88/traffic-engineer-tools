@@ -4,7 +4,7 @@ use crate::snmp2::{
     objects::{Object, SetValueError, encode_by_type, validate_set_wire_value},
 };
 
-use super::Ready;
+use super::model::Ready;
 
 /// Input for encoding a value to send in a SET.
 #[derive(Debug, Clone)]
