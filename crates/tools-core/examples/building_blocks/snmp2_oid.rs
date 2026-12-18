@@ -18,12 +18,12 @@ fn main() -> anyhow::Result<()> {
         Some(&POTOK_UG405),
         names.map(|name| PlanItem::from(Address::Named { object: name.into() })),
     )?;
-    let Plan::Pending(pending) = planned else {
+    let Plan::NeedsScn(pending) = planned else {
         bail!("Potok UTC objects should require a site");
     };
     let scn = Scn::from_str("CO101")?;
     let ready = pending.with_scn(&scn)?;
-    for (name, item) in names.into_iter().zip(&ready.items) {
+    for (name, item) in names.into_iter().zip(ready.items()) {
         println!("{name} = {}", item.oid);
     }
 
@@ -35,7 +35,7 @@ fn main() -> anyhow::Result<()> {
     let Plan::Ready(ready) = planned else {
         bail!("a ring address should be complete after planning");
     };
-    for item in &ready.items {
+    for item in ready.items() {
         println!("Current Signal phase for ring 2 is at {}", item.oid);
     }
     Ok(())

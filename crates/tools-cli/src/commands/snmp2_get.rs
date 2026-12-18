@@ -81,7 +81,7 @@ pub async fn run(path: &Path) -> Result<()> {
 
     let ready = match plan {
         Plan::Ready(ready) => ready,
-        Plan::Pending(pending) => {
+        Plan::NeedsScn(pending) => {
             let scn = match scn {
                 Some(scn) => scn,
                 None => pending

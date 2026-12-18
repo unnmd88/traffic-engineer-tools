@@ -36,9 +36,9 @@ async fn main() -> anyhow::Result<()> {
     let planned = plan(profile, addresses.into_iter().map(PlanItem::from))?;
     match planned {
         Plan::Ready(ready) => {
-            let _ = ready.items;
+            let _ = ready.items();
         }
-        Plan::Pending(pending) => {
+        Plan::NeedsScn(pending) => {
             // TODO: pending.resolve(&client).await or pending.with_scn(&scn).
             let _ = pending;
         }

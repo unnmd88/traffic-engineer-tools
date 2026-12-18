@@ -59,12 +59,12 @@ impl PreparedSet {
         values: &[SetValue],
     ) -> Result<Self, SetValueError> {
         assert_eq!(
-            ready.items.len(),
+            ready.items().len(),
             values.len(),
             "values must match the planned items"
         );
         let bindings = ready
-            .items
+            .into_items()
             .into_iter()
             .zip(values)
             .map(|(item, value)| {

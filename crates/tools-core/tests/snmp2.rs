@@ -58,14 +58,14 @@ fn plan_resolves_mixed_items_with_a_site_in_input_order() {
         ],
     )
     .unwrap();
-    let Plan::Pending(pending) = planned else {
+    let Plan::NeedsScn(pending) = planned else {
         panic!("the Potok stage requires a site");
     };
     assert!(pending.can_discover_scn());
 
     let scn = Scn::from_str("CO1").unwrap();
     let ready = pending.with_scn(&scn).unwrap();
-    let [mode, stage, raw] = ready.items.as_slice() else {
+    let [mode, stage, raw] = ready.items() else {
         panic!("expected one resolved item per input address");
     };
 
@@ -90,7 +90,7 @@ fn planner_rejects_unknown_names_and_requires_a_profile() {
     ));
     assert!(matches!(
         plan(Some(&POTOK_UG405), [PlanItem::from(Address::Named { object: "stage".into() })]),
-        Ok(Plan::Pending(_))
+        Ok(Plan::NeedsScn(_))
     ));
 }
 
@@ -107,12 +107,12 @@ fn offline_plan_preserves_distinct_utc_indices_for_the_same_base() {
         ],
     )
     .unwrap();
-    let Plan::Pending(pending) = planned else {
+    let Plan::NeedsScn(pending) = planned else {
         panic!("Potok UTC objects require a site");
     };
     let scn = Scn::from_str("CO1").unwrap();
     let ready = pending.with_scn(&scn).unwrap();
-    let [first, second, current] = ready.items.as_slice() else {
+    let [first, second, current] = ready.items() else {
         panic!("expected one resolved item per input address");
     };
     assert_eq!(
@@ -136,7 +136,7 @@ fn offline_plan_preserves_distinct_utc_indices_for_the_same_base() {
         panic!("an explicit site must be ready");
     };
     assert_eq!(
-        raw_ready.items[0].oid.to_string(),
+        raw_ready.items()[0].oid.to_string(),
         format!("{UTC_REPLY_GN_BASE}.28802.3.67.79.49")
     );
 
@@ -144,7 +144,7 @@ fn offline_plan_preserves_distinct_utc_indices_for_the_same_base() {
     let Plan::Ready(scalar_ready) = scalar else {
         panic!("a scalar must be ready");
     };
-    assert_eq!(scalar_ready.items[0].oid.to_string(), SWARCO_STATUS);
+    assert_eq!(scalar_ready.items()[0].oid.to_string(), SWARCO_STATUS);
 
     assert!(matches!(
         plan(Some(&SWARCO), [PlanItem::from(Address::NamedUtc { object: "stage".into(), timestamp: morning })]),
@@ -184,7 +184,7 @@ fn signal_ring_index_is_required_and_fits_between_fixed_oid_arcs() {
     let Plan::Ready(ready) = planned else {
         panic!("a ring address must be ready");
     };
-    assert_eq!(ready.items[0].oid.to_string(), SIGNAL_STAGE_TWO);
+    assert_eq!(ready.items()[0].oid.to_string(), SIGNAL_STAGE_TWO);
     assert!(SIGNAL_SXTP.object("ring_stage").unwrap().base_oid().is_none());
     assert!(matches!(
         plan(Some(&SIGNAL_SXTP), [PlanItem::from(Address::Named { object: "ring_stage".into() })]),
@@ -344,13 +344,13 @@ async fn set_resolves_the_selected_utc_index_when_site_is_supplied() {
         [PlanItem::from(Address::NamedUtc { object: "set_stage".into(), timestamp })],
     )
     .unwrap();
-    let Plan::Pending(pending) = planned else {
+    let Plan::NeedsScn(pending) = planned else {
         panic!("a UTC SET should wait for a site");
     };
     let scn = Scn::from_str("CO1").unwrap();
     let ready = pending.with_scn(&scn).unwrap();
     assert_eq!(
-        ready.items[0].oid.to_string(),
+        ready.items()[0].oid.to_string(),
         "1.3.6.1.4.1.13267.3.2.4.2.1.5.28802.3.67.79.49"
     );
     assert!(PreparedSet::new(ready, client, &[SetValue::Text("2".into())]).is_ok());
@@ -383,7 +383,7 @@ async fn discovery_can_refresh_the_scn_on_the_same_client() {
     let agent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let client = open_client(&agent, "read").await;
     let planned = plan(Some(&POTOK_UG405), [PlanItem::from(Address::Named { object: "stage".into() })]).unwrap();
-    let Plan::Pending(pending) = planned else {
+    let Plan::NeedsScn(pending) = planned else {
         panic!("the Potok stage requires a site");
     };
     for (scn, expected) in [
@@ -395,7 +395,7 @@ async fn discovery_can_refresh_the_scn_on_the_same_client() {
             reply_with_potok_scn(&agent, Value::OctetString(scn.as_bytes().to_vec().into())),
         );
         let ready = pending.with_scn(&result.unwrap()).unwrap();
-        assert_eq!(ready.items[0].oid.to_string(), expected);
+        assert_eq!(ready.items()[0].oid.to_string(), expected);
     }
     let (result, ()) = tokio::join!(
         POTOK_UG405.discover_scn(&client),
@@ -413,7 +413,7 @@ async fn potok_get_uses_one_discovered_scn_and_decodes_both_named_objects() {
         ["stage", "groups"].map(|name| PlanItem::from(Address::Named { object: name.into() })),
     )
     .unwrap();
-    let Plan::Pending(pending) = planned else {
+    let Plan::NeedsScn(pending) = planned else {
         panic!("Potok UTC objects should require a site");
     };
 
@@ -454,7 +454,7 @@ async fn potok_set_uses_read_community_for_discovery_and_write_community_for_set
         [PlanItem::from(Address::Named { object: "set_stage".into() })],
     )
     .unwrap();
-    let Plan::Pending(pending) = planned else {
+    let Plan::NeedsScn(pending) = planned else {
         panic!("a UTC SET should wait for a site");
     };
     let session = open_write_session(&agent).await;
@@ -463,7 +463,7 @@ async fn potok_set_uses_read_community_for_discovery_and_write_community_for_set
         reply_with_potok_scn(&agent, Value::Opaque(b"CO1".as_slice().into())),
     );
     let ready = pending.with_scn(&scn.unwrap()).unwrap();
-    assert_eq!(ready.items[0].oid.to_string(), POTOK_FORCE);
+    assert_eq!(ready.items()[0].oid.to_string(), POTOK_FORCE);
     let set = PreparedSet::new(
         ready,
         session.write_client().clone(),
@@ -484,16 +484,16 @@ async fn get_and_set_share_a_session_with_known_or_numeric_oids() {
     let session = open_write_session(&agent).await;
     let known = Scn::from_str("CO1").unwrap();
     let named = plan(Some(&POTOK_UG405), [PlanItem::from(Address::Named { object: "stage".into() })]).unwrap();
-    let Plan::Pending(named_pending) = named else {
+    let Plan::NeedsScn(named_pending) = named else {
         panic!("the Potok stage requires a site");
     };
     let named_ready = named_pending.with_scn(&known).unwrap();
-    let named_oid = &named_ready.items[0].oid;
+    let named_oid = &named_ready.items()[0].oid;
     let numeric = plan(None, [PlanItem::from(Address::Oid(SnmpOid::parse(POTOK_STAGE).unwrap()))]).unwrap();
     let Plan::Ready(numeric_ready) = numeric else {
         panic!("a numeric instance must be ready");
     };
-    let numeric_oid = &numeric_ready.items[0].oid;
+    let numeric_oid = &numeric_ready.items()[0].oid;
     let set = plan(None, [PlanItem::from(Address::Oid(SnmpOid::parse(POTOK_FORCE).unwrap()))]).unwrap();
     let Plan::Ready(set_ready) = set else {
         panic!("a numeric SET must be ready");

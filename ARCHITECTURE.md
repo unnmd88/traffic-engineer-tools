@@ -223,16 +223,17 @@ The prototype shares the SNMPv2c client, wire values, MIB OIDs, and value codecs
   `utcReplySiteID.0` with GET and obtains Peek's SCN from the validated
   `utcReplyGn` instance returned by GETNEXT.
 - `plan` owns offline planning. `plan` resolves `(address, label)` pairs into
-  `Plan::Ready` or `Plan::Pending`: every item carries a complete instance OID
+  `Plan::Ready` or `Plan::NeedsScn`: every item carries a complete instance OID
   (or, while pending, a UTC base awaiting a site), the registry object when the
   profile recognizes it, and its result name (the label, or the object's
-  canonical name). `Pending` completes with `with_scn` (a known SCN) or
-  `resolve` (discover + apply) and returns a `Ready` plan of
-  `{ oid, object, name }` items in input order. `PreparedGet` takes a ready
-  plan and the client and exposes a repeatable `execute`; `PreparedSet` takes a
-  ready plan, the client, and per-item values. Both materialize the operation
-  context once. A raw `Oid` is sent literally; the planner attaches the object
-  read-only when the profile recognizes the instance or base.
+  canonical name). `NeedsScn` completes with `with_scn` (a known SCN) or
+  `resolve` (discover + apply) and returns a `Ready` plan. `Ready::items`
+  exposes the resolved OIDs, objects, and names in input order. `PreparedGet`
+  takes a ready plan and the client and exposes a repeatable `execute`.
+  `PreparedSet` takes a ready plan, the client, and per-item values. Both
+  materialize the operation context once. The client sends a raw `Oid`
+  literally. The planner attaches the object when the profile recognizes the
+  instance or base.
 - `client` provides `SnmpClient` for direct exchanges and `Session` for sharing
   one resolved peer between read and write communities. The caller decides
   when to read the SCN, resolve OIDs, and send each GET or SET.
@@ -242,8 +243,8 @@ text entry point is `Address::parse` (also `FromStr`). It distinguishes names
 from literal numeric OIDs. A selector resolves against the profile: a
 name/alias is looked up directly, a numeric selector is matched to an object's
 base OID. `Named` resolves to the default
-instance; `NamedUtc` leaves a pending plan completed by `Pending::with_scn`
-or `Pending::resolve`; `NamedUtcSite` and `UtcBase` complete offline. Scalar
+instance; `NamedUtc` leaves a pending plan completed by `NeedsScn::with_scn`
+or `NeedsScn::resolve`; `NamedUtcSite` and `UtcBase` complete offline. Scalar
 names resolve with `.0`. Ring objects require an explicit positive ring number,
 which the resolver inserts between the object's OID prefix and suffix. The
 Signal SXTP profile also exposes `ring_count` for callers that need the

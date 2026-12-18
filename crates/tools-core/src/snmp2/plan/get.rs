@@ -61,7 +61,7 @@ impl PreparedGet {
     /// recognized, its decoder.
     pub fn new(ready: Ready, client: SnmpClient) -> Self {
         let fields = ready
-            .items
+            .into_items()
             .into_iter()
             .map(|item| GetField {
                 oid: item.oid,

@@ -2,7 +2,7 @@
 //!
 //! Plan request bindings offline with [`plan::plan`]. A plan is either ready to
 //! execute or awaiting an SCN: complete the pending one with
-//! [`plan::Pending::resolve`] or [`plan::Pending::with_scn`], then run it
+//! [`plan::NeedsScn::resolve`] or [`plan::NeedsScn::with_scn`], then run it
 //! through a [`plan::PreparedGet`] or [`plan::PreparedSet`] executor. Use a
 //! [`client::Session`] when reads and writes have different communities.
 

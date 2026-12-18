@@ -64,18 +64,32 @@ pub struct ReadyItem {
 /// A plan whose every OID is complete and ready to execute.
 #[derive(Debug, Clone)]
 pub struct Ready {
-    /// The resolved items in input order.
-    pub items: Vec<ReadyItem>,
+    items: Vec<ReadyItem>,
+}
+
+impl Ready {
+    pub(super) fn new(items: Vec<ReadyItem>) -> Self {
+        Self { items }
+    }
+
+    /// Returns the resolved items in input order.
+    pub fn items(&self) -> &[ReadyItem] {
+        &self.items
+    }
+
+    pub(super) fn into_items(self) -> Vec<ReadyItem> {
+        self.items
+    }
 }
 
 /// A plan that still needs an SCN for one or more UTC OIDs.
 #[derive(Debug, Clone)]
-pub struct Pending {
+pub struct NeedsScn {
     profile: &'static DeviceProfile,
     items: Vec<PlannedItem>,
 }
 
-impl Pending {
+impl NeedsScn {
     /// Builds a pending plan from its profile and planned items.
     pub(crate) fn new(profile: &'static DeviceProfile, items: Vec<PlannedItem>) -> Self {
         Self { profile, items }
@@ -113,7 +127,7 @@ impl Pending {
                 })
             })
             .collect::<Result<Vec<_>, AddressError>>()?;
-        Ok(Ready { items })
+        Ok(Ready::new(items))
     }
 
     /// Discovers the SCN and completes every pending OID in one step.
@@ -134,7 +148,7 @@ pub enum Plan {
     /// Every OID is complete.
     Ready(Ready),
     /// One or more OIDs still need an SCN.
-    Pending(Pending),
+    NeedsScn(NeedsScn),
 }
 
 /// An address to plan, paired with an optional result label.

@@ -107,7 +107,7 @@ async fn main() -> anyhow::Result<()> {
 async fn into_ready(plan: Plan, session: &Session, scn: Option<&Scn>) -> anyhow::Result<Ready> {
     match plan {
         Plan::Ready(ready) => Ok(ready),
-        Plan::Pending(pending) => match scn {
+        Plan::NeedsScn(pending) => match scn {
             Some(scn) => Ok(pending.with_scn(scn)?),
             None => Ok(pending.resolve(session.read_client()).await?),
         },

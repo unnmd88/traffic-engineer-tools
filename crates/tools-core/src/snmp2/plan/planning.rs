@@ -5,7 +5,7 @@ use std::num::NonZeroU32;
 use crate::Scn;
 
 use super::{
-    model::{Plan, PlanError, PlanItem, PlannedItem, Pending, Ready, ReadyItem},
+    model::{NeedsScn, Plan, PlanError, PlanItem, PlannedItem, Ready, ReadyItem},
     oid::{PlannedOid, build_utc_oid, oid_from_arcs, validate_utc_base},
 };
 
@@ -19,8 +19,8 @@ use crate::snmp2::{
 ///
 /// Each [`PlanItem`] pairs an [`Address`] with an optional result label. Named
 /// addresses use the selected profile. A UTC object without a site leaves the
-/// plan [`Plan::Pending`]; complete it with [`Pending::resolve`] or
-/// [`Pending::with_scn`]. Every item keeps its registry [`Object`] when one is
+/// plan [`Plan::NeedsScn`]; complete it with [`NeedsScn::resolve`] or
+/// [`NeedsScn::with_scn`]. Every item keeps its registry [`Object`] when one is
 /// recognized, so executors can derive decoding or value encoding, and its
 /// result name: the supplied label, or the object's canonical name.
 ///
@@ -54,7 +54,7 @@ pub fn plan(
         // Every pending OID originates from a named address, which already
         // required a profile during address resolution.
         let profile = profile.expect("a pending plan requires a selected profile");
-        Ok(Plan::Pending(Pending::new(profile, items)))
+        Ok(Plan::NeedsScn(NeedsScn::new(profile, items)))
     } else {
         let items = items
             .into_iter()
@@ -67,7 +67,7 @@ pub fn plan(
                 name: item.name,
             })
             .collect();
-        Ok(Plan::Ready(Ready { items }))
+        Ok(Plan::Ready(Ready::new(items)))
     }
 }
 
