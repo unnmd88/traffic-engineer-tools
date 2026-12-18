@@ -38,10 +38,9 @@ impl GetSample {
     }
 }
 
-/// One GET binding with its result naming and decoder.
+/// The result name and decoder for one requested OID.
 #[derive(Debug)]
 struct GetField {
-    oid: SnmpOid,
     name: Option<String>,
     decoder: Option<Decoder>,
 }
@@ -51,25 +50,32 @@ struct GetField {
 pub struct PreparedGet {
     #[debug(skip)]
     client: Client,
+    oids: Vec<async_snmp::Oid>,
     fields: Vec<GetField>,
 }
 
 impl PreparedGet {
     /// Prepares a GET from a ready plan.
     ///
-    /// Each item keeps its resolved result name and, when a profile object was
-    /// recognized, its decoder.
+    /// Stores the transport OIDs, result names, and any profile decoders for
+    /// reuse on each execution.
     pub fn new(ready: Ready, client: Client) -> Self {
-        let fields = ready
+        let (oids, fields) = ready
             .into_items()
             .into_iter()
-            .map(|item| GetField {
-                oid: item.oid,
-                name: item.name,
-                decoder: item.object.and_then(Object::decoder),
+            .map(|item| {
+                let field = GetField {
+                    name: item.name,
+                    decoder: item.object.and_then(Object::decoder),
+                };
+                (item.oid.inner().clone(), field)
             })
-            .collect();
-        Self { client, fields }
+            .unzip();
+        Self {
+            client,
+            oids,
+            fields,
+        }
     }
 
     /// Reads every OID and decodes each value with its decoder.
@@ -80,8 +86,7 @@ impl PreparedGet {
     ///
     /// Returns an error if the GET exchange fails.
     pub async fn execute(&self) -> Result<Vec<GetSample>, SnmpError> {
-        let oids: Vec<SnmpOid> = self.fields.iter().map(|field| field.oid.clone()).collect();
-        let varbinds = self.client.get_many(&oids).await?;
+        let varbinds = self.client.get_wire_oids(&self.oids).await?;
         Ok(varbinds
             .into_iter()
             .zip(&self.fields)

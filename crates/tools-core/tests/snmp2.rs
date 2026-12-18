@@ -536,28 +536,31 @@ async fn potok_get_uses_one_discovered_scn_and_decodes_both_named_objects() {
         reply_with_potok_scn(&agent, Value::OctetString(b"CO1".as_slice().into())),
     );
     let ready = pending.with_scn(&scn.unwrap()).unwrap();
-    let get = PreparedGet::new(ready, client.clone());
-    let replies = [
-        Value::OctetString(vec![2].into()),
-        Value::OctetString(vec![2, 3].into()),
-    ];
-    let (samples, ()) = tokio::join!(
-        get.execute(),
-        exchange(
-            &agent,
-            b"read",
-            PduType::GetRequest,
-            &[(POTOK_STAGE, Value::Null), (POTOK_GROUPS, Value::Null)],
-            Some(&replies),
-        ),
-    );
-    let samples = samples.unwrap();
-    assert_eq!(samples[0].oid.to_string(), POTOK_STAGE);
-    assert!(matches!(
-        samples[0].value.as_ref(),
-        Some(BusinessValue::StageUg405 { number, .. }) if *number == Stage::new(2)
-    ));
-    assert!(samples[1].value.is_some());
+    let get = PreparedGet::new(ready, client);
+    for (stage_mask, stage_number) in [(2, 2), (4, 3)] {
+        let replies = [
+            Value::OctetString(vec![stage_mask].into()),
+            Value::OctetString(vec![2, 3].into()),
+        ];
+        let (samples, ()) = tokio::join!(
+            get.execute(),
+            exchange(
+                &agent,
+                b"read",
+                PduType::GetRequest,
+                &[(POTOK_STAGE, Value::Null), (POTOK_GROUPS, Value::Null)],
+                Some(&replies),
+            ),
+        );
+        let samples = samples.unwrap();
+        assert_eq!(samples[0].oid.to_string(), POTOK_STAGE);
+        assert_eq!(samples[1].oid.to_string(), POTOK_GROUPS);
+        assert!(matches!(
+            samples[0].value.as_ref(),
+            Some(BusinessValue::StageUg405 { number, .. }) if *number == Stage::new(stage_number)
+        ));
+        assert!(samples[1].value.is_some());
+    }
 }
 
 #[tokio::test]

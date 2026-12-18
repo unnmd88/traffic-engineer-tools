@@ -229,8 +229,9 @@ value codecs.
   profile recognizes it, and its result name (the label, or the object's
   canonical name). `NeedsScn` completes with `with_scn` (a known SCN) or
   `resolve` (discover + apply) and returns a `Ready` plan. `Ready::items`
-  exposes the resolved OIDs, objects, and names in input order. `PreparedGet`
-  takes a ready plan and the client and exposes a repeatable `execute`.
+  exposes the validated instance OIDs, objects, and names in input order.
+  `PreparedGet` takes a ready plan and the client, stores the transport OIDs
+  and decoding context once, and reuses them on each `execute`.
   `PreparedSet` takes a ready plan, the client, and per-item values. It checks
   the client's binding limit before encoding values. Both executors
   materialize the operation context once. The client sends a raw `Oid`

@@ -61,7 +61,7 @@ pub struct ReadyItem {
     pub name: Option<String>,
 }
 
-/// A plan whose every OID is complete and ready to execute.
+/// A plan whose OIDs are complete, validated, and ready to execute.
 #[derive(Debug, Clone)]
 pub struct Ready {
     items: Vec<ReadyItem>,

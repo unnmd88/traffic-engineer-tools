@@ -144,7 +144,9 @@ fn lookup_object(
 fn plan_default_object_oid(object: &Object) -> Result<PlannedOid, AddressError> {
     match object.address {
         ObjectAddress::Scalar(base) => {
-            Ok(PlannedOid::Ready(oid_from_arcs(base.iter().copied().chain([0]))))
+            let oid = oid_from_arcs(base.iter().copied().chain([0]));
+            oid.validate()?;
+            Ok(PlannedOid::Ready(oid))
         }
         ObjectAddress::Utc(base) => Ok(PlannedOid::NeedsSite {
             base: oid_from_arcs(base.iter().copied()),

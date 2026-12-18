@@ -240,12 +240,20 @@ impl Client {
                 Ok(oid.inner().clone())
             })
             .collect::<Result<_, SnmpError>>()?;
+        self.get_wire_oids(&lib_oids).await
+    }
+
+    /// Reads already validated OIDs and checks the count and order of the reply.
+    pub(super) async fn get_wire_oids(
+        &self,
+        oids: &[async_snmp::Oid],
+    ) -> Result<Vec<Varbind>, SnmpError> {
         let varbinds = self
             .inner
-            .get_many(&lib_oids)
+            .get_many(oids)
             .await
             .map_err(|error| self.map_error(*error))?;
-        self.validate_response(oids.iter().map(|oid| oid.inner()), &varbinds)?;
+        self.validate_response(oids.iter(), &varbinds)?;
         Ok(varbinds
             .into_iter()
             .map(|vb| Varbind {
