@@ -1,23 +1,31 @@
 use thiserror::Error;
 
 use crate::snmp2::{
-    SnmpError, SnmpInputError, SnmpOid, SnmpValue, SnmpValueType,
+    SnmpError, SnmpInputError, SnmpValue, SnmpValueType,
     client::Client,
-    objects::{Object, SetValueError, encode_by_type, validate_set_wire_value},
+    objects::{Object, SetValueError, encode_by_type},
 };
 
-use super::model::Ready;
+use super::model::ReadyItem;
 
 /// A SET request could not be prepared for its client.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum PrepareSetError {
-    /// The number of bindings is invalid for the client.
+    /// An instance OID or the number of bindings is invalid.
     #[error(transparent)]
-    Input(#[from] Box<SnmpInputError>),
-    /// A value cannot be encoded or does not match its object.
-    #[error(transparent)]
-    Value(#[from] SetValueError),
+    Input(#[from] SnmpInputError),
+    /// A value cannot be encoded for a binding.
+    #[error("cannot prepare SNMP SET item {position} ({oid}): {source}")]
+    Value {
+        /// Zero-based position in the supplied bindings.
+        position: usize,
+        /// The resolved instance OID.
+        oid: String,
+        /// Why the value was rejected.
+        #[source]
+        source: SetValueError,
+    },
 }
 
 /// Input for encoding a value to send in a SET.
@@ -42,84 +50,77 @@ impl From<SnmpValue> for SetValue {
     }
 }
 
-/// One SET binding with its encoded value.
-#[derive(Debug)]
-struct SetBinding {
-    oid: SnmpOid,
-    value: SnmpValue,
-}
-
 /// A SET with its client and prepared bindings, ready to execute repeatedly.
 #[derive(derive_more::Debug)]
 pub struct PreparedSet {
     #[debug(skip)]
     client: Client,
-    bindings: Vec<SetBinding>,
+    bindings: Vec<(async_snmp::Oid, async_snmp::Value)>,
 }
 
 impl PreparedSet {
-    /// Prepares a SET from a ready plan, pairing each item with its value.
+    /// Prepares one SET from resolved items paired with their values.
     ///
-    /// `values` must have one entry per planned item, in the same order. Each
-    /// value is encoded and validated against its object before any network
-    /// access.
+    /// Checks the bindings and stores them in iteration order. Each item lends
+    /// its OID and any object metadata for encoding and checking write access.
+    /// The constructor does not send a request.
     ///
     /// # Errors
     ///
-    /// Returns an error if the plan exceeds the client's binding limit or a
-    /// value cannot be encoded or validated.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the plan and `values` have different lengths.
-    pub fn new(ready: Ready, client: Client, values: &[SetValue]) -> Result<Self, PrepareSetError> {
-        assert_eq!(ready.items().len(), values.len(), "values must match the planned items");
-        client
-            .validate_set_binding_count(values.len())
-            .map_err(Box::new)?;
-        let bindings = ready
-            .into_items()
+    /// Returns an error if there are no bindings, their number exceeds the
+    /// client's per-PDU limit, or an OID or value is invalid for the SET.
+    pub fn try_new<'a>(
+        client: Client,
+        bindings: impl IntoIterator<Item = (&'a ReadyItem, SetValue)>,
+    ) -> Result<Self, PrepareSetError> {
+        let bindings: Vec<_> = bindings.into_iter().collect();
+        client.validate_set_binding_count(bindings.len())?;
+        let bindings = bindings
             .into_iter()
-            .zip(values)
-            .map(|(item, value)| {
-                let value = prepare_value(item.object, value.clone())?;
-                Ok(SetBinding {
-                    oid: item.oid,
-                    value,
-                })
+            .enumerate()
+            .map(|(position, (item, input))| {
+                item.oid.validate()?;
+                let value = prepare_value(item.object, input)
+                    .and_then(|value| {
+                        async_snmp::Value::try_from(&value)
+                            .map_err(|error| SetValueError::Wire(Box::new(error)))
+                    })
+                    .map_err(|source| PrepareSetError::Value {
+                        position,
+                        oid: item.oid.to_string(),
+                        source,
+                    })?;
+                Ok((item.oid.inner().clone(), value))
             })
-            .collect::<Result<Vec<_>, SetValueError>>()?;
+            .collect::<Result<_, PrepareSetError>>()?;
         Ok(Self { client, bindings })
     }
 
     /// Sends every binding in one SET and verifies the acknowledgement.
     ///
-    /// This operation can be called repeatedly for polling.
+    /// Each call sends the same OIDs and values. A timeout or invalid
+    /// acknowledgement can leave the write outcome unknown.
     ///
     /// # Errors
     ///
     /// Returns an error if the SET exchange fails.
     pub async fn execute(&self) -> Result<(), SnmpError> {
-        let sets: Vec<(SnmpOid, SnmpValue)> = self
-            .bindings
-            .iter()
-            .map(|binding| (binding.oid.clone(), binding.value.clone()))
-            .collect();
-        self.client.set_many(&sets).await
+        self.client.set_wire_values(&self.bindings).await
     }
 }
 
 fn prepare_value(object: Option<&Object>, input: SetValue) -> Result<SnmpValue, SetValueError> {
     let value = match input {
-        SetValue::Text(text) => object
-            .ok_or(SetValueError::MissingType)?
-            .encode_set_value(&text)?,
+        SetValue::Text(text) => {
+            return object
+                .ok_or(SetValueError::MissingType)?
+                .encode_set_text(&text);
+        }
         SetValue::Raw(value) => *value,
         SetValue::TypedText { syntax, text } => encode_by_type(syntax, &text)?,
     };
-    match object {
-        Some(object) => object.validate_set_value(&value)?,
-        None => validate_set_wire_value(&value)?,
+    if let Some(object) = object {
+        object.validate_set_type(&value)?;
     }
     Ok(value)
 }

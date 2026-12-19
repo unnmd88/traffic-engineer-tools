@@ -276,9 +276,17 @@ impl Client {
                 Ok((oid.inner().clone(), value))
             })
             .collect::<Result<_, SnmpError>>()?;
+        self.set_wire_values(&varbinds).await
+    }
+
+    /// Sends already validated bindings and checks the acknowledgement.
+    pub(super) async fn set_wire_values(
+        &self,
+        varbinds: &[(async_snmp::Oid, async_snmp::Value)],
+    ) -> Result<(), SnmpError> {
         let response = self
             .inner
-            .set_many(&varbinds)
+            .set_many(varbinds)
             .await
             .map_err(|error| self.map_error(*error))?;
         self.validate_response(varbinds.iter().map(|(oid, _)| oid), &response)

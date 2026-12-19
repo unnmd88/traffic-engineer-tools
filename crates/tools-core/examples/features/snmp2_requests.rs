@@ -93,7 +93,10 @@ async fn main() -> anyhow::Result<()> {
             };
 
             let ready = into_ready(plan(profile, [PlanItem::from(address)])?, &client, scn.as_ref()).await?;
-            let set = PreparedSet::new(ready, client.clone(), &[value])?;
+            let [item] = ready.items() else {
+                bail!("expected one SET item");
+            };
+            let set = PreparedSet::try_new(client, [(item, value)])?;
             set.execute().await?;
             println!("SET acknowledged");
         }
@@ -103,11 +106,8 @@ async fn main() -> anyhow::Result<()> {
 }
 
 async fn into_ready(plan: Plan, client: &Client, scn: Option<&Scn>) -> anyhow::Result<Ready> {
-    match plan {
-        Plan::Ready(ready) => Ok(ready),
-        Plan::NeedsScn(pending) => match scn {
-            Some(scn) => Ok(pending.with_scn(scn)?),
-            None => Ok(pending.resolve(client).await?),
-        },
+    match scn {
+        Some(scn) => Ok(plan.with_scn(scn)?),
+        None => Ok(plan.resolve(client).await?),
     }
 }

@@ -7,4 +7,4 @@ mod object;
 pub use crate::snmp::builders::encode_by_type;
 pub use address::{Address, AddressError, UtcTimestamp};
 pub use object::{Decoder, Object, ObjectIndexKind, SetValueError};
-pub(super) use object::{ObjectAddress, validate_set_wire_value};
+pub(super) use object::ObjectAddress;

@@ -151,6 +151,37 @@ pub enum Plan {
     NeedsScn(NeedsScn),
 }
 
+impl Plan {
+    /// Completes any pending OIDs with an already known SCN, without network access.
+    ///
+    /// A ready plan is returned as is.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a UTC instance OID exceeds the SNMP OID limit.
+    pub fn with_scn(self, scn: &Scn) -> Result<Ready, AddressError> {
+        match self {
+            Self::Ready(ready) => Ok(ready),
+            Self::NeedsScn(pending) => pending.with_scn(scn),
+        }
+    }
+
+    /// Discovers the SCN through the supplied client if any OIDs still need it.
+    ///
+    /// A ready plan is returned without contacting the agent.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if discovery fails or the discovered SCN produces an
+    /// OID that exceeds the SNMP OID limit.
+    pub async fn resolve(self, client: &Client) -> Result<Ready, ResolveError> {
+        match self {
+            Self::Ready(ready) => Ok(ready),
+            Self::NeedsScn(pending) => pending.resolve(client).await,
+        }
+    }
+}
+
 /// An address to plan, paired with an optional result label.
 #[derive(Debug, Clone)]
 pub struct PlanItem {

@@ -90,12 +90,8 @@ impl Object {
     ///
     /// Returns an error if the object is read-only or the value cannot be encoded for it.
     pub fn encode_set_value(&self, text: &str) -> Result<SnmpValue, SetValueError> {
-        self.ensure_writable()?;
-        let value = match self.encode {
-            Some(encode) => encode(text),
-            None => encode_by_type(self.syntax, text),
-        }?;
-        self.validate_value(&value)?;
+        let value = self.encode_set_text(text)?;
+        value.validate_for_set().map_err(Box::new)?;
         Ok(value)
     }
 
@@ -105,8 +101,27 @@ impl Object {
     ///
     /// Returns an error if the object is read-only or the value does not fit its SNMP syntax.
     pub fn validate_set_value(&self, value: &SnmpValue) -> Result<(), SetValueError> {
+        self.validate_set_type(value)?;
+        value.validate_for_set().map_err(Box::new)?;
+        Ok(())
+    }
+
+    pub(in crate::snmp2) fn encode_set_text(&self, text: &str) -> Result<SnmpValue, SetValueError> {
         self.ensure_writable()?;
-        self.validate_value(value)
+        let value = match self.encode {
+            Some(encode) => encode(text),
+            None => encode_by_type(self.syntax, text),
+        }?;
+        self.validate_syntax(&value)?;
+        Ok(value)
+    }
+
+    pub(in crate::snmp2) fn validate_set_type(
+        &self,
+        value: &SnmpValue,
+    ) -> Result<(), SetValueError> {
+        self.ensure_writable()?;
+        self.validate_syntax(value)
     }
 
     fn ensure_writable(&self) -> Result<(), SetValueError> {
@@ -117,7 +132,7 @@ impl Object {
         }
     }
 
-    fn validate_value(&self, value: &SnmpValue) -> Result<(), SetValueError> {
+    fn validate_syntax(&self, value: &SnmpValue) -> Result<(), SetValueError> {
         let actual = SnmpValueType::from(value);
         if actual != self.syntax {
             return Err(SetValueError::ValueType {
@@ -125,7 +140,7 @@ impl Object {
                 actual,
             });
         }
-        validate_set_wire_value(value)
+        Ok(())
     }
 
     pub(crate) fn matches_instance(&self, oid: &SnmpOid) -> bool {
@@ -166,11 +181,6 @@ fn is_utc_index(arcs: &[u32]) -> bool {
         return false;
     };
     scn.len() == length as usize
-}
-
-pub(in crate::snmp2) fn validate_set_wire_value(value: &SnmpValue) -> Result<(), SetValueError> {
-    async_snmp::Value::try_from(value).map_err(|source| SetValueError::Wire(Box::new(source)))?;
-    Ok(())
 }
 
 /// A value could not be prepared for a SET.

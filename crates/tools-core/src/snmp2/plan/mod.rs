@@ -3,9 +3,9 @@
 //! [`plan`] resolves addresses into OIDs without any network access. The result
 //! is either [`Plan::Ready`], when every instance OID is complete, or
 //! [`Plan::NeedsScn`], when one or more UTC objects still need a site (SCN).
-//! Complete a pending plan with [`NeedsScn::resolve`] (discover + apply) or
-//! [`NeedsScn::with_scn`] (apply a known SCN). Executors ([`PreparedGet`] and
-//! [`PreparedSet`]) then run the ready plan against a client.
+//! Use [`Plan::with_scn`] to apply a known SCN offline or [`Plan::resolve`] to
+//! discover it when needed. Pass the ready plan to [`PreparedGet`] for reads.
+//! For writes, pass pairs of resolved items and values to [`PreparedSet`].
 
 mod get;
 mod model;

@@ -63,13 +63,13 @@ fn plan_resolves_mixed_items_with_a_site_in_input_order() {
         ],
     )
     .unwrap();
-    let Plan::NeedsScn(pending) = planned else {
+    let Plan::NeedsScn(ref pending) = planned else {
         panic!("the Potok stage requires a site");
     };
     assert!(pending.can_discover_scn());
 
     let scn = Scn::from_str("CO1").unwrap();
-    let ready = pending.with_scn(&scn).unwrap();
+    let ready = planned.with_scn(&scn).unwrap();
     let [mode, stage, raw] = ready.items() else {
         panic!("expected one resolved item per input address");
     };
@@ -137,9 +137,8 @@ fn offline_plan_preserves_distinct_utc_indices_for_the_same_base() {
         [PlanItem::from(Address::UtcBase { base, timestamp: morning, site: scn.clone() })],
     )
     .unwrap();
-    let Plan::Ready(raw_ready) = raw else {
-        panic!("an explicit site must be ready");
-    };
+    assert!(matches!(raw, Plan::Ready(_)));
+    let raw_ready = raw.with_scn(&Scn::from_str("CO2").unwrap()).unwrap();
     assert_eq!(
         raw_ready.items()[0].oid.to_string(),
         format!("{UTC_REPLY_GN_BASE}.28802.3.67.79.49")
@@ -263,15 +262,15 @@ fn named_set_validates_access_and_type_independently_of_text_encoding() {
 }
 
 #[tokio::test]
-async fn set_preparation_validates_named_values_before_sending() {
+async fn prepared_set_validates_named_values_before_sending() {
     let agent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let client = open_client(&agent, "write").await;
-
     let mode = Address::Named { object: "mode".into() };
-    let Plan::Ready(ready) = plan(Some(&POTOK_UG405), [PlanItem::from(mode.clone())]).unwrap() else {
+    let Plan::Ready(ready) = plan(Some(&POTOK_UG405), [PlanItem::from(mode)]).unwrap() else {
         panic!("mode is a scalar and must be ready");
     };
-    assert!(PreparedSet::new(ready, client.clone(), &[SetValue::Text("2".into())]).is_ok());
+    let mode = &ready.items()[0];
+    assert!(PreparedSet::try_new(client.clone(), [(mode, SetValue::Text("2".into()))]).is_ok());
 
     let Plan::Ready(read_only) = plan(Some(&POTOK_UG405), [PlanItem::from(Address::Named { object: "scn".into() })])
         .unwrap()
@@ -279,56 +278,98 @@ async fn set_preparation_validates_named_values_before_sending() {
         panic!("scn is a scalar and must be ready");
     };
     assert!(matches!(
-        PreparedSet::new(read_only, client.clone(), &[SnmpValue::OctetString(vec![2]).into()]),
-        Err(PrepareSetError::Value(SetValueError::ReadOnly("utcReplySiteID")))
+        PreparedSet::try_new(
+            client.clone(),
+            [
+                (mode, SetValue::Text("2".into())),
+                (&read_only.items()[0], SnmpValue::OctetString(vec![2]).into()),
+            ]
+        ),
+        Err(PrepareSetError::Value {
+            position: 1,
+            oid,
+            source: SetValueError::ReadOnly("utcReplySiteID"),
+        }) if oid == SITE_ID
     ));
 
-    let Plan::Ready(wrong_type) = plan(Some(&POTOK_UG405), [PlanItem::from(mode)]).unwrap() else {
-        panic!("mode is a scalar and must be ready");
-    };
     assert!(matches!(
-        PreparedSet::new(
-            wrong_type,
-            client.clone(),
-            &[SetValue::TypedText {
-                syntax: SnmpValueType::Gauge32,
-                text: "2".into(),
-            }]
+        PreparedSet::try_new(
+            client,
+            [(
+                mode,
+                SetValue::TypedText {
+                    syntax: SnmpValueType::Gauge32,
+                    text: "2".into(),
+                },
+            )]
         ),
-        Err(PrepareSetError::Value(SetValueError::ValueType {
-            expected: SnmpValueType::Integer,
-            actual: SnmpValueType::Gauge32,
-        }))
+        Err(PrepareSetError::Value {
+            source: SetValueError::ValueType {
+                expected: SnmpValueType::Integer,
+                actual: SnmpValueType::Gauge32,
+            },
+            ..
+        })
     ));
 }
 
 #[tokio::test]
-async fn set_preparation_requires_a_type_for_numeric_text_and_validates_wire_values() {
+async fn prepared_set_requires_a_type_for_numeric_text_and_validates_wire_values() {
     let agent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let client = open_client(&agent, "write").await;
-
     let address = Address::Oid(SnmpOid::parse("1.3.6.1.2.1.1.5.0").unwrap());
     let Plan::Ready(ready) = plan(None, [PlanItem::from(address)]).unwrap() else {
         panic!("a numeric OID must be ready");
     };
 
+    let item = &ready.items()[0];
     assert!(matches!(
-        PreparedSet::new(ready.clone(), client.clone(), &[SetValue::Text("0x41".into())]),
-        Err(PrepareSetError::Value(SetValueError::MissingType))
+        PreparedSet::try_new(client.clone(), [(item, SetValue::Text("0x41".into()))]),
+        Err(PrepareSetError::Value {
+            source: SetValueError::MissingType,
+            ..
+        })
     ));
     assert!(matches!(
-        PreparedSet::new(ready.clone(), client.clone(), &[SnmpValue::NoSuchInstance.into()]),
-        Err(PrepareSetError::Value(SetValueError::Wire(_)))
+        PreparedSet::try_new(client.clone(), [(item, SnmpValue::NoSuchInstance.into())]),
+        Err(PrepareSetError::Value {
+            source: SetValueError::Wire(_),
+            ..
+        })
     ));
-    assert!(PreparedSet::new(
-        ready,
+    let invalid_oid = SnmpOid::new(async_snmp::Oid::new([1]));
+    assert!(matches!(
+        PreparedSet::try_new(client.clone(), [(item, SnmpValue::Oid(invalid_oid.clone()).into())]),
+        Err(PrepareSetError::Value {
+            source: SetValueError::Wire(_),
+            ..
+        })
+    ));
+
+    let set = PreparedSet::try_new(
         client.clone(),
-        &[SetValue::TypedText {
-            syntax: SnmpValueType::OctetString,
-            text: "0x41".into(),
-        }]
+        [(
+            item,
+            SetValue::TypedText {
+                syntax: SnmpValueType::OctetString,
+                text: "0x41".into(),
+            },
+        )],
     )
-    .is_ok());
+    .unwrap();
+    let expected = [("1.3.6.1.2.1.1.5.0", Value::OctetString(b"A".as_slice().into()))];
+    let (result, ()) = tokio::join!(
+        set.execute(),
+        exchange(&agent, b"write", PduType::SetRequest, &expected, None),
+    );
+    result.unwrap();
+
+    let mut item = item.clone();
+    item.oid = invalid_oid;
+    assert!(matches!(
+        PreparedSet::try_new(client, [(&item, SnmpValue::Integer(1).into())]),
+        Err(PrepareSetError::Input(SnmpInputError::Oid { .. }))
+    ));
 }
 
 #[tokio::test]
@@ -391,7 +432,8 @@ async fn direct_and_prepared_sets_use_the_clients_binding_limit() {
         .collect();
     let bindings: Vec<_> = oid_names
         .iter()
-        .map(|name| (SnmpOid::parse(name).unwrap(), SnmpValue::Integer(1)))
+        .zip(1..)
+        .map(|(name, value)| (SnmpOid::parse(name).unwrap(), SnmpValue::Integer(value)))
         .collect();
     let items = bindings
         .iter()
@@ -399,24 +441,34 @@ async fn direct_and_prepared_sets_use_the_clients_binding_limit() {
     let Plan::Ready(ready) = plan(None, items).unwrap() else {
         panic!("numeric OIDs must be ready");
     };
-    let values = vec![SetValue::from(SnmpValue::Integer(1)); bindings.len()];
+    let set_bindings: Vec<_> = ready
+        .items()
+        .iter()
+        .zip(&bindings)
+        .map(|(item, (_, value))| (item, value.clone().into()))
+        .rev()
+        .collect();
 
+    assert!(matches!(
+        PreparedSet::try_new(default_client.clone(), []),
+        Err(PrepareSetError::Input(SnmpInputError::EmptyRequest))
+    ));
     assert!(matches!(
         default_client.set_many(&bindings).await,
         Err(SnmpError::Input(SnmpInputError::TooManySetItems { count: 11, max: 10 }))
     ));
     assert!(matches!(
-        PreparedSet::new(ready.clone(), default_client, &values),
-        Err(PrepareSetError::Input(error))
-            if matches!(*error, SnmpInputError::TooManySetItems { count: 11, max: 10 })
+        PreparedSet::try_new(default_client, set_bindings.clone()),
+        Err(PrepareSetError::Input(SnmpInputError::TooManySetItems { count: 11, max: 10 }))
     ));
 
     let config = config.with_max_bindings_per_pdu(NonZeroUsize::new(11).unwrap());
     let client = Client::connect(config).await.unwrap();
-    let prepared = PreparedSet::new(ready, client.clone(), &values).unwrap();
-    let expected: Vec<_> = oid_names
+    let prepared = PreparedSet::try_new(client.clone(), set_bindings).unwrap();
+    let mut expected: Vec<_> = oid_names
         .iter()
-        .map(|name| (name.as_str(), Value::Integer(1)))
+        .zip(1..)
+        .map(|(name, value)| (name.as_str(), Value::Integer(value)))
         .collect();
 
     let (direct, ()) = tokio::join!(
@@ -424,11 +476,14 @@ async fn direct_and_prepared_sets_use_the_clients_binding_limit() {
         exchange(&agent, b"write", PduType::SetRequest, &expected, None),
     );
     direct.unwrap();
-    let (prepared_result, ()) = tokio::join!(
-        prepared.execute(),
-        exchange(&agent, b"write", PduType::SetRequest, &expected, None),
-    );
-    prepared_result.unwrap();
+    expected.reverse();
+    for _ in 0..2 {
+        let (prepared_result, ()) = tokio::join!(
+            prepared.execute(),
+            exchange(&agent, b"write", PduType::SetRequest, &expected, None),
+        );
+        prepared_result.unwrap();
+    }
 }
 
 #[tokio::test]
@@ -472,7 +527,7 @@ async fn set_timeout_reports_the_number_of_retransmissions() {
 }
 
 #[tokio::test]
-async fn set_resolves_the_selected_utc_index_when_site_is_supplied() {
+async fn prepared_set_uses_the_selected_utc_index_when_site_is_supplied() {
     let agent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let client = open_client(&agent, "write").await;
     let timestamp = UtcTimestamp::at_time(Duration::from_secs(8 * 3600)).unwrap();
@@ -486,11 +541,17 @@ async fn set_resolves_the_selected_utc_index_when_site_is_supplied() {
     };
     let scn = Scn::from_str("CO1").unwrap();
     let ready = pending.with_scn(&scn).unwrap();
-    assert_eq!(
-        ready.items()[0].oid.to_string(),
-        "1.3.6.1.4.1.13267.3.2.4.2.1.5.28802.3.67.79.49"
+    let set =
+        PreparedSet::try_new(client, [(&ready.items()[0], SetValue::Text("2".into()))]).unwrap();
+    let expected = [(
+        "1.3.6.1.4.1.13267.3.2.4.2.1.5.28802.3.67.79.49",
+        Value::OctetString(vec![2].into()),
+    )];
+    let (result, ()) = tokio::join!(
+        set.execute(),
+        exchange(&agent, b"write", PduType::SetRequest, &expected, None),
     );
-    assert!(PreparedSet::new(ready, client, &[SetValue::Text("2".into())]).is_ok());
+    result.unwrap();
 }
 
 #[tokio::test]
@@ -550,16 +611,11 @@ async fn potok_get_uses_one_discovered_scn_and_decodes_both_named_objects() {
         ["stage", "groups"].map(|name| PlanItem::from(Address::Named { object: name.into() })),
     )
     .unwrap();
-    let Plan::NeedsScn(pending) = planned else {
-        panic!("Potok UTC objects should require a site");
-    };
-
-    let (scn, ()) = tokio::join!(
-        POTOK_UG405.discover_scn(&client),
+    let (ready, ()) = tokio::join!(
+        planned.resolve(&client),
         reply_with_potok_scn(&agent, Value::OctetString(b"CO1".as_slice().into())),
     );
-    let ready = pending.with_scn(&scn.unwrap()).unwrap();
-    let get = PreparedGet::new(ready, client);
+    let get = PreparedGet::new(ready.unwrap(), client);
     for (stage_mask, stage_number) in [(2, 2), (4, 3)] {
         let replies = [
             Value::OctetString(vec![stage_mask].into()),
@@ -604,10 +660,9 @@ async fn potok_set_uses_read_community_for_discovery_and_write_community_for_set
     );
     let ready = pending.with_scn(&scn.unwrap()).unwrap();
     assert_eq!(ready.items()[0].oid.to_string(), POTOK_FORCE);
-    let set = PreparedSet::new(
-        ready,
+    let set = PreparedSet::try_new(
         session.write_client().clone(),
-        &[SetValue::Text("2".into())],
+        [(&ready.items()[0], SetValue::Text("2".into()))],
     )
     .unwrap();
     let expected = [(POTOK_FORCE, Value::OctetString(vec![2].into()))];
@@ -638,10 +693,9 @@ async fn get_and_set_share_a_session_with_known_or_numeric_oids() {
     let Plan::Ready(set_ready) = set else {
         panic!("a numeric SET must be ready");
     };
-    let prepared_set = PreparedSet::new(
-        set_ready,
+    let prepared_set = PreparedSet::try_new(
         session.write_client().clone(),
-        &[SnmpValue::OctetString(vec![2]).into()],
+        [(&set_ready.items()[0], SnmpValue::OctetString(vec![2]).into())],
     )
     .unwrap();
 
@@ -694,11 +748,9 @@ async fn signal_get_reads_two_rings_and_the_ring_count_in_one_exchange() {
         ],
     )
     .unwrap();
-    let Plan::Ready(ready) = planned else {
-        panic!("Signal OIDs must be ready");
-    };
     let client = open_client(&agent, "read").await;
-    let get = PreparedGet::new(ready, client.clone());
+    let ready = planned.resolve(&client).await.unwrap();
+    let get = PreparedGet::new(ready, client);
     let values = [Value::Integer(3), Value::Integer(4), Value::Gauge32(2)];
     let (samples, ()) = tokio::join!(
         get.execute(),

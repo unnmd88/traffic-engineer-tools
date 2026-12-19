@@ -18,11 +18,8 @@ fn main() -> anyhow::Result<()> {
         Some(&POTOK_UG405),
         names.map(|name| PlanItem::from(Address::Named { object: name.into() })),
     )?;
-    let Plan::NeedsScn(pending) = planned else {
-        bail!("Potok UTC objects should require a site");
-    };
     let scn = Scn::from_str("CO101")?;
-    let ready = pending.with_scn(&scn)?;
+    let ready = planned.with_scn(&scn)?;
     for (name, item) in names.into_iter().zip(ready.items()) {
         println!("{name} = {}", item.oid);
     }

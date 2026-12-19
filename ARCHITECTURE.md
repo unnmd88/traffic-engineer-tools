@@ -227,16 +227,18 @@ value codecs.
   `Plan::Ready` or `Plan::NeedsScn`: every item carries a complete instance OID
   (or, while pending, a UTC base awaiting a site), the registry object when the
   profile recognizes it, and its result name (the label, or the object's
-  canonical name). `NeedsScn` completes with `with_scn` (a known SCN) or
-  `resolve` (discover + apply) and returns a `Ready` plan. `Ready::items`
+  canonical name). `Plan::with_scn` fills missing indices with a known SCN
+  offline. `Plan::resolve` discovers the SCN only when needed. Both return
+  an already complete plan as is. `Ready::items`
   exposes the validated instance OIDs, objects, and names in input order.
   `PreparedGet` takes a ready plan and the client, stores the transport OIDs
   and decoding context once, and reuses them on each `execute`.
-  `PreparedSet` takes a ready plan, the client, and per-item values. It checks
-  the client's binding limit before encoding values. Both executors
-  materialize the operation context once. The client sends a raw `Oid`
-  literally. The planner attaches the object when the profile recognizes the
-  instance or base.
+  `PreparedSet::try_new` takes a client and pairs of resolved items and values.
+  It enforces the binding count for one PDU, applies each object's access and
+  type rules when available, and converts the values to the private transport
+  representation once for repeated execution. The client sends a raw `Oid` literally.
+  The planner attaches the object when the profile recognizes the instance
+  or base.
 - `client` provides `Client` for direct exchanges with one agent and community.
   A `Target` accepts `host[:port]` or separate host and port fields. Converting a
   `SocketAddr` to `Target` preserves its port and IPv6 scope ID.

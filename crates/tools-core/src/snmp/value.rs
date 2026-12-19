@@ -94,6 +94,29 @@ pub enum SnmpValue {
 }
 
 impl SnmpValue {
+    pub(crate) fn validate_for_set(&self) -> Result<(), SnmpInputError> {
+        match self {
+            Self::Oid(oid) => oid
+                .validate()
+                .map_err(|error| SnmpInputError::set_value(None, error.to_string())),
+            Self::Integer(_)
+            | Self::Gauge32(_)
+            | Self::Counter32(_)
+            | Self::Counter64(_)
+            | Self::OctetString(_)
+            | Self::IpAddress(_)
+            | Self::Null => Ok(()),
+            _ => Err(self.unsupported_set_type()),
+        }
+    }
+
+    fn unsupported_set_type(&self) -> SnmpInputError {
+        SnmpInputError::set_value(
+            None,
+            format!("unsupported SNMP type for SET: {}", SnmpValueType::from(self)),
+        )
+    }
+
     pub fn is_octet_string(&self) -> bool {
         matches!(self, SnmpValue::OctetString(_))
     }
@@ -201,23 +224,17 @@ impl TryFrom<&SnmpValue> for async_snmp::Value {
     type Error = SnmpInputError;
 
     fn try_from(value: &SnmpValue) -> Result<Self, Self::Error> {
+        value.validate_for_set()?;
         match value {
             SnmpValue::Integer(v) => Ok(async_snmp::Value::Integer(*v)),
             SnmpValue::Gauge32(v) => Ok(async_snmp::Value::Gauge32(*v)),
             SnmpValue::Counter32(v) => Ok(async_snmp::Value::Counter32(*v)),
             SnmpValue::Counter64(v) => Ok(async_snmp::Value::Counter64(*v)),
             SnmpValue::OctetString(v) => Ok(async_snmp::Value::OctetString(v.clone().into())),
-            SnmpValue::Oid(v) => {
-                v.validate()
-                    .map_err(|error| SnmpInputError::set_value(None, error.to_string()))?;
-                Ok(async_snmp::Value::ObjectIdentifier(v.inner().clone()))
-            }
+            SnmpValue::Oid(v) => Ok(async_snmp::Value::ObjectIdentifier(v.inner().clone())),
             SnmpValue::IpAddress(v) => Ok(async_snmp::Value::IpAddress(*v)),
             SnmpValue::Null => Ok(async_snmp::Value::Null),
-            _ => Err(SnmpInputError::set_value(
-                None,
-                format!("unsupported SNMP type for SET: {}", SnmpValueType::from(value)),
-            )),
+            _ => Err(value.unsupported_set_type()),
         }
     }
 }

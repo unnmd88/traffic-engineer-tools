@@ -5,7 +5,7 @@ use std::time::Duration;
 use tools_core::snmp2::{
     client::{Client, ClientConfig},
     objects::{Address, UtcTimestamp},
-    plan::{Plan, PlanItem, PreparedGet, plan},
+    plan::{PlanItem, PreparedGet, plan},
     profiles::POTOK_UG405,
 };
 
@@ -26,10 +26,7 @@ async fn main() -> anyhow::Result<()> {
     )?;
 
     // The UTC stage needs a site: discover the SCN to complete the plan.
-    let ready = match planned {
-        Plan::Ready(ready) => ready,
-        Plan::NeedsScn(pending) => pending.resolve(&client).await?,
-    };
+    let ready = planned.resolve(&client).await?;
 
     // Prepare once, then poll repeatedly at a fixed tempo.
     let get = PreparedGet::new(ready, client.clone());

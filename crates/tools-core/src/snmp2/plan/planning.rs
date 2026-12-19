@@ -19,8 +19,8 @@ use crate::snmp2::{
 ///
 /// Each [`PlanItem`] pairs an [`Address`] with an optional result label. Named
 /// addresses use the selected profile. A UTC object without a site leaves the
-/// plan [`Plan::NeedsScn`]; complete it with [`NeedsScn::resolve`] or
-/// [`NeedsScn::with_scn`]. Every item keeps its registry [`Object`] when one is
+/// plan [`Plan::NeedsScn`]. Obtain a ready plan with [`Plan::with_scn`] or
+/// [`Plan::resolve`]. Every item keeps its registry [`Object`] when one is
 /// recognized, so executors can derive decoding or value encoding, and its
 /// result name: the supplied label, or the object's canonical name.
 ///
